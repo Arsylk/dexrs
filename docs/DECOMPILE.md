@@ -862,7 +862,11 @@ read the same table.
   `compareTo(Object)`, `Object next()`) prints with the required types
   (`public int compareTo(g o)`, its leading cast becoming a no-op), so that javac
   regenerates the bridge, unless the class or a supertype declares another method of that
-  name with those parameter types (the narrowed method would override it). A returned value
+  name with those parameter types (the narrowed method would override it). When its code casts
+  such a parameter to a wider class than the required one (kotlinc's bridge of a `(Int)`
+  method takes a `Number`), javac's bridge would refuse values the original accepts: the class
+  prints with raw supertypes and the method as declared, or narrowed after all when something
+  does not fit then. A returned value
   that is not of a narrowed class return type is cast to it, which can throw only where the
   original held a value of another class under the type argument (heap pollution); a type
   variable takes an unchecked cast. When some method fits neither way, the class is tried

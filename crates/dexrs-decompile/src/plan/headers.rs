@@ -49,12 +49,13 @@
     reason = "type comparisons name the two sides of each pair a, b, then x, y"
 )]
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use dexrs_idioms::{HiddenBridge, HierarchyPlan, MissingMethod, MissingName, NarrowedMethod};
 use dexrs_model::{
-    AccessFlags, ClassDef, ClassId, Enclosing, InvokeKind, MethodDef, MethodId, Overridden, Prim,
-    Program, ProtoId, StringId, Subtype, TypeId,
+    AccessFlags, ClassDef, ClassId, Enclosing, InvokeKind, MethodDef, MethodId, Opcode, Overridden,
+    Prim, Program, ProtoId, StringId, Subtype, TypeId,
 };
 use dexrs_types::signature::parse_method;
 use dexrs_types::{
@@ -97,6 +98,8 @@ pub(crate) fn compute(program: &Program<'_>, erased: &BTreeSet<ClassId>) -> Hier
                         erased,
                         raw: &raw,
                         out: &out,
+                        exact: Cell::new(true),
+                        refused: Cell::new(false),
                     };
                     Some((c, cx.decide(def)?))
                 })
@@ -251,6 +254,11 @@ struct Cx<'x, 'a> {
     erased: &'x BTreeSet<ClassId>,
     raw: &'x BTreeSet<TypeId>,
     out: &'x HierarchyPlan,
+    /// Whether a method keeps a parameter its code casts to a wider type than the header
+    /// requires ([`casts_wider`]).
+    exact: Cell<bool>,
+    /// Whether that kept a method from fitting.
+    refused: Cell<bool>,
 }
 
 impl<'x> Cx<'x, '_> {
@@ -329,21 +337,29 @@ impl<'x> Cx<'x, '_> {
             declared.clone()
         };
         let mut best: Option<Decision> = None;
-        for first in [start, raw_header(&declared, false)] {
-            sigs.replace_class(first.clone());
-            let header = match reconcile(program, &mut sigs, first) {
-                Ok(h) => h,
-                Err(target) => {
-                    blamed.extend(self.at_fault(&sigs, def.ty, target));
-                    continue;
+        for exact in [true, false] {
+            self.exact.set(exact);
+            for first in [start.clone(), raw_header(&declared, false)] {
+                sigs.replace_class(first.clone());
+                let header = match reconcile(program, &mut sigs, first) {
+                    Ok(h) => h,
+                    Err(target) => {
+                        if exact {
+                            blamed.extend(self.at_fault(&sigs, def.ty, target));
+                        }
+                        continue;
+                    }
+                };
+                let mut d = self.methods(def, &sigs, &listed, &targets, false);
+                d.header = (header != declared).then_some(header);
+                if best.as_ref().is_none_or(|b| d.misfits < b.misfits) {
+                    best = Some(d);
                 }
-            };
-            let mut d = self.methods(def, &sigs, &listed, &targets, false);
-            d.header = (header != declared).then_some(header);
-            if best.as_ref().is_none_or(|b| d.misfits < b.misfits) {
-                best = Some(d);
+                if best.as_ref().is_some_and(|b| b.misfits == 0) {
+                    break;
+                }
             }
-            if best.as_ref().is_some_and(|b| b.misfits == 0) {
+            if !self.refused.get() || best.as_ref().is_some_and(|b| b.misfits == 0) {
                 break;
             }
         }
@@ -814,6 +830,10 @@ impl<'x> Cx<'x, '_> {
                 &self.out.renamed,
             )
         {
+            return None;
+        }
+        if self.exact.get() && casts_wider(program, def, m.def, &first.erased.params) {
+            self.refused.set(true);
             return None;
         }
         let same = expected
@@ -2243,6 +2263,67 @@ fn same_code(program: &Program<'_>, def: &ClassDef, a: &MethodDef, b: &MethodDef
         }
         _ => false,
     }
+}
+
+/// Whether instance method `m` of class `def` casts a parameter to a wider class than its
+/// type in `params`, other than `Object`: kotlinc's bridges take an `Int` as a `Number`. javac
+/// casts to the narrower type first, which fails for other values. The code is read in order,
+/// whatever its branches: a cast found too many only makes the header raw.
+fn casts_wider(program: &Program<'_>, def: &ClassDef, m: &MethodDef, params: &[Type]) -> bool {
+    let (Some(Ok(code)), Some(map)) = (
+        m.code.map(|off| program.dex(def.dex).code(off)),
+        program.dex_map(def.dex),
+    ) else {
+        return false;
+    };
+    // The parameter each register holds.
+    let mut held: HashMap<u16, &Type> = HashMap::new();
+    let mut reg = code
+        .registers_size
+        .saturating_sub(code.ins_size)
+        .saturating_add(1);
+    for t in params {
+        held.insert(reg, t);
+        let wide = matches!(t, Type::Prim(Prim::Long | Prim::Double));
+        reg = reg.saturating_add(1 + u16::from(wide));
+    }
+    for insn in dexrs_insn::insns(code.insns) {
+        let Ok(insn) = insn else { return false };
+        match insn.opcode() {
+            Opcode::MoveObject | Opcode::MoveObjectFrom16 | Opcode::MoveObject16 => {
+                match held.get(&insn.vb()).copied() {
+                    Some(t) => held.insert(insn.va(), t),
+                    None => held.remove(&insn.va()),
+                };
+            }
+            Opcode::CheckCast => {
+                let to = match insn.index() {
+                    Some((dexrs_insn::RefKind::Type, t)) => map.ty(dexrs_format::TypeIdx(t)),
+                    _ => None,
+                };
+                let wider = match (to, held.get(&insn.va())) {
+                    (Some(to), Some(Type::Class { ty, .. })) => {
+                        to != *ty
+                            && to != program.object_type()
+                            && program.is_subtype(*ty, to) == Subtype::Yes
+                    }
+                    _ => false,
+                };
+                if wider {
+                    return true;
+                }
+            }
+            _ => {
+                if let Some(d) = insn.dest_register() {
+                    held.remove(&d);
+                    if insn.is_wide_dest() {
+                        held.remove(&d.saturating_add(1));
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The calls `super.m()` of a default method of an interface the class lists while another

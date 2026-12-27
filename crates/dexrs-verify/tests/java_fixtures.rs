@@ -282,10 +282,6 @@ const KNOWN_KOTLIN_D8_UNDER_JAVA_REJ: &[&str] = &[
     "Lfx/kotlin/legacy/Mode;-><clinit>()V",
     // Kotlin erased `Object` string-template append vs Java typed `String` `+` (`CheckCast`):
     "Lfx/kotlin/generics/GenericsKt;->useAll()Ljava/lang/String;",
-    // Kotlin boxed-primitive bridges check-cast `Number` in DEX, narrowed to `Integer` by
-    // `HierarchyPlan` so Java compiles `implements Converter<Integer, String>` / `Comparable<Integer>`:
-    "Lfx/kotlin/generics/IntToString;->convert(Ljava/lang/Object;)Ljava/lang/Object;",
-    "Lfx/kotlin/legacy/LegacyKt$locals$o$1;->compareTo(Ljava/lang/Object;)I",
     // Complex irreducible coroutine state machines under `--target java` (inverted under Kotlin):
     "Lfx/kotlin/coroutines/CoroutinesKt;->guarded(ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;",
     "Lfx/kotlin/coroutinesx/CoroutinesXKt$channels$2;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;",
@@ -303,9 +299,6 @@ const KNOWN_KOTLIN_R8_UNDER_JAVA_REJ: &[&str] = &[
     "Lfx/kotlin/generics/GenericsKt;->useAll()Ljava/lang/String;",
     "Lfx/kotlin/legacy/Mode;-><clinit>()V",
     "Lfx/kotlin/runtime/RuntimeKt;->retried(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    // Narrowed Kotlin `Number`-checked bridges (`HierarchyPlan`, same as d8 above):
-    "Lfx/kotlin/generics/IntToString;->convert(Ljava/lang/Object;)Ljava/lang/Object;",
-    "Lfx/kotlin/legacy/LegacyKt$locals$o$1;->compareTo(Ljava/lang/Object;)I",
     // R8 erased `Function1` singleton method refs printed as Java lambdas (`obj -> m((T) obj)`):
     "Lfx/kotlin/collections/CollectionsKt;->chains(Ljava/util/List;)Ljava/lang/String;",
     "Lfx/kotlin/collections/CollectionsKt;->sequences(I)I",
