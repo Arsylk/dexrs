@@ -91,6 +91,7 @@ macro_rules! native_object {
 }
 
 pub mod android;
+pub mod assets;
 pub mod builtins;
 pub mod collections;
 pub mod concurrent;
@@ -228,6 +229,7 @@ pub struct ClassDef {
 static MODULES: &[&[&ClassDef]] = &[
     builtins::ALL_CLASSES,
     android::ALL_CLASSES,
+    assets::ALL_CLASSES,
     files::ALL_CLASSES,
     scanner::ALL_CLASSES,
     lang::ALL_CLASSES,

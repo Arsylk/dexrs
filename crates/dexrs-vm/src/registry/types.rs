@@ -273,11 +273,6 @@ pub static TYPES: &[ClassDef] = &[
     iface("Landroid/content/SharedPreferences;", &[]),
     iface("Landroid/content/SharedPreferences$Editor;", &[]),
     class("Landroid/content/res/Resources;", OBJECT, &[]),
-    class(
-        "Landroid/content/res/AssetManager;",
-        OBJECT,
-        &["Ljava/lang/AutoCloseable;"],
-    ),
     class("Landroid/content/pm/PackageManager;", OBJECT, &[]),
     class(
         "Landroid/content/pm/PackageManager$PackageInfoFlags;",

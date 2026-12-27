@@ -142,10 +142,7 @@ impl Evaluator<'_, '_> {
                     self.charge(1)?;
                     if let Some(AndroidObj::FileDescriptor { fd }) = self.android_obj(&fd_arg) {
                         let fd_num = *fd;
-                        if let Some(sb) = self.sandbox.as_mut() {
-                            sb.android.open_fds.remove(&fd_num);
-                            sb.android.fd_offsets.remove(&fd_num);
-                        }
+                        self.close_fd(fd_num);
                     }
                     Ok(None)
                 })())
@@ -873,13 +870,7 @@ impl Evaluator<'_, '_> {
                 }))
             }
             ("getAssets", "()Landroid/content/res/AssetManager;") => {
-                Some(self.charge(1).and_then(|()| {
-                    self.alloc_android_obj(
-                        "Landroid/content/res/AssetManager;",
-                        AndroidObj::AssetManager,
-                    )
-                    .map(Some)
-                }))
+                Some(self.app_assets().map(Some))
             }
             ("getContentResolver", "()Landroid/content/ContentResolver;") => {
                 Some(self.charge(1).and_then(|()| {
