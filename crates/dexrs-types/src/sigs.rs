@@ -2821,6 +2821,7 @@ mod tests {
                 sigs: &sigs,
                 levels: Vec::new(),
                 own: None,
+                arities: None,
             };
             let parsed = signature::parse_field(&text).unwrap();
             let deep = r.resolve(&parsed).err();

@@ -2156,7 +2156,9 @@ fn methods(
     let mut decided: BTreeSet<MethodId> = seeds.iter().filter_map(|&m| group_of(m)).collect();
     for &(lower, upper) in confused {
         let (a, b) = (group_of(lower), group_of(upper));
-        if [a, b].into_iter().flatten().any(|g| decided.contains(&g)) || (a.is_some() && a == b) {
+        if [a, b].into_iter().flatten().any(|g| decided.contains(&g))
+            || (lower != upper && a.is_some() && a == b)
+        {
             continue;
         }
         if let Some(g) = a.or(b) {

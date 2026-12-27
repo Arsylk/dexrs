@@ -107,7 +107,7 @@ pub(crate) fn regenerated(
     if !m.access.is_bridge() || m.access.is_static() || m.code.is_none() {
         return None;
     }
-    let (target, inherited) = forwarded(program, class, m)?;
+    let (target, inherited) = forwarded(program, class, m, false)?;
     let s = program.symbols();
     let params = &s.get_proto(s.get_method(m.id)?.proto)?.params;
     let over = program.overridden_by(m.id);
@@ -142,11 +142,15 @@ pub(crate) fn regenerated(
     })
 }
 
-/// The method bridge `m` of `class` forwards to and whether the class inherits it.
+/// The method bridge `m` of `class` forwards to and whether the class inherits it. With
+/// `java` (the table of [`headers`](super::headers)), an inherited one with the bridge's
+/// parameter types may be abstract, and a method with the bridge flag alone, which kotlinc
+/// gives the forwarders to an interface's `DefaultImpls`, counts as source.
 pub(crate) fn forwarded(
     program: &Program<'_>,
     class: &ClassDef,
     m: &MethodDef,
+    java: bool,
 ) -> Option<(MethodId, bool)> {
     let s = program.symbols();
     let sym = s.get_method(m.id)?;
@@ -156,7 +160,7 @@ pub(crate) fn forwarded(
         .iter()
         .filter(|t| {
             t.id != m.id
-                && !t.access.is_bridge()
+                && !(t.access.is_bridge() && !(java && !t.access.is_synthetic()))
                 && !t.access.is_static()
                 && !t.access.is_constructor()
                 && s.get_method(t.id).is_some_and(|ts| {
@@ -171,15 +175,30 @@ pub(crate) fn forwarded(
     let own = if candidates.is_empty() {
         None
     } else {
-        program
-            .callees(m.id)
-            .find(|(_, callee, _)| candidates.contains(callee))
-            .map(|(_, callee, _)| callee)
+        program.callees(m.id).find_map(|(_, callee, kind)| {
+            if candidates.contains(&callee) {
+                return Some(callee);
+            }
+            // Called through a supertype of the class, on the same instance (kotlinc
+            // names the interface that narrowed the return type).
+            let cs = s.get_method(callee)?;
+            (java
+                && matches!(kind, InvokeKind::Virtual | InvokeKind::Interface)
+                && cs.name == sym.name
+                && program.is_subtype(class.ty, cs.class) == Subtype::Yes)
+                .then(|| {
+                    candidates
+                        .iter()
+                        .copied()
+                        .find(|&t| s.get_method(t).is_some_and(|x| x.proto == cs.proto))
+                })
+                .flatten()
+        })
     };
     Some(match own {
         Some(t) => (t, false),
         None => (
-            inherited_target(program, class, m.id, sym, params.len())?,
+            inherited_target(program, class, m.id, sym, params.len(), java)?,
             true,
         ),
     })
@@ -197,13 +216,19 @@ fn inherited_target(
     bridge: MethodId,
     sym: &dexrs_model::MethodSym,
     arity: usize,
+    java: bool,
 ) -> Option<MethodId> {
     let s = program.symbols();
     program.callees(bridge).find_map(|(_, callee, kind)| {
-        if !matches!(kind, InvokeKind::Virtual | InvokeKind::Super) {
+        let cs = s.get_method(callee)?;
+        // A bridge that only widens the return type may call an abstract method too, one of
+        // an interface the abstract class implements included (kotlinc).
+        let widened = java && s.get_proto(cs.proto)?.params == s.get_proto(sym.proto)?.params;
+        if !(matches!(kind, InvokeKind::Virtual | InvokeKind::Super)
+            || (widened && kind == InvokeKind::Interface))
+        {
             return None;
         }
-        let cs = s.get_method(callee)?;
         if cs.name != sym.name
             || cs.proto == sym.proto
             || s.get_proto(cs.proto)?.params.len() != arity
@@ -215,12 +240,12 @@ fn inherited_target(
         if declaring == class.ty
             || a.is_static()
             || a.is_private()
-            || a.is_abstract()
-            || a.is_bridge()
+            || (a.is_abstract() && !widened)
+            || (a.is_bridge() && !(java && !a.is_synthetic()))
             || a.is_constructor()
             || program
                 .class_decl(declaring)
-                .is_none_or(|d| d.access.is_interface())
+                .is_none_or(|d| d.access.is_interface() && !widened)
             || program.is_subtype(class.ty, declaring) != Subtype::Yes
         {
             return None;

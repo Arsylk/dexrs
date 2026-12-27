@@ -453,6 +453,9 @@ pub struct HierarchyPlan {
     pub decls: PrintedDecls,
     /// The methods that print with the types a generic supertype requires.
     pub narrowed: BTreeMap<MethodId, NarrowedMethod>,
+    /// The methods that print with a wider access modifier than their own, that of a method
+    /// they override.
+    pub access: BTreeMap<MethodId, AccessFlags>,
     /// The bridges and duplicates that do not print.
     pub hidden: BTreeMap<MethodId, HiddenBridge>,
     /// The methods that cannot keep their name beside another method Java would confuse

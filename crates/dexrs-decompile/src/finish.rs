@@ -2555,6 +2555,44 @@ fn follow_raw_header(cx: &Cx<'_, '_>, ast: &mut UnitAst, at: usize) -> bool {
         return false;
     }
     let mut changed = false;
+    // The raw supertypes beside the generic ones left: seen one way again, where the class
+    // can write that.
+    if let Some(g) = cx.sigs.class(c.ty) {
+        let keep = |t: &dexrs_types::Type, p: Option<&JType>| {
+            if p.is_some_and(raw) {
+                t.raw()
+            } else {
+                t.clone()
+            }
+        };
+        let left = dexrs_types::ClassGeneric {
+            superclass: g
+                .superclass
+                .as_ref()
+                .map(|t| keep(t, c.superclass.as_ref())),
+            interfaces: g
+                .interfaces
+                .iter()
+                .enumerate()
+                .map(|(i, t)| keep(t, c.interfaces.get(i)))
+                .collect(),
+            ..g.clone()
+        };
+        let mut sigs = cx.sigs.clone();
+        sigs.replace_class(left.clone());
+        if let Ok(g) = crate::plan::headers::reconcile(cx.program, &mut sigs, left) {
+            let one = |t: &dexrs_types::Type| crate::skeleton::source_type(cx, t);
+            let sup = g.superclass.as_ref().and_then(one);
+            let ifs: Option<Vec<JType>> = g.interfaces.iter().map(one).collect();
+            if let (Some(sup), Some(ifs)) = (sup, ifs) {
+                if c.superclass.as_ref() != Some(&sup) || c.interfaces != ifs {
+                    c.superclass = Some(sup);
+                    c.interfaces = ifs;
+                    changed = true;
+                }
+            }
+        }
+    }
     for member in &mut c.members {
         let MemberAst::Method(m) = member else {
             continue;

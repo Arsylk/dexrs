@@ -186,6 +186,12 @@ fn class_ast(
     let s = p.symbols();
     let def = info.def;
     let mut access = info.decl.as_ref().map_or(def.access, |d| d.access);
+    if def.access.is_abstract() && !access.is_interface() && !access.is_enum() {
+        // R8 makes a class abstract without telling its `InnerClass` flags.
+        access = access
+            .with(AccessFlags::ABSTRACT)
+            .without(AccessFlags::FINAL);
+    }
     if access.is_enum() && !extends_an_enum(cx, def) {
         // R8's enum unboxing leaves the holder of an ordinal switch map (or the unboxed
         // enum's int constants) with the `InnerClass` enum flag and `java.lang.Object` as
@@ -664,7 +670,13 @@ fn method_ast(
         return MethodAst::new(st.id, st.kind, AccessFlags::NONE, JType::VOID);
     };
     let decl = p.method_decl(st.id);
-    let access = decl.as_ref().map_or(mdef.access, |d| d.access);
+    let mut access = decl.as_ref().map_or(mdef.access, |d| d.access);
+    if let Some(&wider) = cx.plan.hierarchy().and_then(|h| h.access.get(&st.id)) {
+        access = access
+            .without(AccessFlags::PRIVATE)
+            .without(AccessFlags::PROTECTED)
+            .with(wider);
+    }
     let erased_ret = s
         .get_method(st.id)
         .and_then(|sym| s.get_proto(sym.proto))

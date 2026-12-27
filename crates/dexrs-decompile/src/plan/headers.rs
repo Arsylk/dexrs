@@ -48,8 +48,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use dexrs_idioms::{HiddenBridge, HierarchyPlan, MissingMethod, MissingName, NarrowedMethod};
 use dexrs_model::{
-    AccessFlags, ClassDef, ClassId, MethodDef, MethodId, Overridden, Prim, Program, ProtoId,
-    StringId, Subtype, TypeId,
+    AccessFlags, ClassDef, ClassId, Enclosing, MethodDef, MethodId, Overridden, Prim, Program,
+    ProtoId, StringId, Subtype, TypeId,
 };
 use dexrs_types::signature::parse_method;
 use dexrs_types::{
@@ -110,6 +110,7 @@ pub(crate) fn compute(program: &Program<'_>, erased: &BTreeSet<ClassId>) -> Hier
                         }
                     }
                 }
+                out.access.extend(d.access);
                 out.hidden.extend(d.hidden);
                 out.renamed.extend(d.renamed);
                 if !d.missing.is_empty() {
@@ -188,6 +189,7 @@ struct Decision {
     forms: Vec<(MethodId, Form)>,
     hidden: Vec<(MethodId, HiddenBridge)>,
     renamed: Vec<MethodId>,
+    access: Vec<(MethodId, AccessFlags)>,
     missing: Vec<MissingMethod>,
     /// The classes above that must print their supertypes raw.
     blamed: Vec<TypeId>,
@@ -226,6 +228,8 @@ struct Member<'p> {
     /// The declared types.
     own: Shape,
     expected: Vec<Expected>,
+    /// The widest access of the methods it overrides.
+    over_access: AccessFlags,
     /// Whether every method it overrides is one of the program's.
     renamable: bool,
     /// The method it forwards to, when it is a bridge.
@@ -298,7 +302,7 @@ impl<'x> Cx<'x, '_> {
         let targets: BTreeMap<MethodId, (MethodId, bool)> = listed
             .iter()
             .filter(|(m, _)| m.access.is_bridge() && m.code.is_some())
-            .filter_map(|(m, _)| Some((m.id, bridges::forwarded(program, def, m)?)))
+            .filter_map(|(m, _)| Some((m.id, bridges::forwarded(program, def, m, true)?)))
             .collect();
         if erased {
             let header = raw_header(&declared, true);
@@ -316,10 +320,10 @@ impl<'x> Cx<'x, '_> {
         let mut best: Option<Decision> = None;
         for first in [start, raw_header(&declared, false)] {
             sigs.replace_class(first.clone());
-            let header = match self.reconcile(&mut sigs, first) {
+            let header = match reconcile(program, &mut sigs, first) {
                 Ok(h) => h,
-                Err(b) => {
-                    blamed.extend(b);
+                Err(target) => {
+                    blamed.extend(self.at_fault(&sigs, def.ty, target));
                     continue;
                 }
             };
@@ -381,33 +385,6 @@ impl<'x> Cx<'x, '_> {
         out
     }
 
-    /// `info` changed until every generic supertype is seen one way, described in `sigs`;
-    /// the classes above to change instead when no header of this class does it.
-    fn reconcile(
-        &self,
-        sigs: &mut UnitSignatures,
-        mut info: ClassGeneric,
-    ) -> Result<ClassGeneric, Vec<TypeId>> {
-        for _ in 0..MAX_HEADER_STEPS {
-            let (_, conflicts) = views(sigs, info.ty);
-            let Some((target, args)) = conflicts.first() else {
-                return Ok(info);
-            };
-            let next = args
-                .as_ref()
-                .and_then(|a| infer_raw(sigs, &info, *target, a))
-                .or_else(|| drop_arguments(sigs, &info, *target));
-            match next {
-                Some(next) => {
-                    info = next;
-                    sigs.replace_class(info.clone());
-                }
-                None => return Err(self.at_fault(sigs, info.ty, *target)),
-            }
-        }
-        Err(Vec::new())
-    }
-
     /// The program classes above `ty` whose own header names a supertype through which they
     /// see `target` parameterised.
     fn at_fault(&self, sigs: &UnitSignatures, ty: TypeId, target: TypeId) -> Vec<TypeId> {
@@ -446,7 +423,7 @@ impl<'x> Cx<'x, '_> {
     ) -> Decision {
         let program = self.program;
         let s = program.symbols();
-        let (views, _) = views(sigs, def.ty);
+        let (views, _) = views(program, sigs, def.ty);
         let mut members: Vec<Member<'x>> = Vec::with_capacity(listed.len());
         for (m, over) in listed {
             let (Some(sym), Some(erased)) = (s.get_method(m.id), descriptor_shape(program, m.id))
@@ -467,6 +444,17 @@ impl<'x> Cx<'x, '_> {
                     .iter()
                     .filter_map(|o| self.expected(sigs, &views, o))
                     .collect(),
+                over_access: over
+                    .iter()
+                    .map(|o| {
+                        match o {
+                            Overridden::Method(id) => self.out.access.get(id).copied(),
+                            Overridden::Framework { .. } => None,
+                        }
+                        .unwrap_or_else(|| overridden_access(program, o))
+                    })
+                    .max_by_key(|&a| access_rank(a))
+                    .unwrap_or(AccessFlags::PRIVATE),
                 renamable: over.iter().all(
                     |o| matches!(o, Overridden::Method(id) if program.method_def(*id).is_some()),
                 ),
@@ -560,6 +548,26 @@ impl<'x> Cx<'x, '_> {
                 }
             }
         }
+        // A method may not be less accessible than one it overrides (JLS §8.4.8.3), those its
+        // hidden bridges override included.
+        for m in &members {
+            let widest = members
+                .iter()
+                .filter(|b| {
+                    d.hidden
+                        .iter()
+                        .any(|(h, t)| *h == b.def.id && t.target == m.def.id)
+                })
+                .map(|b| b.over_access)
+                .chain([m.over_access])
+                .max_by_key(|&a| access_rank(a))
+                .unwrap_or(AccessFlags::PRIVATE);
+            if access_rank(widest) > access_rank(m.def.access)
+                && (access_rank(m.def.access) > 1 || self.one_package(def))
+            {
+                d.access.push((m.def.id, widest));
+            }
+        }
         for (i, (m, form)) in members.iter().zip(forms).enumerate() {
             if hidden.get(i) == Some(&true) {
                 continue;
@@ -577,6 +585,59 @@ impl<'x> Cx<'x, '_> {
             }
         }
         d
+    }
+
+    /// Whether each program subclass of `def` overrides all of the members `same`, which
+    /// share a name and parameters, or none.
+    fn overridden_together(&self, def: &ClassDef, same: &[usize], members: &[Member<'_>]) -> bool {
+        let s = self.program.symbols();
+        let wanted: BTreeSet<(StringId, ProtoId)> = same
+            .iter()
+            .filter_map(|&i| members.get(i))
+            .map(|m| (m.name, m.proto))
+            .collect();
+        let mut queue: Vec<ClassId> = self.program.subclasses(def.ty).to_vec();
+        let mut seen: HashSet<ClassId> = HashSet::new();
+        while let Some(c) = queue.pop() {
+            if !seen.insert(c) {
+                continue;
+            }
+            let Some(sub) = self.program.get_class_by_id(c) else {
+                return false;
+            };
+            let declared: BTreeSet<(StringId, ProtoId)> = sub
+                .methods
+                .iter()
+                .filter_map(|m| s.get_method(m.id).map(|x| (x.name, x.proto)))
+                .filter(|x| wanted.contains(x))
+                .collect();
+            if seen.len() > MAX_WALK || !(declared.is_empty() || declared.len() == wanted.len()) {
+                return false;
+            }
+            queue.extend(self.program.subclasses(sub.ty));
+        }
+        true
+    }
+
+    /// Whether every program subclass of `def` is in its package: a package-private method of
+    /// it made more accessible is then overridden by no other method than before.
+    fn one_package(&self, def: &ClassDef) -> bool {
+        let s = self.program.symbols();
+        let mut queue: Vec<ClassId> = self.program.subclasses(def.ty).to_vec();
+        let mut seen: HashSet<ClassId> = HashSet::new();
+        while let Some(c) = queue.pop() {
+            if !seen.insert(c) {
+                continue;
+            }
+            let Some(sub) = self.program.get_class_by_id(c) else {
+                return false;
+            };
+            if seen.len() > MAX_WALK || s.package(sub.ty) != s.package(def.ty) {
+                return false;
+            }
+            queue.extend(self.program.subclasses(sub.ty));
+        }
+        true
     }
 
     /// `shape` as the declaration of method `m`.
@@ -642,7 +703,10 @@ impl<'x> Cx<'x, '_> {
             .collect();
         let fits = |x: &Shape| expected.iter().all(|e| fits(program, sigs, x, e));
         if fits(&m.own) {
-            return Some((Form::Own, m.own.clone()));
+            return Some(
+                self.named(def, sigs, m, &expected)
+                    .unwrap_or_else(|| (Form::Own, m.own.clone())),
+            );
         }
         let first = expected.first()?;
         if expected
@@ -755,6 +819,44 @@ impl<'x> Cx<'x, '_> {
         None
     }
 
+    /// Method `m`, which fits by its erasure alone, with the type variables of its class the
+    /// supertype requires: a subclass that fixes them (`extends AbstractList<Integer>`) sees
+    /// `add(E)` implement `List<Integer>`, and an erased `add(Object)` not.
+    fn named(
+        &self,
+        def: &ClassDef,
+        sigs: &UnitSignatures,
+        m: &Member<'_>,
+        expected: &[&Expected],
+    ) -> Option<(Form, Shape)> {
+        let program = self.program;
+        if sigs.method(m.def.id).is_some_and(|g| g.from_signature)
+            || program.subclasses(def.ty).is_empty()
+        {
+            return None;
+        }
+        let fits = |x: &Shape| expected.iter().all(|e| fits(program, sigs, x, e));
+        let e = expected
+            .iter()
+            .find(|e| !e.opaque && e.shape.params.iter().any(is_type_var))?;
+        let types = Shape {
+            type_params: 0,
+            params: e.shape.params.clone(),
+            ret: m.own.ret.clone(),
+        };
+        if e.shape.type_params != 0 || e.erased.params != m.erased.params {
+            return None;
+        }
+        if fits(&types) {
+            return Some((narrowed(&types, false), types));
+        }
+        let types = Shape {
+            ret: e.shape.ret.clone(),
+            ..types
+        };
+        (is_type_var(&types.ret) && fits(&types)).then(|| (narrowed(&types, true), types))
+    }
+
     /// Whether bridge `i` need not print: `target` fits everything the bridge overrides
     /// (erased, when only that does), or has its parameters and a narrower return type.
     #[allow(
@@ -776,13 +878,20 @@ impl<'x> Cx<'x, '_> {
         let Some(bridge) = members.get(i) else {
             return false;
         };
+        // A narrower return type of the same parameters: every call of the bridge reaches
+        // the target by its name and parameters.
+        let widens = descriptor_shape(program, target).is_some_and(|t| {
+            t.params == bridge.erased.params && covariant(program, &t.ret, &bridge.erased.ret)
+        });
         let all = |x: &Shape| {
-            !bridge.expected.is_empty() && bridge.expected.iter().all(|e| fits(program, sigs, x, e))
+            (widens || !bridge.expected.is_empty())
+                && bridge.expected.iter().all(|e| fits(program, sigs, x, e))
         };
         if inherited {
-            return self
-                .expected(sigs, views, &Overridden::Method(target))
-                .is_some_and(|t| all(&t.shape) || all(&t.erased));
+            return widens
+                || self
+                    .expected(sigs, views, &Overridden::Method(target))
+                    .is_some_and(|t| all(&t.shape) || all(&t.erased));
         }
         let Some(t) = members.iter().position(|m| m.def.id == target) else {
             return false;
@@ -790,22 +899,26 @@ impl<'x> Cx<'x, '_> {
         let (Some(m), Some(shape)) = (members.get(t), shapes.get(t).cloned()) else {
             return false;
         };
-        // A narrower return type of the same parameters: the two cannot both print.
-        if m.erased.params == bridge.erased.params {
-            return covariant(program, &m.erased.ret, &bridge.erased.ret);
+        if !widens && m.erased.params == bridge.erased.params {
+            return false;
         }
         if all(&shape) {
             return true;
         }
-        // Erased, the target may fit both what it overrides and what the bridge does.
+        // With less of its generic types, the target may fit both what it overrides and what
+        // the bridge does.
         let own = |x: &Shape| m.expected.iter().all(|e| fits(program, sigs, x, e));
-        for ret in [&shape.ret, &m.erased.ret] {
+        for (params, ret) in [
+            (&shape.params, &m.erased.ret),
+            (&m.erased.params, &shape.ret),
+            (&m.erased.params, &m.erased.ret),
+        ] {
             let erased = Shape {
                 type_params: 0,
-                params: m.erased.params.clone(),
+                params: params.clone(),
                 ret: ret.clone(),
             };
-            if (m.own.type_params == 0 || ret == &m.erased.ret) && own(&erased) && all(&erased) {
+            if (m.own.type_params == 0 || erased == m.erased) && own(&erased) && all(&erased) {
                 let form = Form::Erased(MethodGeneric {
                     method: m.def.id,
                     declaring: program
@@ -825,13 +938,12 @@ impl<'x> Cx<'x, '_> {
                 return true;
             }
         }
-        false
+        widens
     }
 
     /// The pairs of members `(duplicate, kept)`: one name, one parameter list, the same
     /// instructions, the kept one returning a subtype of what the duplicate does. A subclass
-    /// overriding one and not the other tells them apart, so the class or the kept method is
-    /// final or has no subclass in the program.
+    /// overriding one and not the other tells them apart.
     fn duplicates(
         &self,
         def: &ClassDef,
@@ -854,29 +966,29 @@ impl<'x> Cx<'x, '_> {
             if group.len() < 2 {
                 continue;
             }
-            let ret = |i: usize| members.get(i).map(|m| &m.erased.ret);
-            let Some(&kept) = group.iter().find(|&&k| {
-                group.iter().all(|&o| {
-                    o == k
-                        || matches!((ret(k), ret(o)), (Some(a), Some(b)) if covariant(program, a, b))
-                })
-            }) else {
-                continue;
-            };
-            let Some(k) = members.get(kept) else { continue };
-            if !(def.access.is_final()
-                || k.def.access.is_final()
-                || program.subclasses(def.ty).is_empty())
-            {
-                continue;
-            }
-            for i in group {
-                if i != kept
-                    && members
-                        .get(i)
-                        .is_some_and(|m| same_code(program, def, m.def, k.def))
+            // Those with the same instructions, among them the one the others only widen.
+            let mut left = group;
+            while let Some(&first) = left.first() {
+                let (same, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|&&i| {
+                    i == first
+                        || matches!((members.get(first), members.get(i)), (Some(a), Some(b))
+                            if same_code(program, def, a.def, b.def))
+                });
+                left = rest;
+                let ret = |i: usize| members.get(i).map(|m| &m.erased.ret);
+                let kept = same.iter().copied().find(|&k| {
+                    same.iter().all(|&o| {
+                        o == k
+                            || matches!((ret(k), ret(o)), (Some(a), Some(b)) if covariant(program, a, b))
+                    })
+                });
+                let Some(kept) = kept.filter(|_| same.len() > 1) else {
+                    continue;
+                };
+                if members.get(kept).is_some_and(|k| k.def.access.is_final())
+                    || self.overridden_together(def, &same, members)
                 {
-                    out.push((i, kept));
+                    out.extend(same.into_iter().filter(|&i| i != kept).map(|i| (i, kept)));
                 }
             }
         }
@@ -970,6 +1082,10 @@ impl<'x> Cx<'x, '_> {
             .into_iter()
             .find(|f| f.descriptor == descriptor)?
             .decl;
+        // javac reads the method a framework bridge stands for, not the bridge.
+        if decl.access.is_bridge() {
+            return None;
+        }
         let erased = text_shape(program, &descriptor)?;
         let generic = decl
             .signature
@@ -1068,7 +1184,7 @@ impl<'x> Cx<'x, '_> {
                 .collect(),
             ret: sigs.erasure(self.program, &x.ret),
         };
-        if info.type_params.is_empty() {
+        if info.type_params.is_empty() && !views.contains_key(&ty) {
             let erased = if opaque { descriptor } else { erase(&shape) };
             return Some(Expected {
                 shape,
@@ -1300,7 +1416,7 @@ impl<'x> Cx<'x, '_> {
             all.replace_class(info.clone());
         }
         let sigs = &all;
-        let (mut views, _) = views(sigs, def.ty);
+        let (mut views, _) = views(program, sigs, def.ty);
         // The class itself, through its own type variables.
         if let Type::Class { ty, args } = sigs.this_type(def.ty) {
             views.insert(ty, args);
@@ -1350,6 +1466,7 @@ impl<'x> Cx<'x, '_> {
                 && printed.iter().any(|(n, shape)| {
                     (Some(*n) == id_name || Some(*n) == known)
                         && same_erasure(program, sigs, &shape.params, &e.erased.params)
+                        && returns(program, sigs, &shape.ret, &e, true)
                 })
             {
                 continue;
@@ -1396,6 +1513,44 @@ impl<'x> Cx<'x, '_> {
             });
         }
         out
+    }
+}
+
+/// The access modifier of overridden method `o`; none when nothing declares it.
+fn overridden_access(program: &Program<'_>, o: &Overridden) -> AccessFlags {
+    let modifier = |a: AccessFlags| {
+        if a.is_public() {
+            AccessFlags::PUBLIC
+        } else if a.is_protected() {
+            AccessFlags::PROTECTED
+        } else {
+            AccessFlags::NONE
+        }
+    };
+    match o {
+        Overridden::Method(id) => program
+            .method_decl(*id)
+            .map_or(AccessFlags::NONE, |d| modifier(d.access)),
+        Overridden::Framework {
+            ty,
+            name,
+            descriptor,
+        } => program
+            .framework()
+            .and_then(|set| set.find(program.symbols().type_desc(*ty)))
+            .and_then(|c| c.method(name, descriptor))
+            .map_or(AccessFlags::NONE, |m| modifier(AccessFlags(m.access()))),
+    }
+}
+
+/// How accessible a method with flags `a` is: private, package, protected, public.
+fn access_rank(a: AccessFlags) -> u8 {
+    if a.is_public() {
+        3
+    } else if a.is_protected() {
+        2
+    } else {
+        u8::from(!a.is_private())
     }
 }
 
@@ -1477,17 +1632,47 @@ fn framework_implements(program: &Program<'_>, ty: TypeId, name: &str, desc: &st
         })
 }
 
+/// `info` changed until every generic supertype is seen one way, and described in `sigs`;
+/// the supertype no header of this class sees one way otherwise.
+pub(crate) fn reconcile(
+    program: &Program<'_>,
+    sigs: &mut UnitSignatures,
+    mut info: ClassGeneric,
+) -> Result<ClassGeneric, TypeId> {
+    let mut last = info.ty;
+    for _ in 0..MAX_HEADER_STEPS {
+        let (_, conflicts) = views(program, sigs, info.ty);
+        let Some((target, args)) = conflicts.first() else {
+            return Ok(info);
+        };
+        last = *target;
+        info = args
+            .as_ref()
+            .and_then(|a| infer_raw(sigs, &info, last, a))
+            .or_else(|| drop_arguments(sigs, &info, last))
+            .ok_or(last)?;
+        sigs.replace_class(info.clone());
+    }
+    Err(last)
+}
+
 /// The arguments class `ty` sees each generic supertype with (none for raw), the first path
 /// to each deciding, and the supertypes its paths disagree on, each with the
 /// parameterisation one of them gives.
 #[allow(clippy::type_complexity, reason = "the two results of one walk")]
-fn views(sigs: &UnitSignatures, ty: TypeId) -> (Views, Vec<(TypeId, Option<Box<[TypeArg]>>)>) {
+fn views(
+    program: &Program<'_>,
+    sigs: &UnitSignatures,
+    ty: TypeId,
+) -> (Views, Vec<(TypeId, Option<Box<[TypeArg]>>)>) {
     let mut out = Views::new();
     let mut conflicts: Vec<(TypeId, Option<Box<[TypeArg]>>)> = Vec::new();
-    let mut queue: VecDeque<Type> = VecDeque::from([sigs.this_type(ty)]);
-    let mut seen: HashSet<Type> = HashSet::new();
-    while let Some(t) = queue.pop_front() {
-        if seen.len() > MAX_WALK || !seen.insert(t.clone()) {
+    let scope = enclosing_classes(program, ty);
+    // Each type with whether a raw type above it erased it.
+    let mut queue: VecDeque<(Type, bool)> = VecDeque::from([(sigs.this_type(ty), false)]);
+    let mut seen: HashSet<(Type, bool)> = HashSet::new();
+    while let Some((t, erased)) = queue.pop_front() {
+        if seen.len() > MAX_WALK || !seen.insert((t.clone(), erased)) {
             continue;
         }
         let Type::Class { ty: cur, args } = &t else {
@@ -1497,6 +1682,14 @@ fn views(sigs: &UnitSignatures, ty: TypeId) -> (Views, Vec<(TypeId, Option<Box<[
             continue;
         };
         let generic = !info.type_params.is_empty();
+        // An inner class of a generic class named from outside it is raw: the outer type's
+        // arguments, which a type here cannot hold, print nowhere. javac erases every
+        // supertype of a raw type, those of the classes without parameters above it too.
+        let inner = *cur != ty && inner_to_generic(program, sigs, *cur, &scope);
+        if inner && !generic {
+            out.insert(*cur, Box::default());
+        }
+        let erased = erased || inner || (generic && args.is_empty() && *cur != ty);
         if generic && *cur != ty {
             match out.get(cur) {
                 None => {
@@ -1516,7 +1709,9 @@ fn views(sigs: &UnitSignatures, ty: TypeId) -> (Views, Vec<(TypeId, Option<Box<[
             }
         }
         for sup in info.superclass.iter().chain(info.interfaces.iter()) {
-            let sup = if !generic {
+            let sup = if erased {
+                sup.raw()
+            } else if !generic {
                 sup.clone()
             } else if args.is_empty() {
                 sup.raw()
@@ -1524,10 +1719,67 @@ fn views(sigs: &UnitSignatures, ty: TypeId) -> (Views, Vec<(TypeId, Option<Box<[
                 sigs.substitute_class_args(sup, TypeVarOwner::Class(*cur), args)
                     .unwrap_or_else(|| sup.raw())
             };
-            queue.push_back(sup);
+            queue.push_back((sup, erased));
         }
     }
     (out, conflicts)
+}
+
+/// The classes lexically enclosing class `ty`, itself first.
+fn enclosing_classes(program: &Program<'_>, ty: TypeId) -> Vec<TypeId> {
+    let mut out = vec![ty];
+    let mut cur = ty;
+    while out.len() <= MAX_DEPTH {
+        cur = match program.class_decl(cur).map(|d| d.enclosing) {
+            Some(Enclosing::Class(o)) => o,
+            Some(Enclosing::Method(m)) => match program.symbols().get_method(m) {
+                Some(sym) => sym.class,
+                None => break,
+            },
+            _ => break,
+        };
+        if out.contains(&cur) {
+            break;
+        }
+        out.push(cur);
+    }
+    out
+}
+
+/// Whether class `ty` is an inner member class of a generic class not among `scope`, the
+/// classes whose type variables the code naming it can name.
+fn inner_to_generic(
+    program: &Program<'_>,
+    sigs: &UnitSignatures,
+    ty: TypeId,
+    scope: &[TypeId],
+) -> bool {
+    let mut cur = ty;
+    for _ in 0..MAX_DEPTH {
+        let Some(d) = program.class_decl(cur) else {
+            return false;
+        };
+        let Enclosing::Class(outer) = d.enclosing else {
+            return false;
+        };
+        if d.access.is_static() || d.access.is_interface() || scope.contains(&outer) {
+            return false;
+        }
+        let generic = sigs.class(outer).map_or_else(
+            || {
+                program
+                    .class_decl(outer)
+                    .and_then(|o| o.signature)
+                    .is_some_and(|s| s.starts_with('<'))
+            },
+            |o| !o.type_params.is_empty(),
+        );
+        if generic {
+            return true;
+        }
+        cur = outer;
+    }
+    false
 }
 
 /// `info` with a direct supertype it names raw given the type arguments under which it sees
