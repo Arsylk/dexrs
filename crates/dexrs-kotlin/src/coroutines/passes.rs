@@ -3294,7 +3294,9 @@ fn build_suspend_kcall_parts(
             kp.metadata(cid).is_some_and(|meta| {
                 matches!(
                     meta.metadata,
-                    KotlinMetadata::FileFacade(_) | KotlinMetadata::MultiFileClassPart { .. }
+                    KotlinMetadata::FileFacade(_)
+                        | KotlinMetadata::MultiFileClassFacade(_)
+                        | KotlinMetadata::MultiFileClassPart { .. }
                 )
             }) && (is_kotlin_library_runtime_class(program, kp, cid)
                 || facts

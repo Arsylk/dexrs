@@ -3502,6 +3502,27 @@ fn lower_kcall_with_recv<'a>(
             }
         }
     }
+    // An extension call whose declared result is a type parameter (`xs.getOrNull(1)`) returns its
+    // erasure, and kotlinc casts it to the argument, as for the same function called statically.
+    if !kc.suspend && !kc.composable && kc.default.is_none() && need_value && res_ty.is_reference()
+    {
+        let returns_param = kp
+            .decl_of_method(kc.target)
+            .and_then(|d| kp.index().function(d))
+            .is_some_and(|f| {
+                matches!(
+                    f.return_type.classifier,
+                    dexrs_kotlin::km::KmClassifier::TypeParameter(_)
+                )
+            });
+        if returns_param {
+            let raw = symbols
+                .get_method(target_mid)
+                .and_then(|ms| symbols.get_proto(ms.proto))
+                .map(|p| p.ret);
+            return maybe_erasure_cast(low, res, raw, res_ty, prov, fuel);
+        }
+    }
     // A `suspend` call returning a non-`Unit` reference type has JVM return type
     // `Ljava/lang/Object;`; kotlinc emits `check-cast` to the erased Kotlin return type at the
     // call site (except in a direct tail-call `return f()`). Derive the callee's declared Kotlin

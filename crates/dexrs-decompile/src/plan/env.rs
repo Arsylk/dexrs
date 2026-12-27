@@ -601,6 +601,7 @@ pub(crate) fn add_kotlin_facts(
                 matches!(
                     m.metadata,
                     dexrs_kotlin::KotlinMetadata::FileFacade(_)
+                        | dexrs_kotlin::KotlinMetadata::MultiFileClassFacade(_)
                         | dexrs_kotlin::KotlinMetadata::MultiFileClassPart { .. }
                 )
             });

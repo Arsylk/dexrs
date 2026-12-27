@@ -1981,6 +1981,7 @@ pub(crate) fn rewrite_jvm_name_facade_calls(
                         matches!(
                             meta.metadata,
                             crate::metadata::KotlinMetadata::FileFacade(_)
+                                | crate::metadata::KotlinMetadata::MultiFileClassFacade(_)
                                 | crate::metadata::KotlinMetadata::MultiFileClassPart { .. }
                         )
                     }) && plan

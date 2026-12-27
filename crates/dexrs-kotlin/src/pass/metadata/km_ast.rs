@@ -127,6 +127,8 @@ pub(crate) const fn km_variance(v: KmVariance) -> KVariance {
 #[derive(Clone, Default)]
 pub(crate) struct TpScope<'a> {
     layers: Vec<&'a [KmTypeParameter]>,
+    /// The program's value classes with their underlying types ([`unboxed_value`]).
+    values: Option<&'a BTreeMap<TypeId, KmType>>,
 }
 
 impl<'a> TpScope<'a> {
@@ -136,7 +138,10 @@ impl<'a> TpScope<'a> {
         let mut layers = Vec::with_capacity(self.layers.len() + 1);
         layers.push(tps);
         layers.extend(self.layers.iter().copied());
-        Self { layers }
+        Self {
+            layers,
+            values: self.values,
+        }
     }
 
     /// Looks up type parameter `id` from innermost to outermost layer.
@@ -197,7 +202,10 @@ pub(crate) fn class_tp_scope<'a>(
         let desc = program.symbols().type_desc(def.ty);
         cur = outer_class_from_desc(program, desc);
     }
-    TpScope { layers }
+    TpScope {
+        layers,
+        values: Some(kp.index().value_classes()),
+    }
 }
 
 fn outer_class_from_desc(program: &Program<'_>, desc: &str) -> Option<ClassId> {
@@ -480,6 +488,9 @@ fn km_to_ktype_at(
             // Regular / mapped class types
             let (desc, mutable) = kotlin_class_to_jvm(name);
             let ty_id = symbols.lookup_type(&desc);
+            if let Some(t) = unboxed_value(symbols, scope, km, ty_id, fallback, depth) {
+                return t;
+            }
             let args: Vec<KTypeArg> = km
                 .arguments
                 .iter()
@@ -511,6 +522,42 @@ fn km_to_ktype_at(
             }
         }
     }
+}
+
+/// The type of a declaration slot that metadata types as a value class and whose JVM type
+/// `fallback` is the class's underlying type: that type, which every use of the slot in the
+/// JVM code has (kotlinc passes the value unboxed, so the code holds no trace of the class).
+/// Declared as the value class, the slot would fit none of them, and its method would get a
+/// mangled name. `None` for any other class, and for a slot that holds the class's own objects
+/// (a nullable or generic use), as a suspend function's result over a primitive does.
+fn unboxed_value(
+    symbols: &Symbols,
+    scope: &TpScope<'_>,
+    km: &KmType,
+    class: Option<TypeId>,
+    fallback: Option<&JType>,
+    depth: usize,
+) -> Option<KType> {
+    let slot = fallback?;
+    if let JType::Prim(p) = slot {
+        // No other class has a primitive slot; `kotlin/UInt` needs no metadata here.
+        return (*p != Prim::Void).then(|| KType::not_null(slot.clone()));
+    }
+    if slot.class_id().is_some() && slot.class_id() == class {
+        return None;
+    }
+    let under = scope.values?.get(&class?)?;
+    // The underlying type names the value class's own type parameters, which erase.
+    let own = TpScope {
+        layers: Vec::new(),
+        values: scope.values,
+    };
+    let mut t = km_to_ktype_at(symbols, &own, under, false, Some(slot), depth + 1);
+    if matches!(t.ty, JType::Prim(_)) {
+        return None;
+    }
+    t.nullable |= km.is_nullable();
+    Some(t)
 }
 
 fn km_proj_to_karg(
@@ -2360,6 +2407,34 @@ mod tests {
                 "overflowing function arity must not be classified as KFunType"
             );
         }
+    }
+
+    /// A slot that metadata types as a value class has the JVM type it holds: the underlying
+    /// type, which the body uses, but the class itself where the slot holds its objects.
+    #[test]
+    fn unboxed_value_class_slots_take_their_jvm_type() {
+        let mut symbols = Symbols::default();
+        let class = symbols.intern_type("La/Name;").expect("type");
+        let string = symbols.intern_type("Ljava/lang/String;").expect("type");
+        let object = symbols.intern_type("Ljava/lang/Object;").expect("type");
+        let values = BTreeMap::from([(class, mk_km_type("kotlin/String".to_owned()))]);
+        let scope = TpScope {
+            layers: Vec::new(),
+            values: Some(&values),
+        };
+        let km = mk_km_type("a/Name".to_owned());
+        let slot = |t: JType| km_to_ktype(&symbols, &scope, &km, false, Some(&t));
+        assert_eq!(slot(JType::LONG), KType::not_null(JType::LONG));
+        assert_eq!(slot(JType::class(string)).ty, JType::class(string));
+        assert_eq!(slot(JType::class(class)).ty, JType::class(class));
+        // A primitive in an `Object` slot is boxed: a suspend function's result.
+        let values = BTreeMap::from([(class, mk_km_type("kotlin/Long".to_owned()))]);
+        let scope = TpScope {
+            layers: Vec::new(),
+            values: Some(&values),
+        };
+        let boxed = km_to_ktype(&symbols, &scope, &km, true, Some(&JType::class(object)));
+        assert_eq!(boxed.ty, JType::class(class));
     }
 
     #[test]

@@ -1603,7 +1603,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         !kc.suspend || kc.default.is_some()
     }
 
-    fn km_function(&self, m: MethodId) -> Option<&crate::km::KmFunction> {
+    pub(crate) fn km_function(&self, m: MethodId) -> Option<&crate::km::KmFunction> {
         let planned = self
             .scope
             .facts()

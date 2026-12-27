@@ -2258,9 +2258,19 @@ fn rewrite_kotlin_calls_expr(
         ExprKind::Call {
             target: InvokeTarget::Method(m),
             args,
+            type_args,
             ..
+        } => {
+            let elem = type_args
+                .is_empty()
+                .then(|| vararg_type_arg(cx, *m, args.last(), env))
+                .flatten();
+            if splice_vararg_literal(cx, *m, args) {
+                type_args.extend(elem);
+                changed = true;
+            }
         }
-        | ExprKind::New {
+        ExprKind::New {
             ctor: Some(m),
             args,
             ..
@@ -2647,6 +2657,7 @@ fn rewrite_kotlin_calls_expr(
                 matches!(
                     meta.metadata,
                     crate::metadata::KotlinMetadata::FileFacade(_)
+                        | crate::metadata::KotlinMetadata::MultiFileClassFacade(_)
                         | crate::metadata::KotlinMetadata::MultiFileClassPart { .. }
                 )
             }) && cx
@@ -8037,6 +8048,63 @@ fn is_empty_null_vararg(symbols: &dexrs_model::Symbols, method: MethodId, arg: &
             &symbols.proto_descriptor(m.proto),
         )
     })
+}
+
+/// The type argument a call of `method`, a Kotlin function whose one type parameter is its
+/// `vararg` element's, needs once the elements of the array literal `lit` are its arguments:
+/// kotlinc allocates an array of the type it infers for `T`, which is not the literal's when
+/// the elements' own types differ from it (`listOf<Any>(1, 0.5f)`, two subclasses of one
+/// sealed class). `None` when every element has the literal's element type, or when the type
+/// cannot be written so (a generic class, a nullable element).
+fn vararg_type_arg(
+    cx: &Cx<'_, '_>,
+    method: MethodId,
+    lit: Option<&Expr>,
+    env: &mut Env,
+) -> Option<JType> {
+    let mut lit = lit?;
+    while let ExprKind::Cast { e, .. } = &lit.kind {
+        lit = e;
+    }
+    let (
+        JType::Array(elem),
+        ExprKind::ArrayLit(elems)
+        | ExprKind::NewArray {
+            init: Some(elems), ..
+        },
+    ) = (&lit.ty, &lit.kind)
+    else {
+        return None;
+    };
+    let class = elem.class_id()?;
+    let program = cx.program();
+    let f = cx.km_function(method)?;
+    let own = matches!(f.type_parameters.as_slice(), [t] if f
+        .value_parameters
+        .last()
+        .and_then(|p| p.vararg_element_type.as_ref())
+        .is_some_and(|v| matches!(v.classifier, crate::km::KmClassifier::TypeParameter(i) if i == t.id)));
+    let planned = crate::pass::metadata::km_ast::planned_of(cx.scope.facts())?;
+    let km = program
+        .class_id(class)
+        .and_then(|c| planned.program.metadata(c));
+    let generic = program
+        .class_decl(class)
+        .is_none_or(|d| d.signature.as_deref().is_some_and(|s| s.starts_with('<')))
+        || matches!(km.map(|m| &m.metadata), Some(crate::metadata::KotlinMetadata::Class(c)) if !c.type_parameters.is_empty());
+    if !own || generic {
+        return None;
+    }
+    let mut same = true;
+    for x in elems {
+        let k = cx.ty(x, env);
+        if k.null != Null::NotNull {
+            return None;
+        }
+        let boxed = k.ty.prim().and_then(|p| cx.known.boxed(p));
+        same &= boxed.or(k.ty.class_id()) == Some(class);
+    }
+    (!same).then(|| JType::class(class))
 }
 
 /// Splices a fresh array literal passed to the `vararg` slot of method `m` (Java or Kotlin,
