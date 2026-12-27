@@ -159,7 +159,7 @@ fn plan_inner(
         return None;
     }
     let env = env::compute(program, &aliases);
-    let throws = throws::compute(program, &opts.budgets, &irs, cancel)?;
+    let throws = throws::compute(program, &opts.budgets, &irs, &bridges, cancel)?;
     if is_cancelled() {
         return None;
     }
