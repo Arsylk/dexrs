@@ -96,7 +96,7 @@ mod tests {
         assert!(one.contains(".INSTANCE;"), "{one}");
         // One created in the arguments of `super(..)`, before any declaration of the body.
         let sup = &out["n/Sup.java"];
-        assert!(sup.contains("\n    static final class C"), "{sup}");
+        assert!(sup.contains("\n    static class C"), "{sup}");
     }
 
     #[test]

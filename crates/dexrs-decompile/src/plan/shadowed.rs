@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dexrs_ast::{AliasTable, ClassNesting};
 use dexrs_idioms::{DeclRefs, RefKey};
-use dexrs_model::{FieldId, MethodId, Program, Site, Subtype, TypeId};
+use dexrs_model::{FieldId, MethodDef, Program, Site, Subtype, TypeId};
 use rayon::prelude::*;
 
 use super::units::{Membership, Units};
@@ -128,7 +128,11 @@ fn over_types(
         .classes()
         .collect::<Vec<_>>()
         .par_iter()
-        .filter(|(ty, a)| a.nesting == ClassNesting::Member && named_by_code(program, units, *ty))
+        .filter(|(ty, a)| {
+            a.nesting == ClassNesting::Member
+                && a.outer
+                    .is_some_and(|o| named_by_code(program, units, *ty, o))
+        })
         .map(|(ty, _)| *ty)
         .collect();
     needed.extend(by_code);
@@ -186,35 +190,47 @@ fn obscuring(
 }
 
 /// Whether code may name class `ty` where only a name can stand: a method handle, a lambda
-/// class (a synthetic class) or a synthetic method refers to one of its methods, which may print as a
-/// method reference, or `ty` is an interface with a static method some code calls.
-fn named_by_code(program: &Program<'_>, units: &Units, ty: TypeId) -> bool {
+/// class (a synthetic class), directly or through a synthetic method, refers to one of its methods, which may print as a
+/// method reference, or `ty`, a member of class `outer`, is an interface with a static method some code calls.
+fn named_by_code(program: &Program<'_>, units: &Units, ty: TypeId, outer: TypeId) -> bool {
     let Some(def) = program.class(ty) else {
         return false;
     };
     let s = program.symbols();
-    let lambda = |site: &Site| {
-        // The accessor a lambda class calls through is a synthetic method.
-        program
-            .method_def(site.method)
-            .and_then(|(c, i)| c.methods.get(i))
-            .is_some_and(|m| m.access.is_synthetic())
-            || s.get_method(site.method)
-                .and_then(|m| program.class(m.class))
-                .is_some_and(|c| {
-                    c.access.is_synthetic()
-                        || matches!(
-                            units.membership.get(c.id.index()),
-                            Some(Membership::Joined(_))
-                        )
-                })
+    let in_lambda = |site: &Site| {
+        s.get_method(site.method)
+            .and_then(|m| program.class(m.class))
+            .is_some_and(|c| {
+                c.access.is_synthetic()
+                    || matches!(
+                        units.membership.get(c.id.index()),
+                        Some(Membership::Joined(_))
+                    )
+            })
     };
-    let named = |m: MethodId| {
-        !program.handle_refs_to_method(m).is_empty()
-            || program.xrefs_to_method(m).iter().any(lambda)
+    // The accessor a lambda class calls through is a synthetic method.
+    let lambda = |site: &Site| {
+        in_lambda(site)
+            || program
+                .method_def(site.method)
+                .and_then(|(c, i)| c.methods.get(i))
+                .is_some_and(|m| m.access.is_synthetic())
+                && program.xrefs_to_method(site.method).iter().any(in_lambda)
+    };
+    // An instance method of a companion object is called on the field that holds the
+    // object, `Outer.Companion.m()`, which names no class.
+    let companion = program.class(outer).is_some_and(|o| {
+        o.fields
+            .iter()
+            .any(|f| f.access.is_static() && s.get_field(f.id).is_some_and(|x| x.ty == ty))
+    });
+    let named = |m: &MethodDef| {
+        !program.handle_refs_to_method(m.id).is_empty()
+            || (m.access.is_static() || !companion)
+                && program.xrefs_to_method(m.id).iter().any(lambda)
     };
     def.methods.iter().any(|m| {
-        named(m.id)
+        named(m)
             || (def.access.is_interface()
                 && m.access.is_static()
                 && !program.xrefs_to_method(m.id).is_empty())
