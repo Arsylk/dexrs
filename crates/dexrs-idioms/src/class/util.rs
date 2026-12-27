@@ -835,7 +835,10 @@ impl TypeUses {
                 u.decls.entry(*t).or_default().push(ci);
             }
         }
-        u.through = named_through(unit, facts, &u.exprs, &u.decls);
+        // Kotlin's later passes fold the lambda classes that hold such names.
+        if unit.kotlin.is_none() {
+            u.through = named_through(unit, facts, &u.exprs, &u.decls);
+        }
         u
     }
 

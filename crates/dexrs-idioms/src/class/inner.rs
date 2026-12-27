@@ -1339,13 +1339,17 @@ fn plan(
             }
             Ok(sm)
         })();
+        // Kotlin's later passes fold the lambda classes that name a class from elsewhere.
+        let java = unit.kotlin.is_none();
         match placed {
             Ok(sm) => p.site_method = Some(sm),
             // An anonymous class created at its one site may still go there (the
             // anonymous-classes pass, or finish asks for the captures back); one that
             // creates itself, or that something else names, never can.
             Err(why)
-                if nesting == Nesting::Local || sites.len() > outside || why == NAMED_ELSEWHERE =>
+                if nesting == Nesting::Local
+                    || sites.len() > outside
+                    || (why == NAMED_ELSEWHERE && java) =>
             {
                 return Err(why);
             }
