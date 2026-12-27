@@ -39,8 +39,8 @@ use dexrs_ast::{
     ClassAst, Expr, ExprKind, FieldAst, HiddenReason, HideKind, JClassKind, JType, JavaFold,
     LocalDecl, LocalId, LocalRole, MemberAst, MemberKey, MethodAst, MethodKind, Stmt, UnitAst,
 };
-use dexrs_ir::{Fuel, InvokeTarget};
-use dexrs_model::{FieldId, MethodId, Prim, Subtype, TypeId};
+use dexrs_ir::{Fuel, InvokeKind, InvokeTarget};
+use dexrs_model::{FieldId, MethodId, Prim, Program, Subtype, TypeId};
 
 use super::util::{self, Where};
 use super::{ClassPass, Log};
@@ -527,6 +527,17 @@ pub(super) fn local_counts(
     (!w.truncated).then_some((writes, reads))
 }
 
+/// The declaration a call of `m`, invoked as `kind`, resolves to in the program (`m` itself
+/// when it does not): what the plan's tables know a method by, where a call may name it
+/// through a subclass.
+#[must_use]
+pub fn declaration_of(program: &Program<'_>, m: MethodId, kind: InvokeKind) -> MethodId {
+    program
+        .resolve_method_def(m, kind)
+        .and_then(|(c, i)| Some(program.get_class_by_id(c)?.methods.get(i)?.id))
+        .unwrap_or(m)
+}
+
 /// Whether `v` calls a method or creates through a constructor that declares a checked
 /// exception related to one of `raised` (equal, a subtype or a supertype, as finish tests
 /// it): the `throws` the plan prints for a program method, the declaration's otherwise; for
@@ -545,7 +556,8 @@ fn declares_raised(facts: &UnitFacts<'_>, v: &Expr, raised: &[TypeId]) -> bool {
             })
         })
     };
-    let declares = |m: MethodId| {
+    let declares = |m: MethodId, kind: InvokeKind| {
+        let m = declaration_of(p, m, kind);
         let declared: Vec<TypeId> = match facts.plan.throws(m) {
             Some(t) => t.printed.to_vec(),
             None => p
@@ -559,9 +571,10 @@ fn declares_raised(facts: &UnitFacts<'_>, v: &Expr, raised: &[TypeId]) -> bool {
     let w = walk::for_each_expr_in(v, &mut |e| match &e.kind {
         ExprKind::Call {
             target: InvokeTarget::Method(m),
+            kind,
             ..
-        }
-        | ExprKind::New { ctor: Some(m), .. } => hit |= declares(*m),
+        } => hit |= declares(*m, *kind),
+        ExprKind::New { ctor: Some(m), .. } => hit |= declares(*m, InvokeKind::Direct),
         ExprKind::ExternCall {
             class,
             name,

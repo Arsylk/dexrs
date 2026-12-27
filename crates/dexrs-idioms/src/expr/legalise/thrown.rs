@@ -26,7 +26,7 @@ use dexrs_ir::InvokeTarget;
 use dexrs_model::{InvokeKind, MethodId, Subtype, TypeId};
 
 use crate::expr::cx::Cx;
-use crate::expr::overload::{LookupNames, methods_named};
+use crate::expr::overload::{LookupNames, methods_named, printed_method_name};
 use crate::walk;
 
 /// How many classes a member search visits at most.
@@ -65,10 +65,7 @@ pub(crate) fn declared_throws(cx: &Cx<'_>, m: MethodId, kind: InvokeKind) -> Vec
     let program = cx.program();
     // The plan and the unit know a method by its declaration's id, not by the id of a
     // reference through a subclass.
-    let m = program
-        .resolve_method_def(m, kind)
-        .and_then(|(c, i)| Some(program.get_class_by_id(c)?.methods.get(i)?.id))
-        .unwrap_or(m);
+    let m = crate::class::declaration_of(program, m, kind);
     if let Some((_, ast)) = cx.index.method(m) {
         return ast.throws.clone();
     }
@@ -88,15 +85,11 @@ fn params_of(d: &str) -> &str {
     d.rsplit_once(')').map_or(d, |(p, _)| p)
 }
 
-/// The `throws` clause of the member named as `names` say with parameters `params` that
-/// javac finds from class `from`: the nearest declaration on its superclass chain, then in
+/// The `throws` clause of the member printed as `name` with the parameters of `descriptor`
+/// that javac finds from class `from`: the nearest declaration on its superclass chain, then in
 /// its interfaces. `None` when there is none or a class of the walk is not known.
-fn member_throws(
-    cx: &Cx<'_>,
-    from: TypeId,
-    names: LookupNames<'_>,
-    params: &str,
-) -> Option<Vec<JType>> {
+fn member_throws(cx: &Cx<'_>, from: TypeId, name: &str, descriptor: &str) -> Option<Vec<JType>> {
+    let params = params_of(descriptor);
     let program = cx.program();
     let symbols = cx.symbols();
     let mut interfaces: Vec<TypeId> = Vec::new();
@@ -120,13 +113,23 @@ fn member_throws(
         cx.charge(1);
         let decl = program.class_decl(t)?;
         if let Some(def) = program.class(t) {
-            let same_name = methods_named(cx, t, def, names);
-            let methods = || same_name.iter().filter_map(|&i| def.methods.get(i));
-            let hit = methods().find(|md| {
-                symbols
-                    .get_method(md.id)
-                    .is_some_and(|s| params_of(&symbols.proto_descriptor(s.proto)) == params)
-            });
+            // By printed names alone: a method renamed because another shares its name and
+            // parameters is no candidate for the other's.
+            let same_name = methods_named(cx, t, def, LookupNames::new(name, None));
+            let methods = || {
+                same_name
+                    .iter()
+                    .filter_map(|&i| def.methods.get(i))
+                    .filter(|md| printed_method_name(cx, md.id) == Some(name))
+            };
+            let hit = methods()
+                .filter_map(|md| {
+                    let d = symbols.proto_descriptor(symbols.get_method(md.id)?.proto);
+                    let key = (md.access.is_bridge(), d != descriptor);
+                    (params_of(&d) == params).then_some((key, md))
+                })
+                .min_by_key(|(key, _)| *key)
+                .map(|(_, md)| md);
             if let Some(md) = hit {
                 if !md.access.is_bridge() {
                     return Some(declared_throws(cx, md.id, InvokeKind::Virtual));
@@ -146,17 +149,15 @@ fn member_throws(
                 };
             }
         } else {
-            for name in names.iter() {
-                let methods = program.framework_methods(t, name);
-                cx.charge(methods.len() as u64);
-                // A class set lists a class file's bridges, which javac does not call.
-                let hit = methods
-                    .iter()
-                    .filter(|f| params_of(&f.descriptor) == params)
-                    .min_by_key(|f| f.decl.access.is_bridge());
-                if let Some(fm) = hit {
-                    return Some(fm.decl.throws.iter().map(|x| JType::class(*x)).collect());
-                }
+            let methods = program.framework_methods(t, name);
+            cx.charge(methods.len() as u64);
+            // A class set lists a class file's bridges, which javac does not call.
+            let hit = methods
+                .iter()
+                .filter(|f| params_of(&f.descriptor) == params)
+                .min_by_key(|f| f.decl.access.is_bridge());
+            if let Some(fm) = hit {
+                return Some(fm.decl.throws.iter().map(|x| JType::class(*x)).collect());
             }
         }
         interfaces.extend(decl.interfaces.iter().copied());
@@ -395,7 +396,7 @@ impl<'c, 'a> Throws<'c, 'a> {
             .cx
             .local_type(r.local)
             .and_then(|t| self.cx.erased_class(t))
-            .and_then(|c| member_throws(self.cx, c, LookupNames::new("close", None), "("));
+            .and_then(|c| member_throws(self.cx, c, "close", "()V"));
         if let Some(throws) = close {
             self.add(&mut out, listed(self.cx, &throws));
         }
@@ -443,10 +444,9 @@ impl<'c, 'a> Throws<'c, 'a> {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                    let names = LookupNames::new(name, None);
                     self.add(
                         out,
-                        self.member(recv.as_deref(), names, descriptor, &declared),
+                        self.member(recv.as_deref(), name, descriptor, &declared),
                     );
                 }
                 ExprKind::SynthCall { class, name, .. } => {
@@ -480,22 +480,22 @@ impl<'c, 'a> Throws<'c, 'a> {
             return listed(self.cx, &declared);
         }
         let symbols = self.cx.symbols();
-        let (Some(sym), Some(names)) = (symbols.get_method(m), LookupNames::of_method(self.cx, m))
+        let (Some(sym), Some(name)) = (symbols.get_method(m), printed_method_name(self.cx, m))
         else {
             return listed(self.cx, &declared);
         };
         let descriptor = symbols.proto_descriptor(sym.proto);
-        self.member(recv, names, &descriptor, &declared)
+        self.member(recv, name, &descriptor, &declared)
     }
 
-    /// What a call of the member `names` with `descriptor`, whose reference resolves to a
+    /// What a call of the member printed as `name` with `descriptor`, whose reference resolves to a
     /// declaration of `declared`, throws on `recv`. The member is looked up again even in the
     /// class the reference names: it may name a bridge (`StringBuilder.append` returning
     /// `Appendable`), which javac does not call.
     fn member(
         &self,
         recv: Option<&Expr>,
-        names: LookupNames<'_>,
+        name: &str,
         descriptor: &str,
         declared: &[JType],
     ) -> Vec<Thrown> {
@@ -506,15 +506,13 @@ impl<'c, 'a> Throws<'c, 'a> {
         let t = self.cx.typed(recv);
         if let JType::Array(_) = t.ty {
             // `clone()` of an array declares nothing (JLS §10.7).
-            if names.printed == "clone" {
+            if name == "clone" {
                 out.clear();
             }
             return out;
         }
         let from = self.cx.erased_class(&t.ty);
-        if let Some(throws) =
-            from.and_then(|f| member_throws(self.cx, f, names, params_of(descriptor)))
-        {
+        if let Some(throws) = from.and_then(|f| member_throws(self.cx, f, name, descriptor)) {
             out = listed(self.cx, &throws);
         }
         if !t.sure {
@@ -610,7 +608,7 @@ pub(crate) fn function_of(cx: &Cx<'_>, ty: &JType) -> Option<Function> {
                 return None;
             }
             for md in def.methods.iter().filter(|m| !m.access.is_static()) {
-                let Some(name) = crate::expr::overload::printed_method_name(cx, md.id) else {
+                let Some(name) = printed_method_name(cx, md.id) else {
                     continue;
                 };
                 let desc = symbols.proto_descriptor(symbols.get_method(md.id)?.proto);

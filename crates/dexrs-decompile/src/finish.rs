@@ -4363,7 +4363,8 @@ fn static_init_exceptions(cx: &Cx<'_, '_>, ast: &UnitAst) -> Vec<Failure> {
             continue;
         }
         // Initialisers that came from <clinit>.
-        let declares_raised = |m: MethodId| {
+        let declares_raised = |m: MethodId, kind: InvokeKind| {
+            let m = dexrs_idioms::class::declaration_of(p, m, kind);
             let declared: Vec<dexrs_model::TypeId> = match cx.plan.throws(m) {
                 Some(t) => t.printed.to_vec(),
                 None => p
@@ -4388,14 +4389,15 @@ fn static_init_exceptions(cx: &Cx<'_, '_>, ast: &UnitAst) -> Vec<Failure> {
                         let target = match &e.kind {
                             ExprKind::Call {
                                 target: InvokeTarget::Method(m),
+                                kind,
                                 ..
-                            }
-                            | ExprKind::New { ctor: Some(m), .. } => Some(*m),
+                            } => Some((*m, *kind)),
+                            ExprKind::New { ctor: Some(m), .. } => Some((*m, InvokeKind::Direct)),
                             _ => None,
                         };
-                        if let Some(m) = target {
+                        if let Some((m, kind)) = target {
                             hit |= e.prov.is_some_and(|pv| pv.method == clinit.id)
-                                && declares_raised(m);
+                                && declares_raised(m, kind);
                         }
                     });
                     hit
