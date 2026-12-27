@@ -1199,12 +1199,14 @@ fn fold_primary_constructor(
                     // Case 2: inline immediately preceding single-use temps if needed, rolling
                     // back only the popped suffix (at most 16 statements) on mismatch.
                     let rest_stmts = after_stmts.get(i + 1..).unwrap_or(&[]);
-                    if inline_preceding_temps_if_closed(
-                        &mut current_init,
-                        &mut rhs,
-                        rest_stmts,
-                        &allowed_params,
-                    ) {
+                    if !declares_for(&current_init, rest_stmts)
+                        && inline_preceding_temps_if_closed(
+                            &mut current_init,
+                            &mut rhs,
+                            rest_stmts,
+                            &allowed_params,
+                        )
+                    {
                         if !current_init.is_empty() {
                             push_init_block_after_referenced_props(
                                 kd,
@@ -1417,6 +1419,15 @@ pub(crate) fn inline_preceding_temps(
             break;
         }
     }
+}
+
+/// Whether `init`, the statements of an `init` block so far, declares a variable `rest` uses:
+/// the block cannot end before them, so no property initialiser may stand between.
+fn declares_for(init: &[Stmt], rest: &[Stmt]) -> bool {
+    init.iter().any(|s| {
+        matches!(s, Stmt::Declare { local, .. }
+            if count_local_in_stmts(rest, *local) != Some(0))
+    })
 }
 
 /// Like [`inline_preceding_temps`], but checks `expr_uses_only_locals(expr, allowed)` after
@@ -2467,6 +2478,29 @@ fn fold_delegated_interface_property_overrides(
         let Some((sup_cid, km_prop)) = found else {
             continue;
         };
+        // An overriding accessor takes no `@get:`/`@set:JvmName`: where R8 renamed it, the
+        // supertype's property prints as functions, and so does this one.
+        let overriding = KModifiers {
+            visibility: km_visibility(km_prop.flags.visibility()),
+            modality: Modality::Open,
+            flags: KFlags::OVERRIDE,
+            jvm: Vec::new(),
+        };
+        let setter_name = km_prop
+            .setter_signature
+            .as_ref()
+            .filter(|_| km_prop.flags.is_var());
+        if [
+            Some((gname, true)),
+            setter_name.map(|sg| (sg.name.as_str(), false)),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|(jvm, getter)| {
+            !dexrs_ast::kotlin_accessor_name_prints(&overriding, &km_prop.name, jvm, getter, false)
+        }) {
+            continue;
+        }
         if unit
             .class(cid)
             .and_then(|cl| cl.kotlin.as_deref())
@@ -2523,12 +2557,7 @@ fn fold_delegated_interface_property_overrides(
             get_body: Some(get_body),
             set_body,
             annotations: Vec::new(),
-            modifiers: KModifiers {
-                visibility: km_visibility(km_prop.flags.visibility()),
-                modality: Modality::Open,
-                flags: KFlags::OVERRIDE,
-                jvm: Vec::new(),
-            },
+            modifiers: overriding,
         };
 
         let pos = unit.class_mut(cid).map_or(0, |cl| {
@@ -4193,4 +4222,22 @@ fn same_pkg(s: &dexrs_model::Symbols, a: TypeId, b: TypeId) -> bool {
         d.rsplit_once('/').map_or("", |(p, _)| p)
     };
     pkg(a) == pkg(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An `init` block ends where a property initialiser stands, so it must not end while a
+    /// later statement still uses a variable it declares.
+    #[test]
+    fn an_init_block_keeps_the_uses_of_its_variables() {
+        let read = |l: u32| Stmt::Expr(Expr::local(LocalId(l), JType::INT));
+        let init = [Stmt::Declare {
+            local: LocalId(1),
+            init: Some(Expr::lit(Literal::Int(7), JType::INT)),
+        }];
+        assert!(declares_for(&init, &[read(0), read(1)]));
+        assert!(!declares_for(&init, &[read(0)]));
+    }
 }
