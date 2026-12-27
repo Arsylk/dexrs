@@ -13,44 +13,46 @@
 //!    takes, in the class's code, the declared type of the variable it names where the
 //!    synthetic field held only its erasure (`List` for a `List<T>`), so that the slots
 //!    clause casts what javac needs (`l.add((T) o)`).
-//! 1. **Undeclarable exceptions** ([`sneaky`]): a method whose plan lists checked
-//!    exceptions an override may not declare
-//!    ([`MethodThrows::undeclarable`](crate::MethodThrows::undeclarable)) wraps its body in
-//!    `try { .. } catch (E1 | E2 e) { throw dexrs$sneaky(e); }`, and the class gains the
-//!    generic helper `static <X extends Throwable> RuntimeException dexrs$sneaky(Throwable
-//!    t) throws X { throw (X) t; }`, which rethrows the same exception object.
-//! 2. **Conditionals over two boxes** ([`conds`]): a conditional of a reference type whose
+//! 1. **Conditionals over two boxes** ([`conds`]): a conditional of a reference type whose
 //!    branches are boxes of two different numeric types (`Integer` and `Long`) casts its
 //!    first branch to its type, `z ? (Number) obj : num`, which JLS §15.25 would otherwise
 //!    make a numeric conditional that unboxes the branch taken (another object, and
 //!    `NullPointerException` for `null`), where the bytecode moves a reference.
-//! 3. **Slots** ([`slots`]): a narrowing cast wherever an `int`-family value reaches a
+//! 2. **Slots** ([`slots`]): a narrowing cast wherever an `int`-family value reaches a
 //!    `byte`, `char` or `short` slot (`docs/TYPES.md` §4), `x != 0` wherever one reaches a
 //!    `boolean` slot, and `(b ? 1 : 0)` where a `boolean` reaches an `int`-family slot; an
 //!    unchecked cast where a reference value fits only the erasure of its generic slot type
 //!    (`(K) comparable`, `(T[]) arr`, `(p<A, B>) (p) x`).
-//! 4. **Overloads** ([`calls`]): casts that make overload resolution pick the called method
+//! 3. **Overloads** ([`calls`]): casts that make overload resolution pick the called method
 //!    (arguments cast to its parameter types when another overload of the set could take
 //!    them at the same or an earlier phase and the called one is not more specific), which
 //!    covers `null` arguments.
-//! 5. **Null receivers** ([`nulls`]): a `null` literal used as the receiver of a call or a
+//! 4. **Null receivers** ([`nulls`]): a `null` literal used as the receiver of a call or a
 //!    field access, or as the array of an array access, is cast to a type that has the
 //!    member, `((Map) null).size()` (javac rejects `null.size()`).
-//! 6. **Fields** ([`fields`]): a field access whose name lookup from the receiver's static
+//! 5. **Fields** ([`fields`]): a field access whose name lookup from the receiver's static
 //!    type would find a field another class declares (hiding) casts the receiver to the
 //!    declaring class.
-//! 7. **Receivers** ([`receivers`]): a method call that member lookup from the receiver's
+//! 6. **Receivers** ([`receivers`]): a method call that member lookup from the receiver's
 //!    static type would bind to another method (a private method called through a
 //!    subclass-typed receiver, or a same-descriptor method in between that does not
 //!    override the called one) casts the receiver to the class the reference names.
-//! 8. **Captures** ([`captures`]): a variable a lambda, anonymous or local class captures that
-//!    is not effectively final is read through a fresh `final` copy declared right before
-//!    the capturing statement.
-//! 9. **Catches** ([`catches`]): a catch clause of a checked exception class its try body
+//! 7. **Catches** ([`catches`]): a catch clause of a checked exception class its try body
 //!    cannot be shown to throw keeps its type, and the body gains a first statement `if
 //!    (false) { throw (E) null; }`, which javac compiles to nothing.
+//! 8. **Unreported exceptions** ([`sneaky`]): a method (an override, a static initialiser)
+//!    or a lambda whose printed code throws a checked exception its clause does not declare
+//!    wraps its body in `try { .. } catch (E1 | E2 e) { throw dexrs$sneaky(e); }`, and the
+//!    class gains the generic helper `static <X extends Throwable> RuntimeException
+//!    dexrs$sneaky(Throwable t) throws X { throw (X) t; }`, which rethrows the same
+//!    exception object. It runs after the clauses that cast receivers, which decide what
+//!    javac sees a call declare, and after the catches clause: a parameter rethrown by a
+//!    clause that got an `if (false)` throw rethrows its class in javac's eyes.
+//! 9. **Captures** ([`captures`]): a variable a lambda, anonymous or local class captures that
+//!    is not effectively final is read through a fresh `final` copy declared right before
+//!    the capturing statement.
 //!
-//! Clauses 2 to 9 rewrite as well the bodies of the helpers that hold code of another body
+//! Clauses 1 to 9 rewrite as well the bodies of the helpers that hold code of another body
 //! ([`rewrites_synth`]): an interface's `dexrs$clinit` helpers, into which the
 //! field-initialisers pass moves statements of `<clinit>` during the fixpoint, before
 //! legalise runs; the constructor prologue's `dexrs$arg` helpers, into which it moves the
@@ -83,6 +85,7 @@ mod receivers;
 mod slots;
 mod sneaky;
 mod supers;
+mod thrown;
 
 /// Whether the clauses rewrite the body of synthesised method `s` as they rewrite a
 /// method's: an interface's `dexrs$clinit` helper, which holds statements of `<clinit>`, a
@@ -105,15 +108,15 @@ impl Pass for Legalise {
     fn run(&self, unit: &mut UnitAst, facts: &UnitFacts<'_>, fuel: &mut Fuel) -> bool {
         let mut changed = supers::run(unit, facts, fuel);
         changed |= captured::run(unit, facts, fuel);
-        changed |= sneaky::run(unit, facts, fuel);
         changed |= conds::run(unit, facts, fuel);
         changed |= slots::run(unit, facts, fuel);
         changed |= calls::run(unit, facts, fuel);
         changed |= nulls::run(unit, facts, fuel);
         changed |= fields::run(unit, facts, fuel);
         changed |= receivers::run(unit, facts, fuel);
-        changed |= captures::run(unit, facts, fuel);
         changed |= catches::run(unit, facts, fuel);
+        changed |= sneaky::run(unit, facts, fuel);
+        changed |= captures::run(unit, facts, fuel);
         changed
     }
 }

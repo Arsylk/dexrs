@@ -4312,10 +4312,12 @@ fn check(
 /// The static initialisers that raise checked exceptions where Java allows none (JLS
 /// §11.2.3: neither a static initialiser nor a class variable initialiser may complete
 /// abruptly with one). The plan's throws table gives a `<clinit>` everything it raises as
-/// undeclarable; a `<clinit>` printed with a body fails unless legalise wrapped that body
-/// (a `try` whose catch rethrows through `dexrs$sneaky`), and so does one whose code a pass
-/// moved into a static field initialiser that calls a method declaring one of those
-/// exceptions. Such a `<clinit>` drops a tier; its stub raises nothing checked.
+/// undeclarable. Legalise wraps the body of a `<clinit>` whose printed code throws one (a
+/// `try` whose catch rethrows through `dexrs$sneaky`), except in a class that declares a
+/// method of that name itself: there a `<clinit>` that can raise anything fails, and so does,
+/// anywhere, one whose code a pass moved into a static field initialiser that calls a method
+/// declaring one of those exceptions. Such a `<clinit>` drops a tier; its stub raises nothing
+/// checked.
 fn static_init_exceptions(cx: &Cx<'_, '_>, ast: &UnitAst) -> Vec<Failure> {
     let p = cx.program;
     let mut out = Vec::new();
@@ -4342,7 +4344,10 @@ fn static_init_exceptions(cx: &Cx<'_, '_>, ast: &UnitAst) -> Vec<Failure> {
         let reason = "no Java form: a static initializer raising a checked exception";
         if clinit.hidden.is_none()
             && !clinit.has_no_body()
-            && !sneaky_wrapped(&clinit.body.stmts)
+            && c.methods().any(|m| {
+                m.hidden.is_none()
+                    && cx.plan.aliases().method_name(p.symbols(), m.id) == "dexrs$sneaky"
+            })
             && raises_in(&clinit.body.stmts)
         {
             out.push(Failure::new(clinit.id, reason, false));
@@ -4392,19 +4397,6 @@ fn static_init_exceptions(cx: &Cx<'_, '_>, ast: &UnitAst) -> Vec<Failure> {
         }
     }
     out
-}
-
-/// Whether a body is wrapped as legalise wraps an undeclarable exception: one `try` whose
-/// catch rethrows through `dexrs$sneaky`.
-fn sneaky_wrapped(stmts: &[Stmt]) -> bool {
-    let body: Vec<&Stmt> = stmts
-        .iter()
-        .filter(|s| !matches!(s, Stmt::Comment(_)))
-        .collect();
-    matches!(body.as_slice(), [Stmt::Try { catches, .. }]
-        if catches.iter().any(|c| matches!(c.body.as_slice(),
-            [Stmt::Throw(dexrs_ast::Expr { kind: ExprKind::SynthCall { name, .. }, .. })]
-                if &**name == "dexrs$sneaky")))
 }
 
 /// Whether a body can raise anything at all: it calls, creates or throws.

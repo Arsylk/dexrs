@@ -2028,7 +2028,7 @@ fn absorb_ref_checks(stmts: &mut Vec<Stmt>, facts: &UnitFacts<'_>) {
 }
 
 /// Whether the first thing statement `s` evaluates is the method reference `x::m`.
-fn starts_with_ref(s: &Stmt, x: LocalId) -> bool {
+pub(crate) fn starts_with_ref(s: &Stmt, x: LocalId) -> bool {
     let (Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Declare { init: Some(e), .. }) = s else {
         return false;
     };

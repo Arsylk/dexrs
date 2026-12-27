@@ -73,6 +73,9 @@ pub(crate) mod prologue;
 mod records;
 pub(crate) mod util;
 
+pub(crate) use inner::null_check_of;
+pub(crate) use lambdas::starts_with_ref;
+
 /// The class-structure passes, each a `&'static` value of a stateless pass type.
 #[must_use]
 pub fn passes() -> Vec<&'static dyn Pass> {
