@@ -400,6 +400,15 @@ pub(crate) fn run(
         );
         if cx.target == IdiomTarget::Kotlin {
             annotate_init_helper_kotlin(&mut ast);
+        } else {
+            let program = cx.program;
+            crate::definite::relax(program, &mut ast, &|f| {
+                program.field_writes(f).any(|site| {
+                    program
+                        .method_def(site.method)
+                        .is_some_and(|(c, _)| cx.plan.unit_of(c.id) != Some(cx.unit))
+                })
+            });
         }
         if failures.is_empty() || last {
             failures.extend(check(cx, &facts, &ast, &mut own));
