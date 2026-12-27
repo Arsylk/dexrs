@@ -20,12 +20,54 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dexrs_ast::{ExprKind, JType, LocalId, LocalRole, MemberAst, Stmt, UnitAst};
+use dexrs_ast::{
+    ClassAst, ExprKind, JType, JTypeArg, JTypeVarOwner, LocalId, LocalRole, MemberAst, Stmt,
+    UnitAst,
+};
 use dexrs_ir::Fuel;
 use dexrs_model::ClassId;
 
 use crate::facts::UnitFacts;
 use crate::walk;
+
+/// `t` as anonymous class `c` names it: a type variable of the name of one of `c`'s own type
+/// parameters is that one.
+fn inside(t: &JType, c: &ClassAst, depth: usize) -> JType {
+    if depth > dexrs_ast::MAX_TYPE_DEPTH {
+        return t.clone();
+    }
+    let arg = |x: &JType| inside(x, c, depth + 1);
+    match t {
+        JType::TypeVar { name, .. } => c
+            .type_params
+            .iter()
+            .position(|p| p.name == *name)
+            .and_then(|i| u16::try_from(i).ok())
+            .map_or_else(
+                || t.clone(),
+                |index| JType::TypeVar {
+                    owner: JTypeVarOwner::Class(c.ty),
+                    index,
+                    name: name.clone(),
+                },
+            ),
+        JType::Array(e) => arg(e).array_of(),
+        JType::Class { ty, args, outer } => JType::Class {
+            ty: *ty,
+            args: args
+                .iter()
+                .map(|a| match a {
+                    JTypeArg::Type(x) => JTypeArg::Type(arg(x)),
+                    JTypeArg::Extends(x) => JTypeArg::Extends(arg(x)),
+                    JTypeArg::Super(x) => JTypeArg::Super(arg(x)),
+                    JTypeArg::Any => JTypeArg::Any,
+                })
+                .collect(),
+            outer: outer.clone(),
+        },
+        other => other.clone(),
+    }
+}
 
 /// How deep classes nested in each other's methods hand a type inwards.
 const NESTED: usize = 8;
@@ -68,24 +110,32 @@ fn round(unit: &mut UnitAst, fuel: &mut Fuel) -> bool {
     let mut holders: BTreeMap<ClassId, BTreeMap<LocalId, JType>> = BTreeMap::new();
     for c in &unit.classes {
         for m in c.methods() {
-            let mut placed: Vec<ClassId> = Vec::new();
+            // With whether it is anonymous.
+            let mut placed: Vec<(ClassId, bool)> = Vec::new();
             walk::for_each_stmt(&m.body.stmts, &mut |s| {
                 if let Stmt::LocalClass(id) = s {
-                    placed.push(*id);
+                    placed.push((*id, false));
                 }
             });
             walk::for_each_expr(&m.body.stmts, &mut |e| {
                 if let ExprKind::New { body: Some(id), .. } = &e.kind {
-                    placed.push(*id);
+                    placed.push((*id, true));
                 }
             });
-            for id in placed {
+            for (id, anonymous) in placed {
                 let Some(os) = captures.get(&id) else {
                     continue;
                 };
+                // An anonymous class prints without the type parameters its signature
+                // declares (kotlinc copies the enclosing method's): their names are the
+                // enclosing ones there.
+                let own = unit.class(id).filter(|_| anonymous);
                 holders.entry(id).or_insert_with(|| {
                     os.iter()
-                        .filter_map(|o| m.body.local(*o).map(|d| (*o, d.ty.clone())))
+                        .filter_map(|o| {
+                            let ty = &m.body.local(*o)?.ty;
+                            Some((*o, own.map_or_else(|| ty.clone(), |c| inside(ty, c, 0))))
+                        })
                         .collect()
                 });
             }

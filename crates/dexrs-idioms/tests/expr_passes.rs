@@ -2511,8 +2511,9 @@ fn legalise_makes_rejected_casts_and_comparisons_ones_javac_accepts() {
         assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
         // `<T> T[] toArray(List<T>, T[])` of a `List<String>` and an `Object[]`: no T is both,
         // so the list goes raw.
+        let host = h.m("Lfx/java/generics/Generics;->max(Ljava/util/List;)Ljava/lang/Comparable;");
         let mut unit = h.unit(
-            to_array,
+            host,
             MethodKind::Static,
             objects.clone(),
             vec![of(&string), objects.clone()],

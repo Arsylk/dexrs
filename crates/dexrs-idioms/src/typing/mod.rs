@@ -1579,26 +1579,26 @@ impl<'s, 'a> Typer<'s, 'a> {
         let Some(sig) = self.method_sig(*m, *kind) else {
             return Vec::new();
         };
-        let n = sig.params.len();
+        let fixed = sig.params.len() - usize::from(sig.varargs && !sig.params.is_empty());
         let owner = TypeVarOwner::Method(*m);
         args.iter()
+            .zip(sig.params.iter().take(fixed))
             .enumerate()
-            .filter_map(|(i, a)| {
-                let p = sig.params.get(i).filter(|_| !(sig.varargs && i + 1 == n))?;
-                let Type::Class { ty, .. } = p else {
+            .filter_map(|(at, (arg, param))| {
+                let Type::Class { ty, .. } = param else {
                     return None;
                 };
                 let mut named = false;
                 visit_vars(
-                    p,
+                    param,
                     &mut |v| named |= v.owner == owner && vars.contains(&v.index),
                     0,
                 );
-                let t = self.ty(a);
-                let sees = convert::jtype_to_type(&t.ty)
+                let have = self.ty(arg);
+                let sees = convert::jtype_to_type(&have.ty)
                     .and_then(|t| self.sigs().as_super(&t, *ty))
                     .is_some();
-                (named && t.sure && sees).then(|| (i, JType::class(*ty)))
+                (named && have.sure && sees).then(|| (at, JType::class(*ty)))
             })
             .collect()
     }
