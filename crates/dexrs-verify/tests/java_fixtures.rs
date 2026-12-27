@@ -282,6 +282,10 @@ const KNOWN_KOTLIN_D8_UNDER_JAVA_REJ: &[&str] = &[
     "Lfx/kotlin/legacy/Mode;-><clinit>()V",
     // Kotlin erased `Object` string-template append vs Java typed `String` `+` (`CheckCast`):
     "Lfx/kotlin/generics/GenericsKt;->useAll()Ljava/lang/String;",
+    // Kotlin boxed-primitive bridges check-cast `Number` in DEX, narrowed to `Integer` by
+    // `HierarchyPlan` so Java compiles `implements Converter<Integer, String>` / `Comparable<Integer>`:
+    "Lfx/kotlin/generics/IntToString;->convert(Ljava/lang/Object;)Ljava/lang/Object;",
+    "Lfx/kotlin/legacy/LegacyKt$locals$o$1;->compareTo(Ljava/lang/Object;)I",
     // Complex irreducible coroutine state machines under `--target java` (inverted under Kotlin):
     "Lfx/kotlin/coroutines/CoroutinesKt;->guarded(ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;",
     "Lfx/kotlin/coroutinesx/CoroutinesXKt$channels$2;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;",
@@ -293,34 +297,19 @@ const KNOWN_KOTLIN_D8_UNDER_JAVA_REJ: &[&str] = &[
 
 const KNOWN_KOTLIN_R8_UNDER_JAVA_REJ: &[&str] = &[
     "Lfx/kotlin/classes/Planet;-><clinit>()V",
-    "Lfx/kotlin/compose/ComposeKt;->Early(Ljava/util/List;Landroidx/compose/runtime/Composer;I)V",
-    "Lfx/kotlin/compose/ComposeKt;->KeyReturn(Ljava/util/List;ILandroidx/compose/runtime/Composer;I)V",
-    "Lfx/kotlin/compose/ComposeKt;->Label(Ljava/lang/String;ILjava/lang/String;Landroidx/compose/runtime/Composer;II)V",
     "Lfx/kotlin/control/Day;-><clinit>()V",
-    "Lfx/kotlin/coroutines/CoroutinesKt$evensThenOdds$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutines/CoroutinesKt$useAll$e$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutines/CoroutinesKt;->applySuspend(ILkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
     "Lfx/kotlin/coroutines/CoroutinesKt;->guarded(ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutines/CoroutinesKt;->twoSteps(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutines/Fetcher;->both(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt$asyncs$2;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt$await$2$2;->done(I)V",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt$channels$2;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$filter$1$2;->emit(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt$flows$$inlined$map$1$2;->emit(Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt$launches$2;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;",
     "Lfx/kotlin/coroutinesx/CoroutinesXKt$stateFlows$2;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt$useAll$1;->invokeSuspend(Ljava/lang/Object;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt;->flows(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt;->switched(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/CoroutinesXKt;->timeouts(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    "Lfx/kotlin/coroutinesx/Model;->awaitAtLeast(ILkotlin/coroutines/Continuation;)Ljava/lang/Object;",
     "Lfx/kotlin/generics/GenericsKt;->useAll()Ljava/lang/String;",
-    "Lfx/kotlin/lambdas/LambdasKt;->references(Ljava/util/List;Lfx/kotlin/lambdas/Scaler;)Ljava/lang/String;",
     "Lfx/kotlin/legacy/Mode;-><clinit>()V",
-    "Lfx/kotlin/runtime/RuntimeKt;->lambdaParam(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
     "Lfx/kotlin/runtime/RuntimeKt;->retried(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
-    "Lfx/kotlin/runtime/RuntimeKt;->retry(ILkotlin/jvm/functions/Function2;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;",
+    // Narrowed Kotlin `Number`-checked bridges (`HierarchyPlan`, same as d8 above):
+    "Lfx/kotlin/generics/IntToString;->convert(Ljava/lang/Object;)Ljava/lang/Object;",
+    "Lfx/kotlin/legacy/LegacyKt$locals$o$1;->compareTo(Ljava/lang/Object;)I",
+    // R8 erased `Function1` singleton method refs printed as Java lambdas (`obj -> m((T) obj)`):
+    "Lfx/kotlin/collections/CollectionsKt;->chains(Ljava/util/List;)Ljava/lang/String;",
+    "Lfx/kotlin/collections/CollectionsKt;->sequences(I)I",
+    "Lfx/kotlin/generics/GenericsKt;->describe(Ljava/util/Map;)Ljava/lang/String;",
 ];
 
 #[test]
