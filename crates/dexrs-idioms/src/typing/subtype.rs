@@ -259,9 +259,10 @@ impl Typer<'_, '_> {
                 JTypeArg::Any | JTypeArg::Super(_) => Subtype::Unknown,
             },
             // The capture of a wildcard argument: only null converts to it, and below a lower
-            // bound a value of that bound.
+            // bound a subtype of that bound; javac allows no unchecked conversion there (a raw
+            // `Map` is no `? super Map<K, V>`).
             (_, JType::Wildcard(a)) => match &**a {
-                JTypeArg::Super(l) => self.sub(s, l, unchecked, d, None),
+                JTypeArg::Super(l) => self.sub(s, l, false, d, None),
                 JTypeArg::Type(x) => self.sub(s, x, unchecked, d, None),
                 JTypeArg::Any | JTypeArg::Extends(_) => Subtype::No,
             },
@@ -321,11 +322,19 @@ impl Typer<'_, '_> {
                 if erased != Subtype::Yes || targs.is_empty() {
                     return erased;
                 }
-                let view = convert::jtype_to_type(s).and_then(|x| self.sigs().as_super(&x, *dd));
+                let raw = self.sees_raw(s, *dd);
+                let view = if raw {
+                    None
+                } else {
+                    convert::jtype_to_type(s).and_then(|x| self.sigs().as_super(&x, *dd))
+                };
                 let Some(args) = view else {
-                    // A raw type converts to a parameterization unchecked.
+                    // A raw type converts to a parameterization unchecked, and is no subtype of
+                    // it (JLS §4.10.2).
                     return if sargs.is_empty() && unchecked {
                         Subtype::Yes
+                    } else if raw {
+                        Subtype::No
                     } else {
                         Subtype::Unknown
                     };
@@ -333,15 +342,37 @@ impl Typer<'_, '_> {
                 let sargs_j: Option<Vec<JTypeArg>> =
                     args.iter().map(|a| self.arg_to_j(a)).collect();
                 match sargs_j {
-                    Some(sargs_j) if sargs_j.len() == targs.len() => all(targs
-                        .iter()
-                        .zip(&sargs_j)
-                        .map(|(ta, sa)| self.contains(ta, sa, d))),
+                    Some(sargs_j) if sargs_j.len() == targs.len() => {
+                        all(targs.iter().zip(&sargs_j).enumerate().map(|(i, (ta, sa))| {
+                            match (ta, sa) {
+                                // The capture of `?` has the bound of its parameter alone.
+                                (JTypeArg::Extends(_), JTypeArg::Any | JTypeArg::Super(_))
+                                    if self.contains(ta, sa, d) == Subtype::Unknown
+                                        && self.unbounded(*dd, i) =>
+                                {
+                                    Subtype::No
+                                }
+                                _ => self.contains(ta, sa, d),
+                            }
+                        }))
+                    }
                     _ => Subtype::Unknown,
                 }
             }
             _ => Subtype::Unknown,
         }
+    }
+
+    /// Whether the signatures declare type parameter `i` of class `ty` without a bound.
+    fn unbounded(&self, ty: dexrs_model::TypeId, i: usize) -> bool {
+        self.sigs()
+            .class(ty)
+            .and_then(|c| c.type_params.get(i))
+            .is_some_and(|p| {
+                p.bounds
+                    .iter()
+                    .all(|b| b.class_id() == Some(self.program().object_type()))
+            })
     }
 
     /// Whether type argument `t` contains `s` (JLS §4.5.1).

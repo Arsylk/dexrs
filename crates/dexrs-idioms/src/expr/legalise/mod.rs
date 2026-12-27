@@ -32,7 +32,8 @@
 //! 4. **Overloads** ([`calls`]): casts that make overload resolution pick the called method
 //!    (arguments cast to its parameter types when another overload of the set could take
 //!    them at the same or an earlier phase and the called one is not more specific), which
-//!    covers `null` arguments.
+//!    covers `null` arguments. The slots clause runs again after it, for a call whose
+//!    result such a cast makes another type.
 //! 5. **Null receivers** ([`nulls`]): a `null` literal used as the receiver of a call or a
 //!    field access, or as the array of an array access, is cast to a type that has the
 //!    member, `((Map) null).size()` (javac rejects `null.size()`).
@@ -108,7 +109,13 @@ impl Pass for Legalise {
         changed |= sneaky::run(unit, facts, fuel);
         changed |= conds::run(unit, facts, fuel);
         changed |= slots::run(unit, facts, fuel);
-        changed |= calls::run(unit, facts, fuel);
+        if calls::run(unit, facts, fuel) {
+            // An argument cast to the erasure of a parameter typed by the method's own type
+            // variable changes what javac infers for the result (`setAll((Object[]) arr, f)`
+            // is an `Object[]`), which its slot may not take.
+            slots::run(unit, facts, fuel);
+            changed = true;
+        }
         changed |= nulls::run(unit, facts, fuel);
         changed |= fields::run(unit, facts, fuel);
         changed |= receivers::run(unit, facts, fuel);

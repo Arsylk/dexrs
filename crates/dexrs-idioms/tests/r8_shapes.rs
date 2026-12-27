@@ -1036,8 +1036,12 @@ fn a_bound_reference_prints_only_over_a_receiver_known_not_null() {
         let java = r.java("Lr8/Bnd;");
         assert!(java.contains("return () -> str.trim();"), "{java}");
         assert!(java.contains("return () -> str.getClass();"), "{java}");
-        // With a parameter: the lambda takes the interface's (`Function.apply`).
-        assert!(java.contains("return str2 -> str.concat(str2);"), "{java}");
+        // With a parameter: the lambda takes the interface's (`Function.apply`), an Object where
+        // the method returns a raw `Function`.
+        assert!(
+            java.contains("return obj -> str.concat((String) obj);"),
+            "{java}"
+        );
         // A void method: the lambda's body is the call.
         assert!(java.contains("return () -> thread.start();"), "{java}");
         assert!(!java.contains("str::getClass"), "{java}");

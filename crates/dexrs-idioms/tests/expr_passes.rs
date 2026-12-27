@@ -2460,6 +2460,79 @@ fn legalise_casts_into_wildcard_captures_and_through_object() {
 }
 
 #[test]
+fn legalise_makes_rejected_casts_and_comparisons_ones_javac_accepts() {
+    use dexrs_ast::JBinOp;
+    with("java-generics", "Lfx/java/generics/Generics;", |h| {
+        let lift = lift(h.program);
+        let facts = h.facts(&lift);
+        let list = h.ty("Ljava/util/List;");
+        let string = h.class("Ljava/lang/String;");
+        let integer = h.class("Ljava/lang/Integer;");
+        let objects = h.class("Ljava/lang/Object;").array_of();
+        let to_array = h.m(
+            "Lfx/java/generics/Generics;->toArray(Ljava/util/List;[Ljava/lang/Object;)[Ljava/lang/Object;",
+        );
+        let of = |t: &JType| JType::generic(list, vec![JTypeArg::Type(t.clone())]);
+        // `List<String>` cast to `List<Integer>` (provably distinct arguments): through the raw
+        // type. `String` compared with `Integer`: as an Object.
+        let mut unit = h.unit(
+            to_array,
+            MethodKind::Static,
+            objects.clone(),
+            vec![of(&string), objects.clone()],
+            vec![
+                of(&integer),
+                string.clone(),
+                integer.clone(),
+                JType::BOOLEAN,
+            ],
+            vec![
+                declare(2, cast(of(&integer), local(0, of(&string)))),
+                declare(3, Expr::lit(Literal::Null, JType::Null)),
+                declare(4, Expr::lit(Literal::Null, JType::Null)),
+                declare(
+                    5,
+                    Expr::synth(
+                        ExprKind::Binary {
+                            op: JBinOp::Eq,
+                            l: Box::new(local(3, string.clone())),
+                            r: Box::new(local(4, integer.clone())),
+                        },
+                        JType::BOOLEAN,
+                    ),
+                ),
+                Stmt::Return(Some(local(1, objects.clone()))),
+            ],
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains(" = (List<Integer>) (List) list"), "{java}");
+        assert!(java.contains(" = (Object) str == "), "{java}");
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+        // `<T> T[] toArray(List<T>, T[])` of a `List<String>` and an `Object[]`: no T is both,
+        // so the list goes raw.
+        let mut unit = h.unit(
+            to_array,
+            MethodKind::Static,
+            objects.clone(),
+            vec![of(&string), objects.clone()],
+            vec![],
+            vec![Stmt::Return(Some(call(
+                to_array,
+                InvokeKind::Static,
+                None,
+                vec![local(0, of(&string)), local(1, objects.clone())],
+                objects.clone(),
+            )))],
+        );
+        assert!(run(LEGALISE, &mut unit, &facts));
+        let java = h.java(&unit);
+        assert!(java.contains("toArray((List) list, "), "{java}");
+        assert!(!run(LEGALISE, &mut unit, &facts), "legalise is idempotent");
+    });
+}
+
+#[test]
 fn legalise_casts_values_to_generic_slots_their_erasure_accepts() {
     use dexrs_ast::{JTypeParam, JTypeVarOwner, MemberAst};
     with("java-generics", "Lfx/java/generics/Generics;", |h| {

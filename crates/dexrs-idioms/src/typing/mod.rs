@@ -46,6 +46,7 @@
 //! ones charge the caller's [`Fuel`]. A query whose budget runs out answers what it
 //! cannot decide as not sure, so nothing about it fails, and reports the exhaustion.
 
+mod castable;
 pub(crate) mod convert;
 mod subtype;
 
@@ -159,9 +160,40 @@ pub(crate) struct MemberSig {
 /// it equals, types below it and types above it.
 #[derive(Clone, Debug, Default)]
 struct VarBounds {
+    /// Wildcard arguments met where the variable must equal them: the variable is the
+    /// capture of that wildcard (`<T> S<T> of(Class<T>)` of a `Class<? extends X>`).
+    captures: Vec<TypeArg>,
+    /// Whether the variable occurs in the arguments of a type a raw type argument would have
+    /// to be a subtype of (`Seq<? extends Seq<? extends T>>` of a `Seq<Seq>`): no type does.
+    unmet: bool,
+    /// The upper bounds of the `? extends X` arguments a `? extends T` parameter meets: the
+    /// capture of each lies below the variable.
+    below: Vec<Type>,
     eq: Vec<Type>,
     lower: Vec<Type>,
     upper: Vec<Type>,
+}
+
+impl VarBounds {
+    /// Whether nothing constrains the variable.
+    fn is_empty(&self) -> bool {
+        !self.unmet
+            && self.captures.is_empty()
+            && self.below.is_empty()
+            && self.eq.is_empty()
+            && self.lower.is_empty()
+            && self.upper.is_empty()
+    }
+}
+
+/// What a method type parameter of a call is bound to.
+#[derive(Clone, Debug)]
+struct MethodVar {
+    /// The type, or the wildcard whose capture it is.
+    arg: TypeArg,
+    /// Whether an equality fixes it (JLS §18.4), so that the target of the call cannot
+    /// widen it.
+    exact: bool,
 }
 
 /// How an argument type relates to the parameter type it meets in [`Typer::unify`].
@@ -844,6 +876,12 @@ impl<'s, 'a> Typer<'s, 'a> {
         self.ty_at(e, 0)
     }
 
+    /// The type of `e` where nothing gives it a target: a receiver, the operand of a cast, of
+    /// `instanceof` or of `==` (JLS §15.12: a generic call there is a standalone expression).
+    pub(crate) fn standalone(&self, e: &Expr) -> Typed {
+        self.typed(e, 0, true)
+    }
+
     pub(crate) fn ty_at(&self, e: &Expr, depth: usize) -> Typed {
         self.typed(e, depth, false)
     }
@@ -1104,18 +1142,86 @@ impl<'s, 'a> Typer<'s, 'a> {
                 sure &= s;
             }
         }
+        if ret.is_generic() && self.converts_unchecked(&sig, args, depth) {
+            return self.scoped(&self.sigs().erasure(self.program(), &sig.ret), sig.sure);
+        }
         if sig.type_params > 0 && mentions_method_vars(&ret, m) {
             let explicit = !type_args.is_empty() && type_args.len() == sig.type_params;
-            // A variable inferred from the arguments alone inside a type argument of the
+            let mut bindings =
+                self.bind_method_vars(m, &sig, recv_t.as_ref(), type_args, args, depth);
+            if standalone && !explicit && args.iter().all(|a| self.ty_at(a, depth).sure) {
+                let bounds = self.method_var_bounds(m, &sig, recv_t.as_ref(), args, depth, false);
+                for (i, (b, vb)) in bindings.iter_mut().zip(&bounds).enumerate() {
+                    if b.is_none() && vb.is_empty() {
+                        *b = self.unconstrained(m, i);
+                    }
+                }
+            }
+            // A variable inferred from what lies below it inside a type argument of the
             // result: in an assignment or invocation context javac also infers it from the
             // target (JLS §18.5.2), which may give a wider type; as a receiver it does not.
-            let poly = !explicit && !standalone && in_type_arg(&ret, m, 0);
-            let bindings = self.bind_method_vars(m, &sig, recv_t.as_ref(), type_args, args, depth);
+            let poly = !explicit
+                && !standalone
+                && in_type_arg(&ret, m, 0)
+                && !bindings.iter().all(|b| b.as_ref().is_some_and(|b| b.exact));
             let (t, all_bound) = self.apply_method_vars(&ret, m, &bindings);
             ret = t;
             sure &= all_bound && !poly;
         }
         self.scoped(&ret, sure)
+    }
+
+    /// Whether class `ty` is declared with type parameters: as the unit prints it, else as the
+    /// signatures say.
+    pub(crate) fn is_generic_class(&self, ty: TypeId) -> bool {
+        match self.unit_class(ty) {
+            Some(c) => !c.type_params.is_empty(),
+            None => self
+                .sigs()
+                .class(ty)
+                .is_some_and(|c| !c.type_params.is_empty()),
+        }
+    }
+
+    /// Whether a value of type `t` is a raw `target`: `target` is generic, and `t`, a class type
+    /// below it, is raw itself (JLS §4.8: then so are its supertypes) or reaches it through a
+    /// supertype its declaration leaves raw.
+    pub(crate) fn sees_raw(&self, t: &JType, target: TypeId) -> bool {
+        let JType::Class { ty, args, .. } = t else {
+            return false;
+        };
+        if !args.is_empty()
+            || !self.is_generic_class(target)
+            || self.program().is_subtype(*ty, target) != Subtype::Yes
+        {
+            return false;
+        }
+        if self.is_generic_class(*ty) {
+            return true;
+        }
+        // Without a view and with the class described, some step up to the target is raw.
+        self.sigs().class(*ty).is_some()
+            && convert::jtype_to_type(t)
+                .and_then(|x| self.sigs().as_super(&x, target))
+                .is_none()
+    }
+
+    /// Whether a call of a method declared as `sig` with `args` needs an unchecked conversion: an
+    /// argument of a raw type meets a parameterized parameter type. The call's type is then the
+    /// erasure of the declared result (JLS §15.12.2.6), and javac binds no type parameter.
+    fn converts_unchecked(&self, sig: &MemberSig, args: &[Expr], depth: usize) -> bool {
+        sig.params.iter().zip(args).enumerate().any(|(i, (p, a))| {
+            let Type::Class { ty, args: pa } = p else {
+                return false;
+            };
+            if pa.is_empty() || (sig.varargs && i + 1 == sig.params.len()) {
+                return false;
+            }
+            let t = self.ty_at(a, depth);
+            // `C<?, ?>` takes a raw `C` without a warning (JLS §5.1.9).
+            let unbounded = pa.iter().all(|x| matches!(x, TypeArg::Wildcard(None)));
+            !unbounded && t.sure && self.sees_raw(&t.ty, *ty)
+        })
     }
 
     /// Type `t` seen as its supertype class `owner`, with the type arguments the signatures
@@ -1278,10 +1384,54 @@ impl<'s, 'a> Typer<'s, 'a> {
         type_args: &[JType],
         args: &[Expr],
         depth: usize,
-    ) -> Vec<Option<Type>> {
+    ) -> Vec<Option<MethodVar>> {
         if !type_args.is_empty() && type_args.len() == sig.type_params {
-            return type_args.iter().map(convert::jtype_to_type).collect();
+            return type_args
+                .iter()
+                .map(|t| {
+                    Some(MethodVar {
+                        arg: TypeArg::Type(convert::jtype_to_type(t)?),
+                        exact: true,
+                    })
+                })
+                .collect();
         }
+        self.method_var_bounds(m, sig, recv, args, depth, false)
+            .iter()
+            .map(|b| self.solve(b))
+            .collect()
+    }
+
+    /// The type a type parameter `index` of `m` takes in a call that nothing constrains and
+    /// that has no target (a receiver, `Observable.empty().delay(..)`): its bound, or `Object`
+    /// (JLS §18.4); `None` for a bound that names a type variable.
+    fn unconstrained(&self, m: MethodId, index: usize) -> Option<MethodVar> {
+        let v = TypeVar {
+            owner: TypeVarOwner::Method(m),
+            index: u16::try_from(index).ok()?,
+        };
+        let bound = match self.sigs().type_param(v)?.bounds.as_ref() {
+            [] => Type::class(self.program().object_type()),
+            [b @ Type::Class { args, .. }] if args.is_empty() => b.clone(),
+            _ => return None,
+        };
+        Some(MethodVar {
+            arg: TypeArg::Type(bound),
+            exact: true,
+        })
+    }
+
+    /// What the arguments `args` of a call of `m` give its type parameters (JLS §18.2); with
+    /// `only_sure`, only the arguments whose types the rules decide.
+    fn method_var_bounds(
+        &self,
+        m: MethodId,
+        sig: &MemberSig,
+        recv: Option<&Typed>,
+        args: &[Expr],
+        depth: usize,
+        only_sure: bool,
+    ) -> Vec<VarBounds> {
         let mut bounds: Vec<VarBounds> = vec![VarBounds::default(); sig.type_params];
         let n = sig.params.len();
         for (i, a) in args.iter().enumerate() {
@@ -1303,6 +1453,9 @@ impl<'s, 'a> Typer<'s, 'a> {
                 },
                 None => break,
             };
+            if only_sure && !at.sure {
+                continue;
+            }
             let declared = match (recv, sig.is_static) {
                 (Some(r), false) => self.through_receiver(&declared, sig.declaring, r).0,
                 _ => declared,
@@ -1311,7 +1464,143 @@ impl<'s, 'a> Typer<'s, 'a> {
                 self.unify(&declared, &t, m, Bound::Lower, &mut bounds, 0);
             }
         }
-        bounds.into_iter().map(|b| self.solve(&b)).collect()
+        bounds
+    }
+
+    /// The type parameters of the method call `e` calls, by index, for which javac surely finds
+    /// no type (JLS §18.3): what the arguments whose types are decided, and `target`, the
+    /// type the call must convert to, give one contradicts itself. Empty when nothing does.
+    pub(crate) fn unsolvable_vars(&self, e: &Expr, target: Option<&JType>) -> Vec<u16> {
+        let ExprKind::Call {
+            recv,
+            target: InvokeTarget::Method(m),
+            kind,
+            type_args,
+            args,
+        } = &e.kind
+        else {
+            return Vec::new();
+        };
+        let Some(sig) = self
+            .method_sig(*m, *kind)
+            .filter(|s| s.sure && s.type_params > 0 && type_args.is_empty())
+        else {
+            return Vec::new();
+        };
+        let r = recv.as_deref().map(|r| self.call_receiver(r, *m));
+        if r.as_ref().is_some_and(|r| !r.sure) {
+            return Vec::new();
+        }
+        let mut bounds = self.method_var_bounds(*m, &sig, r.as_ref(), args, 0, true);
+        if let Some(t) = target.and_then(convert::jtype_to_type) {
+            let ret = match (&r, sig.is_static) {
+                (Some(r), false) => self.through_receiver(&sig.ret, sig.declaring, r).0,
+                _ => sig.ret.clone(),
+            };
+            self.unify(&ret, &t, *m, Bound::Upper, &mut bounds, 0);
+        }
+        // The declared bounds, where they are plain classes.
+        for (i, b) in bounds.iter_mut().enumerate().filter(|(_, b)| !b.is_empty()) {
+            let declared = u16::try_from(i).ok().and_then(|index| {
+                self.sigs().type_param(TypeVar {
+                    owner: TypeVarOwner::Method(*m),
+                    index,
+                })
+            });
+            for x in declared.iter().flat_map(|p| p.bounds.iter()) {
+                if matches!(x, Type::Class { args, .. } if args.is_empty()) {
+                    b.upper.push(x.clone());
+                }
+            }
+        }
+        bounds
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| self.contradicts(b))
+            .filter_map(|(i, _)| u16::try_from(i).ok())
+            .collect()
+    }
+
+    /// Whether no type surely meets the bounds `b`. An unchecked conversion below a bound is
+    /// one javac makes.
+    fn contradicts(&self, b: &VarBounds) -> bool {
+        let below = |s: &Type, t: &Type| match (self.to_j(s), self.to_j(t)) {
+            (Some(s), Some(t)) => self.subtype_unchecked(&s, &t),
+            _ => Subtype::Unknown,
+        };
+        // Each capture is a type of its own.
+        if b.unmet || b.captures.len() + usize::from(!b.eq.is_empty()) > 1 {
+            return true;
+        }
+        if let Some(c) = b.captures.first() {
+            return !b.below.is_empty()
+                || match c {
+                    TypeArg::Wildcard(Some((Variance::Super, x))) => {
+                        b.lower.iter().any(|l| below(l, x) == Subtype::No)
+                    }
+                    TypeArg::Wildcard(Some((Variance::Extends, x))) => {
+                        !b.lower.is_empty() || b.upper.iter().any(|u| below(x, u) == Subtype::No)
+                    }
+                    _ => !b.lower.is_empty(),
+                };
+        }
+        if let Some((first, rest)) = b.eq.split_first() {
+            let same = |x: &Type| match (self.to_j(first), self.to_j(x)) {
+                (Some(a), Some(b)) => same_type(&a, &b),
+                _ => true,
+            };
+            return rest.iter().any(|x| !same(x))
+                || b.lower
+                    .iter()
+                    .chain(&b.below)
+                    .any(|l| below(l, first) == Subtype::No)
+                || b.upper.iter().any(|u| below(first, u) == Subtype::No);
+        }
+        b.lower
+            .iter()
+            .chain(&b.below)
+            .any(|l| b.upper.iter().any(|u| below(l, u) == Subtype::No))
+    }
+
+    /// The arguments of call `e` that give some variable of `vars`, type parameters of the
+    /// method it calls, a type through the type arguments they see the parameter's class with,
+    /// each with that class, which as a raw type would give it none (JLS §18.2.2, the
+    /// unchecked conversion).
+    pub(crate) fn args_binding(&self, e: &Expr, vars: &[u16]) -> Vec<(usize, JType)> {
+        let ExprKind::Call {
+            target: InvokeTarget::Method(m),
+            kind,
+            args,
+            ..
+        } = &e.kind
+        else {
+            return Vec::new();
+        };
+        let Some(sig) = self.method_sig(*m, *kind) else {
+            return Vec::new();
+        };
+        let n = sig.params.len();
+        let owner = TypeVarOwner::Method(*m);
+        args.iter()
+            .enumerate()
+            .filter_map(|(i, a)| {
+                let p = sig.params.get(i).filter(|_| !(sig.varargs && i + 1 == n))?;
+                let Type::Class { ty, .. } = p else {
+                    return None;
+                };
+                let mut named = false;
+                visit_vars(
+                    p,
+                    &mut |v| named |= v.owner == owner && vars.contains(&v.index),
+                    0,
+                );
+                let t = self.ty(a);
+                let sees = convert::jtype_to_type(&t.ty)
+                    .and_then(|t| self.sigs().as_super(&t, *ty))
+                    .is_some();
+                (named && t.sure && sees).then(|| (i, JType::class(*ty)))
+            })
+            .collect()
     }
 
     /// Collects in `out` what argument type `a` gives the type variables of `m` in
@@ -1348,8 +1637,10 @@ impl<'s, 'a> Typer<'s, 'a> {
                 }
             }
             Type::Array(pc) => {
+                // An array of a raw type converts as the type itself does (JLS §5.1.9): not
+                // a level of type arguments. The types' own bound limits the recursion.
                 if let Type::Array(ac) = a {
-                    self.unify(pc, ac, m, kind, out, depth + 1);
+                    self.unify(pc, ac, m, kind, out, depth);
                 }
             }
             Type::Class { ty, args } if !args.is_empty() => {
@@ -1358,14 +1649,79 @@ impl<'s, 'a> Typer<'s, 'a> {
                     (Bound::Equal, Type::Class { ty: at, args: aa }) if at == ty => {
                         Some(aa.clone())
                     }
-                    // `P <: A` for a parameterized P says nothing simple about P's
-                    // arguments.
+                    // `P <: A` for a parameterized P: what P gives the parameters of A's class
+                    // (JLS §18.2.3), each contained in A's argument.
+                    (Bound::Upper, Type::Class { ty: at, args: want }) if !want.is_empty() => {
+                        let Some(have) = self.sigs().as_super(p, *at) else {
+                            return;
+                        };
+                        for (h, w) in have.iter().zip(want.iter()) {
+                            let (TypeArg::Type(h), Some((w, k))) = (
+                                h,
+                                match w {
+                                    TypeArg::Type(w) => Some((w, Bound::Equal)),
+                                    TypeArg::Wildcard(Some((Variance::Extends, w))) => {
+                                        Some((w, Bound::Upper))
+                                    }
+                                    TypeArg::Wildcard(Some((Variance::Super, w))) => {
+                                        Some((w, Bound::Lower))
+                                    }
+                                    TypeArg::Wildcard(None) => None,
+                                },
+                            ) else {
+                                continue;
+                            };
+                            self.unify(h, w, m, k, out, depth + 1);
+                        }
+                        return;
+                    }
                     _ => None,
                 };
                 let Some(aargs) = aargs else {
+                    let raw = self.to_j(a).is_some_and(|a| self.sees_raw(&a, *ty));
+                    let other = kind == Bound::Equal
+                        && matches!(a, Type::Class { .. } | Type::TypeVar(_) | Type::Array(_));
+                    if (raw && depth > 0 && kind == Bound::Lower) || other {
+                        visit_vars(
+                            p,
+                            &mut |v| {
+                                if v.owner == TypeVarOwner::Method(m) {
+                                    if let Some(vb) = out.get_mut(usize::from(v.index)) {
+                                        vb.unmet = true;
+                                    }
+                                }
+                            },
+                            0,
+                        );
+                    }
                     return;
                 };
                 for (pa, aa) in args.iter().zip(aargs.iter()) {
+                    if let (TypeArg::Type(Type::TypeVar(v)), TypeArg::Wildcard(_)) = (pa, aa) {
+                        if v.owner == TypeVarOwner::Method(m) {
+                            // Only the argument's own type is captured (JLS §5.1.10), not one
+                            // inside its type arguments, which no type equals.
+                            if let (Bound::Lower, Some(vb)) =
+                                (kind, out.get_mut(usize::from(v.index)))
+                            {
+                                vb.captures.push(aa.clone());
+                            }
+                            continue;
+                        }
+                    }
+                    if let (
+                        Bound::Lower,
+                        TypeArg::Wildcard(Some((Variance::Extends, Type::TypeVar(v)))),
+                        TypeArg::Wildcard(Some((Variance::Extends, at))),
+                    ) = (kind, pa, aa)
+                    {
+                        if v.owner == TypeVarOwner::Method(m) {
+                            if let Some(vb) = out.get_mut(usize::from(v.index)) {
+                                vb.below.push(at.clone());
+                            }
+                            continue;
+                        }
+                    }
                     let next = match (kind, pa, aa) {
                         (_, TypeArg::Type(pt), TypeArg::Type(at)) => Some((pt, at, Bound::Equal)),
                         (
@@ -1398,8 +1754,23 @@ impl<'s, 'a> Typer<'s, 'a> {
     /// The type a method type variable takes from its bounds: the one it must equal, else
     /// the least upper bound of those below it, provided it lies above every lower bound
     /// and below every upper bound. `None` when nothing below or equal determines it or a
-    /// bound fails or cannot be decided.
-    fn solve(&self, b: &VarBounds) -> Option<Type> {
+    /// bound fails or cannot be decided. A variable whose only bound is one wildcard's
+    /// capture takes the wildcard, which stands for the capture as an argument.
+    fn solve(&self, b: &VarBounds) -> Option<MethodVar> {
+        if let ([only], [], [], [], []) = (&*b.captures, &*b.eq, &*b.lower, &*b.below, &*b.upper) {
+            return Some(MethodVar {
+                arg: only.clone(),
+                exact: true,
+            });
+        }
+        if let ([], [], [], [only], []) = (&*b.captures, &*b.eq, &*b.lower, &*b.below, &*b.upper) {
+            // The variable is the capture unless the call's target widens it.
+            return Some(MethodVar {
+                arg: TypeArg::Wildcard(Some((Variance::Extends, only.clone()))),
+                exact: false,
+            });
+        }
+        let lower: Vec<Type> = b.lower.iter().chain(&b.below).cloned().collect();
         let (t, check_lower) = match b.eq.split_first() {
             Some((first, rest)) => {
                 if rest.iter().any(|x| x != first) {
@@ -1407,11 +1778,11 @@ impl<'s, 'a> Typer<'s, 'a> {
                 }
                 (first.clone(), true)
             }
-            None => (self.join_candidates(&b.lower)?, false),
+            None => (self.join_candidates(&lower)?, false),
         };
         let tj = self.to_j(&t)?;
         if check_lower {
-            for l in &b.lower {
+            for l in &lower {
                 if self.subtype(&self.to_j(l)?, &tj) != Subtype::Yes {
                     return None;
                 }
@@ -1422,7 +1793,10 @@ impl<'s, 'a> Typer<'s, 'a> {
                 return None;
             }
         }
-        Some(t)
+        Some(MethodVar {
+            arg: TypeArg::Type(t),
+            exact: check_lower,
+        })
     }
 
     /// The single type the candidates agree on, or their least upper bound when it is
@@ -1444,7 +1818,12 @@ impl<'s, 'a> Typer<'s, 'a> {
     /// `t` with the bound method type variables of `m` replaced and the unbound ones
     /// erased (a raw class where one is a type argument); the flag says whether every
     /// variable `t` names was bound.
-    fn apply_method_vars(&self, t: &Type, m: MethodId, bindings: &[Option<Type>]) -> (Type, bool) {
+    fn apply_method_vars(
+        &self,
+        t: &Type,
+        m: MethodId,
+        bindings: &[Option<MethodVar>],
+    ) -> (Type, bool) {
         let owner = TypeVarOwner::Method(m);
         let substituted = self
             .sigs()
@@ -1453,10 +1832,9 @@ impl<'s, 'a> Typer<'s, 'a> {
                     return None;
                 }
                 bindings
-                    .get(usize::from(v.index))
-                    .cloned()
-                    .flatten()
-                    .map(TypeArg::Type)
+                    .get(usize::from(v.index))?
+                    .as_ref()
+                    .map(|b| b.arg.clone())
             })
             .unwrap_or_else(|| t.clone());
         if !mentions_method_vars(&substituted, m) {
