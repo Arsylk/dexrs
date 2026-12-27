@@ -415,6 +415,7 @@ pub(crate) fn passed_ctor(
     let seen = if generic && passed.params.iter().any(|&t| s.is_reference(t)) {
         dexrs_idioms::seen_super_ctor_params(
             cx.program,
+            cx.plan.hierarchy().map(|h| &h.decls),
             info.def.ty,
             passed.ctor,
             &mut Fuel::new(SEEN_FUEL),

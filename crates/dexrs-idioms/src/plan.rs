@@ -26,10 +26,7 @@ fn next_plan_id() -> u64 {
 use dexrs_ast::{AliasTable, GroupId, NameEnv};
 use dexrs_ir::MethodIr;
 use dexrs_model::{AccessFlags, ClassId, FieldId, MethodId, Prim, Program, Symbols, TypeId};
-<<<<<<< HEAD
-=======
 use dexrs_types::{PrintedDecls, Type};
->>>>>>> t3/generic-hierarchy-bridges
 
 use crate::class::framework_ctors::ThisKeepingCtors;
 use crate::error::{Error, Result};

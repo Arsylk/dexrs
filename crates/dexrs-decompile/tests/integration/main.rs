@@ -15,6 +15,7 @@ mod common;
 mod classlevel;
 mod cleaned_shapes;
 mod finish;
+mod hierarchy;
 mod hooks;
 mod k4_guarded;
 mod k4p_forms;

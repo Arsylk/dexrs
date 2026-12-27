@@ -1,7 +1,7 @@
 //! Class headers, overrides and bridges decided per hierarchy (`docs/DECOMPILE.md` §9) over
 //! `tests/data/hierarchy.dex`, assembled from `tests/data/hierarchy/*.smali`.
 
-mod common;
+use super::common;
 
 #[allow(
     clippy::print_stdout,
