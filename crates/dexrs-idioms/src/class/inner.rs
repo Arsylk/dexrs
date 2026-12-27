@@ -691,6 +691,12 @@ fn candidate(facts: &UnitFacts<'_>, c: &dexrs_ast::ClassAst) -> Option<Nesting> 
     if c.kind != dexrs_ast::JClassKind::Class || c.hidden.is_some() {
         return None;
     }
+    // A class created through a superclass's constructor passes no outer instance there, and
+    // one whose constructor another class prints keeps its parameters (`docs/DECOMPILE.md`
+    // §9, "Constructors R8 removed").
+    if !facts.plan.passed_ctors(c.id).is_empty() || facts.plan.passes_ctors_of(c.ty) {
+        return None;
+    }
     let decl = facts.program.class_decl(c.ty)?;
     if !decl.nested && !util::is_anonymous(facts, c.ty) {
         return None;

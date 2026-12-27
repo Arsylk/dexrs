@@ -835,6 +835,38 @@ framework class set, when the program does not name
 `java.lang.AssertionError`, it throws the §11 stub's exception with the same
 message.
 
+**Constructors R8 removed.** R8 also drops a constructor that only passes its
+arguments to its superclass's, and one it inlined into the code creating the
+class. That code then reads `new-instance C; invoke-direct Base.<init>(a)`, and
+a subclass's constructor calls `Base.<init>` past `C`. Java creates `C` through
+a constructor of `C` only, so `C` prints one for each such constructor the
+program runs on it: `C(params) { super(params); }`, with that constructor's
+parameter types (as `C` sees them through its generic superclass when it prints
+its generic header, else their erasures), its variable arity and its `throws`
+clause. Its access is that constructor's when both classes share a package (a
+private one becomes package-private), else `public`. It runs what the
+instruction runs, `Base`'s constructor and nothing of `C`: a class printing one
+gets no instance field initialiser from its other constructors (§8, field
+initialisers), and a blank `final` field is assigned its default value in it.
+When `Base` is not `C`'s direct superclass, every class between them prints one
+too. The uses are read from the IR of every method and decided once for the
+program at plan time (`Plan::passed_ctors`, at most 64 classes between), so the
+class, its subclasses and the code creating it agree; the creation keeps naming
+`Base`'s constructor, and casts its arguments against the constructors `C`
+prints. One whose parameters another constructor of `C` has (`C()` stores a
+field, and elsewhere `Object.<init>()` runs on a new `C`, which runs none of
+it) leads with a marker parameter, unless that other constructor only passes
+its parameters on to the same superclass constructor (R8 inlined it in some
+places): the creation then calls it. The marked one is
+`C(java.lang.Void dexrs$marker0) { }`, created as `new
+C((java.lang.Void) null)`. A class without constructors of its own that needs
+only `C() { super(); }` prints none when javac's default constructor is that
+one. An interface, a record, an enum and an enum constant's body get none. A
+class that prints one never gets the throwing constructor above, and offers its
+own to its subclasses'. Neither such a class nor the class declaring the
+constructor drops constructor parameters as an inner class (§8). They are
+marked and reported as the synthesised constructors above are.
+
 ## 10. Finish
 
 Finish uses `PassSets` per unit target (`Java` vs `Kotlin`). After the idiom

@@ -252,11 +252,23 @@ pub(crate) fn candidates(
     m: MethodId,
     searched: Option<TypeId>,
 ) -> Option<OverloadSet> {
+    let ctor = LookupNames::of_method(cx, m)?.printed == "<init>";
+    // A creation or a `super(..)` call searches the class it names, which may stand for the
+    // class declaring the constructor only when that class has no more than it declares.
+    let searched = searched.filter(|&t| {
+        !ctor
+            || cx.symbols().get_method(m).is_none_or(|x| x.class != t)
+            || !passed_ctors(cx, t).is_empty()
+    });
     let key = (m, searched);
     if let Some(hit) = cx.overloads.borrow().sets.get(&key) {
         return hit.clone();
     }
-    let set = build_candidates(cx, m, searched).map(Rc::new);
+    let set = match searched {
+        Some(t) if ctor => ctor_candidates(cx, m, t),
+        _ => build_candidates(cx, m, searched),
+    }
+    .map(Rc::new);
     cx.overloads.borrow_mut().sets.insert(key, set.clone());
     set
 }
@@ -345,6 +357,93 @@ fn build_candidates(
     let sym = cx.symbols().get_method(m)?;
     let names = LookupNames::of_method(cx, m)?;
     walk_candidates(cx, sym.class, names, searched)
+}
+
+/// The constructors class `ty` prints for superclass constructors the program runs on it.
+fn passed_ctors<'a>(cx: &Cx<'a>, ty: TypeId) -> &'a [crate::PassedCtor] {
+    cx.program()
+        .class_id(ty)
+        .map_or(&[], |id| cx.facts.plan.passed_ctors(id))
+}
+
+/// Whether class `class` declares a constructor with the parameters of superclass
+/// constructor `m`; the program then runs `m` on the class only through one that passes them
+/// on (else the plan has the class print one with markers, or none can be printed).
+fn passed_on_by_own(cx: &Cx<'_>, m: MethodId, class: TypeId) -> bool {
+    let symbols = cx.symbols();
+    let proto = |m: MethodId| {
+        symbols
+            .get_method(m)
+            .and_then(|x| symbols.get_proto(x.proto))
+    };
+    cx.program().class(class).is_some_and(|d| {
+        d.methods.iter().any(|md| {
+            symbols
+                .get_method(md.id)
+                .and_then(|x| symbols.get_string(x.name))
+                == Some("<init>")
+                && proto(md.id).map(|p| &p.params) == proto(m).map(|p| &p.params)
+        })
+    })
+}
+
+/// The overload set of constructor `m` for a creation of `class` or a `super(..)` call to
+/// it, `class` printing constructors for superclass constructors the program runs on it
+/// (`docs/DECOMPILE.md` §9, "Constructors R8 removed"): the class's own constructors and
+/// those, `m` being one of either. The printed call of one that leads with marker parameters
+/// passes `(Void) null` for each; the set then holds, without that many leading parameters,
+/// the constructors that take those arguments, so that it fits the call's own arguments.
+fn ctor_candidates(cx: &Cx<'_>, m: MethodId, class: TypeId) -> Option<(Vec<Candidate>, bool)> {
+    let symbols = cx.symbols();
+    let passed = passed_ctors(cx, class);
+    let own = symbols.get_method(m)?.class == class;
+    let lead = match passed.iter().find(|p| p.ctor == m) {
+        _ if own => 0,
+        Some(p) => usize::from(p.markers),
+        // The class declares it itself: one with its parameters that only passes them on.
+        None if passed_on_by_own(cx, m, class) => 0,
+        // Not one the class prints: only the constructors of its own class are known.
+        None => return build_candidates(cx, m, None),
+    };
+    let void = cx.facts.plan.known().void.map(JType::class);
+    let names = LookupNames::new("<init>", None);
+    let (mut all, complete) = walk_candidates(cx, class, names, None)?;
+    for p in passed {
+        let key = key_of(cx, p.ctor)?;
+        let markers = usize::from(p.markers);
+        let mut params = vec![void.clone(); markers];
+        for d in method_params(cx, p.ctor)? {
+            params.push(desc_type(cx, &d));
+        }
+        all.push(Candidate {
+            params,
+            varargs: p.access.is_varargs(),
+            // `m`'s own entry keeps the key a call of it is looked up by.
+            key: if p.ctor == m {
+                key
+            } else {
+                format!("{markers}!{key}").into()
+            },
+        });
+    }
+    if lead > 0 {
+        let own_key = key_of(cx, m)?;
+        all.retain_mut(|c| {
+            let takes = c.params.iter().take(lead).all(|p| match (p, &void) {
+                (Some(p), Some(v)) => strict(cx, v, p) != Subtype::No,
+                _ => true,
+            });
+            if c.params.len() < lead || !takes {
+                return false;
+            }
+            c.params.drain(..lead);
+            if passed.iter().all(|p| p.ctor != m) || c.key != own_key {
+                c.key = format!("+{}", c.key).into();
+            }
+            true
+        });
+    }
+    Some((all, complete))
 }
 
 /// The candidates named `names` from class `start` and the searched class, and whether the
@@ -621,9 +720,12 @@ pub(crate) fn resolves_to(
 
 /// The class a call searches for its method (JLS §15.12.1), as far as it differs from the
 /// class the reference names: the erasure of the receiver's static type when it is decided,
-/// the class the code is in for an unqualified instance call; `None` for `super` calls,
-/// static calls and creations, which search the class the reference names.
+/// the class the code is in for an unqualified instance call, the class a creation creates;
+/// `None` for `super` calls and static calls, which search the class the reference names.
 pub(crate) fn searched_class(cx: &Cx<'_>, e: &Expr) -> Option<TypeId> {
+    if let ExprKind::New { ty, .. } = &e.kind {
+        return ty.class_id();
+    }
     let ExprKind::Call { recv, kind, .. } = &e.kind else {
         return None;
     };

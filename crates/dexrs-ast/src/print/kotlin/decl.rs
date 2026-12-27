@@ -1509,7 +1509,11 @@ impl<'a> Printer<'a> {
                     } else {
                         self.out.w(kw);
                     }
-                    self.kt_args(args);
+                    let callee = match kind {
+                        CtorKind::Super => c.superclass.as_ref().and_then(JType::class_id),
+                        CtorKind::This => None,
+                    };
+                    self.kt_ctor_args(callee, *ctor, args);
                 }
             }
         }
@@ -1904,10 +1908,28 @@ impl<'a> Printer<'a> {
 
     /// `(a: T?, vararg b: U?)` for JVM parameters.
     fn kt_jparams(&mut self, params: &'a [JParam], body: &'a crate::stmt::Body, varargs: bool) {
+        self.kt_marked_jparams(params, body, varargs, 0);
+    }
+
+    /// [`kt_jparams`](Self::kt_jparams) led by `markers` marker parameters
+    /// ([`AliasTable::ctor_markers`](crate::AliasTable::ctor_markers)).
+    fn kt_marked_jparams(
+        &mut self,
+        params: &'a [JParam],
+        body: &'a crate::stmt::Body,
+        varargs: bool,
+        markers: u8,
+    ) {
         self.out.w("(");
+        for i in 0..markers {
+            if i > 0 {
+                self.out.w(", ");
+            }
+            self.out.w(&format!("`dexrs$marker{i}`: java.lang.Void?"));
+        }
         let n = params.len();
         for (i, p) in params.iter().enumerate() {
-            if i > 0 {
+            if i > 0 || markers > 0 {
                 self.out.w(", ");
             }
             for a in &p.annotations {
@@ -1963,7 +1985,8 @@ impl<'a> Printer<'a> {
         self.kt_throws(&m.throws);
         if m.constructor {
             self.out.w("constructor");
-            self.kt_jparams(&m.params, &m.body, a.is_varargs());
+            let markers = self.synth_ctor_markers(c, m);
+            self.kt_marked_jparams(&m.params, &m.body, a.is_varargs(), markers);
             let to_object = c
                 .superclass
                 .as_ref()
@@ -1990,7 +2013,11 @@ impl<'a> Printer<'a> {
                     } else {
                         self.out.w(kw);
                     }
-                    self.kt_args(args);
+                    let callee = match kind {
+                        CtorKind::Super => c.superclass.as_ref().and_then(JType::class_id),
+                        CtorKind::This => None,
+                    };
+                    self.kt_ctor_args(callee, *ctor, args);
                 }
             }
             self.out.w(" ");

@@ -2133,6 +2133,20 @@ impl Pass for ObjectPass {
                 }
             }
 
+            // An object without a constructor of its own, whose `<clinit>` runs a superclass
+            // constructor with arguments on it (`docs/DECOMPILE.md` §9, "Constructors R8
+            // removed"), prints a constructor, which a Kotlin object cannot declare.
+            if !facts.plan.passed_ctors(cid).is_empty() {
+                if let Some(c) = unit.class_mut(cid) {
+                    log_once(
+                        &mut c.kotlin_log,
+                        "object",
+                        KLog::Refused("created through a superclass constructor".into()),
+                    );
+                }
+                continue;
+            }
+
             // A private `()` constructor passing arguments to `super(..)` prints them as the
             // object's superclass delegation, `object X : Super(a, b)` (`PrimaryCtor` with no
             // parameters, `docs/KOTLIN.md` §4.10); one that cannot keeps the JVM form.

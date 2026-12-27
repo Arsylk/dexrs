@@ -594,7 +594,7 @@ impl<'a> Printer<'a> {
         let components = c
             .is_canonical_constructor(m)
             .then_some(c.record_components.as_slice());
-        self.param_list(&m.params, &m.body, m.access.is_varargs(), components);
+        self.param_list(&m.params, &m.body, m.access.is_varargs(), components, 0);
     }
 
     /// Writes `(T a, U... b)` for `params`, whose types and `final` come from `body`'s
@@ -605,11 +605,18 @@ impl<'a> Printer<'a> {
         body: &'a Body,
         varargs: bool,
         components: Option<&'a [JRecordComponent]>,
+        markers: u8,
     ) {
         self.out.w("(");
+        for i in 0..markers {
+            if i > 0 {
+                self.out.w(", ");
+            }
+            self.out.w(&format!("java.lang.Void dexrs$marker{i}"));
+        }
         let n = params.len();
         for (i, p) in params.iter().enumerate() {
-            if i > 0 {
+            if i > 0 || markers > 0 {
                 self.out.w(", ");
             }
             for a in &p.annotations {
@@ -635,6 +642,18 @@ impl<'a> Printer<'a> {
             self.local_name_decl(p.local);
         }
         self.out.w(")");
+    }
+
+    /// The marker parameters synthesised constructor `m` of class `c` leads with: those of the
+    /// superclass constructor its `super(..)` calls
+    /// ([`AliasTable::ctor_markers`](crate::AliasTable::ctor_markers)); zero for a method.
+    pub(super) fn synth_ctor_markers(&self, c: &ClassAst, m: &SynthMethodAst) -> u8 {
+        match m.body.stmts.first() {
+            Some(crate::Stmt::CtorCall { ctor, .. }) if m.constructor => {
+                self.ctor_markers(Some(c.ty), *ctor)
+            }
+            _ => 0,
+        }
     }
 
     /// Prints a method a pass synthesised: like any method, under its own name, its span
@@ -690,7 +709,8 @@ impl<'a> Printer<'a> {
             self.out.w(" ");
             self.ident(&m.name);
         }
-        self.param_list(&m.params, &m.body, a.is_varargs(), None);
+        let markers = self.synth_ctor_markers(c, m);
+        self.param_list(&m.params, &m.body, a.is_varargs(), None, markers);
         if !m.throws.is_empty() {
             self.out.w(" throws ");
             for (i, t) in m.throws.iter().enumerate() {

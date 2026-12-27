@@ -8,7 +8,10 @@
 //! it is the only constructor of a class that is neither an interface, an anonymous class
 //! nor a record, its body is its implicit superclass call alone, it takes no parameters,
 //! declares no type parameters, exceptions or annotations, and its access is the one JLS
-//! §8.8.9 gives the default constructor (the class's access; `private` in an enum).
+//! §8.8.9 gives the default constructor (the class's access; `private` in an enum). One
+//! beside a constructor the class prints for a superclass constructor
+//! ([`Plan::passed_ctors`](crate::Plan::passed_ctors)) is not the only one and stays, and a
+//! `super()` whose constructor leads with marker parameters is no implicit call.
 
 #![allow(
     clippy::many_single_char_names,
@@ -47,6 +50,7 @@ impl ClassPass for Ctors {
         let mut changed = false;
         // super() without arguments, first: implicit.
         for c in &mut unit.classes {
+            let sup = c.superclass.as_ref().and_then(dexrs_ast::JType::class_id);
             for m in &mut c.members {
                 let dexrs_ast::MemberAst::Method(m) = m else {
                     continue;
@@ -62,12 +66,15 @@ impl ClassPass for Ctors {
                 if let Some(Stmt::CtorCall {
                     kind: dexrs_ast::CtorKind::Super,
                     outer: None,
+                    ctor,
                     args,
                     implicit,
-                    ..
                 }) = first
                 {
-                    if args.is_empty() && !*implicit {
+                    let marked = sup.zip(*ctor).is_some_and(|(sup, ctor)| {
+                        facts.plan.aliases().ctor_markers(sup, ctor) > 0
+                    });
+                    if args.is_empty() && !*implicit && !marked {
                         *implicit = true;
                         changed = true;
                         log.fired(Self::NAME, MemberKey::Method(m.id), "super() implicit");
@@ -83,7 +90,7 @@ impl ClassPass for Ctors {
             let [m] = ctors.as_slice() else {
                 continue;
             };
-            if !default_shape(m) {
+            if !default_shape(m) || !facts.plan.passed_ctors(c.id).is_empty() {
                 continue;
             }
             let anonymous = facts
