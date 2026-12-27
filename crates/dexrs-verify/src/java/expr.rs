@@ -2346,13 +2346,20 @@ fn lower_call<'a>(
             }
             elem_vals.push(ev);
         }
-        let alloc_arr_tid = if comp_desc == "Ljava/lang/Object;" && same_elem_ty {
-            common_elem_ty
-                .and_then(|et| symbols.lookup_type(&format!("[{}", symbols.type_desc(et))))
-                .unwrap_or(arr_param_tid)
-        } else {
-            arr_param_tid
+        // An explicit type argument is `T`, and kotlinc allocates its array: `listOf<Any>(1, f)`.
+        let explicit = match call_type_args {
+            [t] if comp_desc == "Ljava/lang/Object;" => t.class_id(),
+            _ => None,
         };
+        let alloc_arr_tid =
+            if comp_desc == "Ljava/lang/Object;" && (same_elem_ty || explicit.is_some()) {
+                explicit
+                    .or(common_elem_ty)
+                    .and_then(|et| symbols.lookup_type(&format!("[{}", symbols.type_desc(et))))
+                    .unwrap_or(arr_param_tid)
+            } else {
+                arr_param_tid
+            };
         let len_v = low
             .ssa
             .emit_const(

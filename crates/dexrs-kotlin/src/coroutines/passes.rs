@@ -3294,7 +3294,9 @@ fn build_suspend_kcall_parts(
             kp.metadata(cid).is_some_and(|meta| {
                 matches!(
                     meta.metadata,
-                    KotlinMetadata::FileFacade(_) | KotlinMetadata::MultiFileClassPart { .. }
+                    KotlinMetadata::FileFacade(_)
+                        | KotlinMetadata::MultiFileClassFacade(_)
+                        | KotlinMetadata::MultiFileClassPart { .. }
                 )
             }) && (is_kotlin_library_runtime_class(program, kp, cid)
                 || facts
@@ -3412,14 +3414,35 @@ fn suspend_callee_return_jtype(
     program: &Program<'_>,
     kp: &KotlinProgram,
 ) -> Option<JType> {
-    let kf = kp
-        .decl_of_method(callee)
-        .and_then(|d| kp.index().function(d))
-        .or_else(|| {
-            kp.library()
-                .method(callee)
-                .and_then(|d| kp.library().function(d))
+    let declared = |m: MethodId| {
+        kp.decl_of_method(m)
+            .and_then(|d| kp.index().function(d))
+            .or_else(|| {
+                kp.library()
+                    .method(m)
+                    .and_then(|d| kp.library().function(d))
+            })
+    };
+    // A reference to an inherited function names the class it is called on.
+    let kf = declared(callee).or_else(|| {
+        let m = super::invert::resolve_inherited_method(program, callee)?;
+        declared(m)
+    });
+    let overridden;
+    let kf = if let Some(f) = kf {
+        f
+    } else {
+        // A function R8 renamed has no declaration: the one its class's bridge overrides.
+        let (def, _) = shape::method_def(program, callee)?;
+        let bridge = def.methods.iter().find(|b| {
+            b.access.is_bridge()
+                && b.access.is_synthetic()
+                && b.id != callee
+                && program.callees(b.id).any(|(_, c, _)| c == callee)
         })?;
+        overridden = find_overridden_suspend_km(program, kp, def.id, bridge.id)?;
+        &overridden
+    };
     let crate::km::KmClassifier::Class(name) = &kf.return_type.classifier else {
         return None;
     };

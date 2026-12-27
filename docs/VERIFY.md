@@ -137,12 +137,16 @@ back:
   constant masks and placeholders; `when` on an enum as the mapping read (the mapping class
   and field the fold recorded), with the recorded exception class's throw for a dropped
   `else`; string templates as d8's chain in the unit's string-concat mode (`docs/KOTLIN.md`
-  §4.7); ranges and counted loops as kotlinc's loop shapes; `?.`, `?:` and smart casts as
+  §4.7), a template with a branching expression in an `Indy` unit after all its expressions;
+  a `vararg` call's elements as an array of its explicit type argument where it has one, else
+  of the type its elements share; a call whose declared result is a type parameter as the call
+  and the cast to its argument; ranges and counted loops as kotlinc's loop shapes; `?.`, `?:` and smart casts as
   their branches;
 - implicit boxing as `valueOf` calls, except in the body of a suspend function or suspend
   lambda, where every boxing, and every explicit `valueOf` of a box (which kotlinc rewrites
   too), is the `Boxing` role's call; a `Unit` result as the `Unit` read and `return`;
-- a lambda as the creation its fold recorded, as in Java; a suspend lambda as the creation
+- a lambda as the creation its fold recorded, as in Java, a `@Composable` one that no factory
+  call wrapped (`origin` `KotlinClass`) too; a suspend lambda as the creation
   `new C(captures, null)`, its parameters as the reads of the fields `create` stores;
 - a `KCall` with `suspend` set (`docs/KOTLIN.md` §8), `g(a)`, as `g(a, CONT)`, where `CONT`
   is the method's continuation placeholder (§6.1); `coroutineContext` as the Continuation
@@ -282,6 +286,9 @@ exact is not added to make a rejection go away; a rejection is a decompiler bug 
     as no arguments (`dexrs_kotlin::null_vararg_is_empty`), and Kotlin output leaves such an
     argument out (`docs/KOTLIN.md` §3.3). A null check (rule 10) of the result of
     `Arrays.copyOf` or `copyOfRange` is dropped, since both return a new array or throw.
+16. **Null selections.** A branch on `x == null` (or `x == 0`) whose two edges enter one block
+    where every phi takes one value from both, or `null` from the null edge and `x` from the
+    other, is removed: the phi is `x` on both. d8 keeps such a branch from `x?.value`.
 
 ## 4. Isomorphic modulo names
 
