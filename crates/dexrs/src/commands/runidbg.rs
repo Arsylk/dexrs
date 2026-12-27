@@ -2658,6 +2658,24 @@ impl JniBridgeHost for RunidbgHost {
             })
         })
     }
+
+    fn native_open(&self, path: &str, flags: i32) -> Option<Result<i32, Errno>> {
+        self.env_request(
+            "env_open",
+            path,
+            ("flags", JsonValue::int(i64::from(flags))),
+            |_, reply| i32::try_from(reply.get("fd")?.as_i64()?).ok(),
+        )
+    }
+
+    fn native_close(&self, fd: i32) {
+        let _: Option<Result<(), Errno>> = self.env_request(
+            "env_close",
+            "",
+            ("fd", JsonValue::int(i64::from(fd))),
+            |_, _| Some(()),
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -2676,6 +2694,17 @@ impl RunidbgHost {
         follow: bool,
         decode: impl FnOnce(&RunidbgBridge, &JsonValue) -> Option<T>,
     ) -> Option<Result<T, Errno>> {
+        self.env_request(op, path, ("follow", JsonValue::Bool(follow)), decode)
+    }
+
+    /// [`env_answer`](Self::env_answer) with another argument than `follow`.
+    fn env_request<T>(
+        &self,
+        op: &str,
+        path: &str,
+        argument: (&'static str, JsonValue),
+        decode: impl FnOnce(&RunidbgBridge, &JsonValue) -> Option<T>,
+    ) -> Option<Result<T, Errno>> {
         let mut bridge = self.0.try_borrow_mut().ok()?;
         if !bridge.alive {
             return None;
@@ -2683,7 +2712,7 @@ impl RunidbgHost {
         let request = JsonValue::object([
             ("op", JsonValue::str(op)),
             ("path", JsonValue::str(path)),
-            ("follow", JsonValue::Bool(follow)),
+            argument,
         ]);
         bridge.send_frame(&request).ok()?;
         let reply = bridge.read_frame(RPC_TIMEOUT).ok()?;

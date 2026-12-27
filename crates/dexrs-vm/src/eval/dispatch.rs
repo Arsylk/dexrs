@@ -38,6 +38,20 @@ pub(crate) struct MethodNames {
     pub params: Vec<Rc<str>>,
 }
 
+impl MethodNames {
+    /// The names of a call given as text, `None` for a malformed descriptor.
+    fn parse(class: &str, name: &str, desc: &str) -> Option<Self> {
+        let (params, ret) = dexrs_ir::split_method_descriptor(desc)?;
+        Some(Self {
+            class: Rc::from(class),
+            name: Rc::from(name),
+            desc: Rc::from(desc),
+            ret: Rc::from(ret),
+            params: params.iter().map(|&p| Rc::from(p)).collect(),
+        })
+    }
+}
+
 /// What a virtual call selects on a scratch object.
 #[derive(Clone, Debug)]
 pub(crate) enum Selected {
@@ -301,7 +315,7 @@ impl Evaluator<'_, '_> {
         if names.params.len() + usize::from(kind != InvokeKind::Static) != args.len() {
             return refuse(Reason::Unmodelled, "argument count");
         }
-        let trace_idx = self.trace_begin(kind, m, &names, args);
+        let trace_idx = self.trace_begin(kind, Some(m), &names, args);
         let res = self.invoke_dispatch(kind, m, &names, args);
         self.trace_end(trace_idx, &res);
         if let Ok(ref ret_opt) = res {
@@ -320,38 +334,74 @@ impl Evaluator<'_, '_> {
         if let Some(res) = self.env_pre_invoke(kind, names, args) {
             return res;
         }
-        let wants_after = self
+        let after = self.after_hook_call(kind, names, args);
+        let res = self.invoke_dispatch_body(kind, m, names, args);
+        self.run_after_hook(after, names, res)
+    }
+
+    /// The call to hand to the script's after-call hook once it has run, if the script wants it.
+    fn after_hook_call(
+        &self,
+        kind: InvokeKind,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> Option<HookCall> {
+        let wants = self
             .hook_host
             .as_ref()
             .is_some_and(|h| h.wants_after_call(&names.class, &names.name, &names.desc))
             && !self.is_wired_active(kind, names, args);
-        let after_call_info = wants_after.then(|| self.build_hook_call(kind, names, args));
-        let res = self.invoke_dispatch_body(kind, m, names, args);
-        match (res, after_call_info) {
-            (Ok(ret_opt), Some(call)) => {
-                let ret_wire = ret_opt.as_ref().map(|v| {
-                    self.heap.export(v, &names.ret).unwrap_or_else(|| {
-                        let ty = self.opaque_type(v).unwrap_or(&names.ret);
-                        WireValue::Unknown {
-                            ty: Box::from(ty),
-                            receiver: false,
-                        }
-                    })
-                });
-                let updated = match self.hook_host.as_mut() {
-                    Some(host) => host.after_call(&call, ret_wire)?,
-                    None => return Ok(ret_opt),
-                };
-                if &*names.ret == "V" {
-                    return Ok(None);
+        wants.then(|| self.build_hook_call(kind, names, args))
+    }
+
+    /// Lets the script's after-call hook see and replace the result `res` of the call `after`.
+    fn run_after_hook(
+        &mut self,
+        after: Option<HookCall>,
+        names: &MethodNames,
+        res: EvalResult<Option<EvalValue>>,
+    ) -> EvalResult<Option<EvalValue>> {
+        let (Ok(ret_opt), Some(call)) = (&res, after) else {
+            return res;
+        };
+        let ret_wire = ret_opt.as_ref().map(|v| {
+            self.heap.export(v, &names.ret).unwrap_or_else(|| {
+                let ty = self.opaque_type(v).unwrap_or(&names.ret);
+                WireValue::Unknown {
+                    ty: Box::from(ty),
+                    receiver: false,
                 }
-                match updated {
-                    Some(WireValue::Unknown { .. }) => Ok(ret_opt),
-                    other => self.apply_hook_return(&names.ret, other),
-                }
-            }
-            (other, _) => other,
+            })
+        });
+        let updated = match self.hook_host.as_mut() {
+            Some(host) => host.after_call(&call, ret_wire)?,
+            None => return res,
+        };
+        if &*names.ret == "V" {
+            return Ok(None);
         }
+        match updated {
+            Some(WireValue::Unknown { .. }) => res,
+            other => self.apply_hook_return(&names.ret, other),
+        }
+    }
+
+    /// What the analyst put in place of a framework call that no bytecode instruction makes
+    /// (native code's, a reflective one, one of a framework model): a mock, a wire or a hook,
+    /// in the order [`env_pre_invoke`](Self::env_pre_invoke) asks for them.
+    fn intercept_framework_call(
+        &mut self,
+        kind: InvokeKind,
+        names: &MethodNames,
+        args: &[EvalValue],
+    ) -> Option<EvalResult<Option<EvalValue>>> {
+        if let Some(mocked) = self.try_mock_call(kind, names, args) {
+            return Some(mocked);
+        }
+        if let Some(wired) = self.try_method_wire(kind, names, args) {
+            return Some(wired);
+        }
+        self.try_hook_host(kind, names, args)
     }
 
     fn invoke_dispatch_body(
@@ -2905,7 +2955,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Dispatches a framework method or constructor call in `EvalMode::Sandbox` through mocks,
-    /// Android sandbox models, APK context hooks, silent logging, pure-Rust JDK tables, and
+    /// wires, hooks, Android sandbox models, APK context hooks, silent logging, pure-Rust JDK tables, and
     /// `JdkSession` fallback.
     pub(crate) fn sandbox_dispatch_framework(
         &mut self,
@@ -2916,46 +2966,48 @@ impl Evaluator<'_, '_> {
         kind: InvokeKind,
         eval_args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
-        let (params, ret) = dexrs_ir::split_method_descriptor(descriptor).ok_or(Refusal::new(
+        let orig_names = MethodNames::parse(class_desc, name, descriptor).ok_or(Refusal::new(
             Reason::Unmodelled,
             "framework method descriptor",
         ))?;
-        let effective_class = fw_class.unwrap_or(class_desc);
-        let orig_names = MethodNames {
-            class: Rc::from(class_desc),
-            name: Rc::from(name),
-            desc: Rc::from(descriptor),
-            ret: Rc::from(ret),
-            params: params.iter().map(|&p| Rc::from(p)).collect(),
-        };
-        if let Some(res) = self.try_mock_call(kind, &orig_names, eval_args) {
+        if let Some(res) = self.intercept_framework_call(kind, &orig_names, eval_args) {
             return res;
         }
-        let fw_names = if fw_class.is_some() {
-            MethodNames {
-                class: Rc::from(effective_class),
-                name: Rc::clone(&orig_names.name),
-                desc: Rc::clone(&orig_names.desc),
-                ret: Rc::clone(&orig_names.ret),
-                params: orig_names.params.clone(),
-            }
-        } else {
-            orig_names
+        let after = self.after_hook_call(kind, &orig_names, eval_args);
+        let fw_names = match fw_class {
+            Some(class) => MethodNames {
+                class: Rc::from(class),
+                ..orig_names
+            },
+            None => orig_names,
         };
         if fw_class.is_some() {
-            if let Some(res) = self.try_mock_call(kind, &fw_names, eval_args) {
+            if let Some(res) = self.intercept_framework_call(kind, &fw_names, eval_args) {
                 return res;
             }
         }
-        if let Some(res) = self.try_android_sandbox_call(kind, &fw_names, eval_args) {
+        let res = self.framework_models(kind, &fw_names, eval_args);
+        self.run_after_hook(after, &fw_names, res)
+    }
+
+    /// The models of a framework member, once nothing the analyst set replaces it.
+    fn framework_models(
+        &mut self,
+        kind: InvokeKind,
+        fw_names: &MethodNames,
+        eval_args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        let effective_class = &*fw_names.class;
+        let (name, descriptor) = (&*fw_names.name, &*fw_names.desc);
+        if let Some(res) = self.try_android_sandbox_call(kind, fw_names, eval_args) {
             return res;
         }
         if kind != InvokeKind::Static {
-            if let Some(res) = self.try_apk_context_call(&fw_names, eval_args) {
+            if let Some(res) = self.try_apk_context_call(fw_names, eval_args) {
                 return res;
             }
         }
-        if let Some(res) = self.try_silent_logging_call(kind, &fw_names, eval_args) {
+        if let Some(res) = self.try_silent_logging_call(kind, fw_names, eval_args) {
             return res;
         }
         // A reflective `Method.invoke` of a `Class` member on a `Class` receiver: the same
@@ -2999,17 +3051,19 @@ impl Evaluator<'_, '_> {
             })
             .or_else(|| jdk::lookup("Ljava/lang/Object;", name, descriptor))
         };
-        self.jdk_row(row, eval_args, &fw_names)
+        self.jdk_row(row, eval_args, fw_names)
     }
 
+    /// A framework member called on class `class_desc`, whose framework superclass is `fw_class`
+    /// when it is a program class. A call `native` code makes is traced and captured.
     fn jni_dispatch_framework(
         &mut self,
-        class_desc: &str,
-        fw_class: Option<&str>,
+        (class_desc, fw_class): (&str, Option<&str>),
         name: &str,
         descriptor: &str,
         is_static: bool,
         eval_args: &[EvalValue],
+        native: bool,
     ) -> EvalResult<Option<EvalValue>> {
         let kind = if is_static {
             InvokeKind::Static
@@ -3018,12 +3072,27 @@ impl Evaluator<'_, '_> {
         } else {
             InvokeKind::Virtual
         };
-        self.sandbox_dispatch_framework(class_desc, fw_class, name, descriptor, kind, eval_args)
+        let names = native
+            .then(|| MethodNames::parse(class_desc, name, descriptor))
+            .flatten();
+        let Some(names) = names else {
+            return self.sandbox_dispatch_framework(
+                class_desc, fw_class, name, descriptor, kind, eval_args,
+            );
+        };
+        let traced = self.trace_begin(kind, None, &names, eval_args);
+        let res = self
+            .sandbox_dispatch_framework(class_desc, fw_class, name, descriptor, kind, eval_args);
+        self.trace_end(traced, &res);
+        if let Ok(ret) = &res {
+            self.maybe_capture_call(&names, eval_args, ret.as_ref());
+        }
+        res
     }
 
     /// Calls member `name` with `descriptor` of `class_desc` over `eval_args` (the receiver
-    /// first) for native code or a framework model: the program's method when the class, or a
-    /// program superclass, has one, else the framework's.
+    /// first) for a framework model: the program's method when the class, or a program
+    /// superclass, has one, else the framework's.
     pub(crate) fn dispatch_member(
         &mut self,
         class_desc: &str,
@@ -3031,6 +3100,20 @@ impl Evaluator<'_, '_> {
         descriptor: &str,
         is_static: bool,
         eval_args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        self.dispatch_member_for(class_desc, name, descriptor, is_static, eval_args, false)
+    }
+
+    /// [`dispatch_member`](Self::dispatch_member), or the same call by `native` code, which
+    /// the trace and the captures record as they do one of the bytecode.
+    fn dispatch_member_for(
+        &mut self,
+        class_desc: &str,
+        name: &str,
+        descriptor: &str,
+        is_static: bool,
+        eval_args: &[EvalValue],
+        native: bool,
     ) -> EvalResult<Option<EvalValue>> {
         let is_prog = self
             .cx
@@ -3081,12 +3164,12 @@ impl Evaluator<'_, '_> {
                 Err(r) => {
                     if let Some(fw) = self.framework_superclass_of(class_desc) {
                         self.jni_dispatch_framework(
-                            class_desc,
-                            Some(&fw),
+                            (class_desc, Some(&fw)),
                             name,
                             descriptor,
                             is_static,
                             eval_args,
+                            native,
                         )
                     } else {
                         Err(r)
@@ -3113,7 +3196,12 @@ impl Evaluator<'_, '_> {
                 self.invoke_inner(kind, mid, eval_args)
             } else {
                 self.jni_dispatch_framework(
-                    class_desc, None, name, descriptor, is_static, eval_args,
+                    (class_desc, None),
+                    name,
+                    descriptor,
+                    is_static,
+                    eval_args,
+                    native,
                 )
             }
         }
@@ -3166,7 +3254,8 @@ impl Evaluator<'_, '_> {
             }
         }
 
-        let out = self.dispatch_member(&class_desc, name, descriptor, is_static, &eval_args);
+        let out =
+            self.dispatch_member_for(&class_desc, name, descriptor, is_static, &eval_args, true);
         self.note_mutated_args(args, &eval_args);
         let out = out?;
 
@@ -3247,21 +3336,28 @@ impl Evaluator<'_, '_> {
             return Ok(self.export_for_jni(&new_obj, &class_desc));
         }
 
+        let obj_id = self
+            .heap
+            .alloc(Obj::Uninit(Rc::from(class_desc.as_str())))?;
+        let new_obj = EvalValue::Ref(obj_id);
+        let mut full_args = Vec::with_capacity(1 + eval_args.len());
+        full_args.push(new_obj.clone());
+        full_args.extend(eval_args.iter().cloned());
+        let synth_names = MethodNames {
+            class: Rc::from(class_desc.as_str()),
+            name: Rc::from("<init>"),
+            desc: Rc::from(ctor_descriptor),
+            ret: Rc::from("V"),
+            params: params.iter().map(|&p| Rc::from(p)).collect(),
+        };
+        if let Some(res) =
+            self.intercept_framework_call(InvokeKind::Direct, &synth_names, &full_args)
+        {
+            self.note_mutated_args(args, full_args.get(1..).unwrap_or_default());
+            res?;
+            return Ok(self.export_for_jni(&new_obj, &class_desc));
+        }
         if crate::android_sandbox::is_constructible_android_class(&class_desc) {
-            let obj_id = self
-                .heap
-                .alloc(Obj::Uninit(Rc::from(class_desc.as_str())))?;
-            let new_obj = EvalValue::Ref(obj_id);
-            let mut full_args = Vec::with_capacity(1 + eval_args.len());
-            full_args.push(new_obj.clone());
-            full_args.extend(eval_args.iter().cloned());
-            let synth_names = MethodNames {
-                class: Rc::from(class_desc.as_str()),
-                name: Rc::from("<init>"),
-                desc: Rc::from(ctor_descriptor),
-                ret: Rc::from("V"),
-                params: params.iter().map(|&p| Rc::from(p)).collect(),
-            };
             if let Some(res) =
                 self.try_android_sandbox_call(InvokeKind::Direct, &synth_names, &full_args)
             {
@@ -3275,20 +3371,7 @@ impl Evaluator<'_, '_> {
         if jdk::class_api(&class_desc).is_some()
             && !self.is_abstract_or_interface_framework_class(&class_desc)
         {
-            let obj_id = self
-                .heap
-                .alloc(Obj::Uninit(Rc::from(class_desc.as_str())))?;
-            let new_obj = EvalValue::Ref(obj_id);
-            let mut full_args = vec![new_obj.clone()];
-            full_args.extend(eval_args);
-            self.sandbox_dispatch_framework(
-                &class_desc,
-                None,
-                "<init>",
-                ctor_descriptor,
-                InvokeKind::Direct,
-                &full_args,
-            )?;
+            self.framework_models(InvokeKind::Direct, &synth_names, &full_args)?;
             if !matches!(self.heap.get(obj_id), Some(Obj::Uninit(_))) {
                 return Ok(self.export_for_jni(&new_obj, &class_desc));
             }

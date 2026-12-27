@@ -1273,6 +1273,18 @@ pub enum ZipReadError {
     },
 }
 
+/// Where the data of a pre-parsed entry lies in `zip_bytes`, `None` for a broken archive.
+pub fn zip_entry_data(zip_bytes: &[u8], entry: &ZipEntryInfo) -> Option<std::ops::Range<usize>> {
+    let header = zip_bytes.get(entry.local_header_offset..)?;
+    if header.get(..4)? != [0x50, 0x4b, 0x03, 0x04] {
+        return None;
+    }
+    let skip = 30 + usize::from(read_u16_le(header, 26)?) + usize::from(read_u16_le(header, 28)?);
+    let start = entry.local_header_offset.checked_add(skip)?;
+    let end = start.checked_add(entry.compressed_size)?;
+    (end <= zip_bytes.len()).then_some(start..end)
+}
+
 /// Extracts and decompresses a pre-parsed [`ZipEntryInfo`] from `zip_bytes`, supporting `STORED`
 /// (method `0`) and `DEFLATE` (method `8`) bounded to `max_bytes.min(MAX_ZIP_ENTRY_BYTES)`.
 pub fn read_zip_entry_info(

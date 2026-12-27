@@ -199,16 +199,32 @@ class! {
 fn os_open(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[EvalValue]) -> Handled {
     ev.charge(1)?;
     let raw = ev.read_str_req(&arg(args, 0), "Os.open(null)")?;
-    let flags = int(args, 1)?;
-    let path = ev.resolve_vfs_path(&raw);
+    match open_path(ev, &raw, int(args, 1)?)? {
+        Ok(fd) => ev
+            .alloc_android_obj(
+                "Ljava/io/FileDescriptor;",
+                AndroidObj::FileDescriptor { fd },
+            )
+            .map(Some),
+        Err(e) => ev.throw_errno("open", e),
+    }
+}
+
+/// `open(raw, flags)`: a new descriptor number, or the error.
+pub(super) fn open_path(
+    ev: &mut Evaluator<'_, '_>,
+    raw: &str,
+    flags: i32,
+) -> EvalResult<Result<i32, Errno>> {
+    let path = ev.resolve_vfs_path(raw);
     let writes = flags & O_ACCMODE != 0;
     let mut stat = ev.file_stat(&path, true);
     if stat.is_ok() && flags & O_CREAT != 0 && flags & O_EXCL != 0 {
-        return ev.throw_errno("open", Errno::EEXIST);
+        return Ok(Err(Errno::EEXIST));
     }
     if writes {
         if let Some(e) = ev.output_error(&path) {
-            return ev.throw_errno("open", e);
+            return Ok(Err(e));
         }
     }
     let create = stat == Err(Errno::ENOENT) && flags & O_CREAT != 0;
@@ -216,7 +232,7 @@ fn os_open(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[EvalVa
         if let Some(sb) = &mut ev.sandbox {
             if let Err(r) = sb.vfs.write_bytes(&path, &[], false) {
                 if r.reason == Reason::Throws {
-                    return ev.throw_errno("open", Errno::ENOTDIR);
+                    return Ok(Err(Errno::ENOTDIR));
                 }
                 return Err(r);
             }
@@ -225,18 +241,18 @@ fn os_open(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[EvalVa
     }
     let mut fixed = None;
     match stat {
-        Err(e) => return ev.throw_errno("open", e),
+        Err(e) => return Ok(Err(e)),
         Ok(stat) if !writes && !stat.is_dir() => {
             if is_env_path(&path) {
                 match ev.file_bytes(&path) {
                     Ok(Ok(bytes)) => fixed = Some(bytes),
-                    Ok(Err(e)) => return ev.throw_errno("open", e),
+                    Ok(Err(e)) => return Ok(Err(e)),
                     // Its content is unknown, which only matters if the app reads it.
                     Err(r) if r.reason == Reason::Unmodelled => {}
                     Err(r) => return Err(r),
                 }
             } else if !stat.allows(ev.app_uid(), R_OK) {
-                return ev.throw_errno("open", Errno::EACCES);
+                return Ok(Err(Errno::EACCES));
             }
         }
         Ok(_) => {}
@@ -257,11 +273,7 @@ fn os_open(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[EvalVa
     }
     sb.android.open_fds.insert(fd, (real, fixed));
     sb.android.fd_offsets.insert(fd, at);
-    ev.alloc_android_obj(
-        "Ljava/io/FileDescriptor;",
-        AndroidObj::FileDescriptor { fd },
-    )
-    .map(Some)
+    Ok(Ok(fd))
 }
 
 /// `Os.read` and `Os.write` of a `byte[]` range.

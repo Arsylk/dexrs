@@ -862,7 +862,7 @@ impl Evaluator<'_, '_> {
     pub(crate) fn trace_begin(
         &mut self,
         kind: InvokeKind,
-        m: MethodId,
+        m: Option<MethodId>,
         names: &MethodNames,
         args: &[EvalValue],
     ) -> Option<usize> {
@@ -872,7 +872,7 @@ impl Evaluator<'_, '_> {
         }
         let method = format!("{}->{}{}", names.class, names.name, names.desc);
         let is_program = if self.policy.sandbox.trace.program_only {
-            self.is_program_call(kind, m, names, args)
+            m.is_some_and(|m| self.is_program_call(kind, m, names, args))
         } else {
             false
         };
@@ -1569,30 +1569,40 @@ impl Evaluator<'_, '_> {
                     );
                 };
                 let path = String::from_utf16_lossy(&units);
-                let asset_entry = format!("assets/{path}");
-                self.check_apk_entry_budget(&asset_entry)?;
-                let Some(bytes) = ctx.read_asset(&path) else {
+                let Some(bytes) = self.read_apk_asset(&path)? else {
                     return self.throw_runtime(
                         "Ljava/io/FileNotFoundException;",
                         Some(&path),
                         "AssetManager.open not found",
                     );
                 };
-                if bytes.len() > MAX_ZIP_ENTRY_BYTES {
-                    let charge_amt = (bytes.len() as u64).min(self.fuel.remaining());
-                    let _ = self.fuel.consume(charge_amt);
-                    return Err(Refusal::new(Reason::Budget, "APK asset exceeds budget")
-                        .with_message(format!(
-                            "{asset_entry}: {} bytes; entry cap is {MAX_ZIP_ENTRY_BYTES} bytes",
-                            bytes.len()
-                        )));
-                }
-                self.charge(bytes.len() as u64)?;
                 self.new_byte_stream(&bytes).map(Some)
             })());
         }
 
         None
+    }
+
+    /// Asset `path` of the app's APK, bounded and charged as an entry of it.
+    pub(crate) fn read_apk_asset(&mut self, path: &str) -> EvalResult<Option<Vec<u8>>> {
+        let asset_entry = format!("assets/{path}");
+        self.check_apk_entry_budget(&asset_entry)?;
+        let ctx = self.sandbox.as_ref().and_then(|sb| sb.apk_ctx);
+        let Some(bytes) = ctx.and_then(|ctx| ctx.read_asset(path)) else {
+            return Ok(None);
+        };
+        if bytes.len() > MAX_ZIP_ENTRY_BYTES {
+            let charge_amt = (bytes.len() as u64).min(self.fuel.remaining());
+            let _ = self.fuel.consume(charge_amt);
+            return Err(
+                Refusal::new(Reason::Budget, "APK asset exceeds budget").with_message(format!(
+                    "{asset_entry}: {} bytes; entry cap is {MAX_ZIP_ENTRY_BYTES} bytes",
+                    bytes.len()
+                )),
+            );
+        }
+        self.charge(bytes.len() as u64)?;
+        Ok(Some(bytes))
     }
 
     /// Checks `EvalApkContext::apk_entry_size` BEFORE decompressing an APK entry, charging fuel

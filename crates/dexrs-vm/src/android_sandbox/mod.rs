@@ -79,7 +79,6 @@ pub(crate) enum AndroidObj {
         native_lib_dir: String,
     },
     Resources,
-    AssetManager,
     ContentResolver,
     SharedPrefs(String),
     SharedPrefsEditor {
@@ -311,6 +310,8 @@ pub(crate) struct AndroidSandboxState {
     /// Open synthetic file descriptors (`fd -> (vfs_path, optional_unlinked_bytes)`), used by
     /// `FileOutputStream.getFD()`, `android.system.Os.dup/close/readlink`, and `System.load("/proc/.../fd/N")`.
     pub open_fds: OpenFdTable,
+    /// The descriptors open in the emulated process under the same number.
+    pub native_fds: std::collections::BTreeSet<i32>,
     /// Position of each descriptor `Os.open` returned.
     pub fd_offsets: BTreeMap<i32, usize>,
     /// The bytes of `base.apk` while a stream over them is open.
@@ -1184,13 +1185,7 @@ impl Evaluator<'_, '_> {
         // Resources.getAssets / getString / openRawResource when receiver is AndroidObj::Resources or opaque
         if class == "Landroid/content/res/Resources;" {
             if name == "getAssets" && desc == "()Landroid/content/res/AssetManager;" {
-                return Some(self.charge(1).and_then(|()| {
-                    self.alloc_android_obj(
-                        "Landroid/content/res/AssetManager;",
-                        AndroidObj::AssetManager,
-                    )
-                    .map(Some)
-                }));
+                return Some(self.app_assets().map(Some));
             }
             if name == "getString" && desc == "(I)Ljava/lang/String;" {
                 return Some(self.handle_get_string_res(args));

@@ -2769,7 +2769,8 @@ impl Evaluator<'_, '_> {
                 "(Ljava/lang/String;)[Ljava/lang/String;",
             ) => {
                 let path_arg = args.get(1)?.clone();
-                Some(self.handle_asset_manager_list(&path_arg))
+                let entries = args.first().and_then(|a| self.asset_entries(a));
+                Some(self.handle_asset_manager_list(&path_arg, entries))
             }
             (
                 "Landroid/content/res/Resources;",
@@ -2796,7 +2797,12 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    fn handle_asset_manager_list(&mut self, path_arg: &EvalValue) -> EvalResult<Option<EvalValue>> {
+    /// `AssetManager.list` over `entries`, or the APK's when the manager is an opaque value.
+    fn handle_asset_manager_list(
+        &mut self,
+        path_arg: &EvalValue,
+        entries: Option<EvalResult<Vec<String>>>,
+    ) -> EvalResult<Option<EvalValue>> {
         self.charge(1)?;
         let raw_dir = self.read_str_req(path_arg, "AssetManager.list(null)")?;
         let prefix = if raw_dir.is_empty() {
@@ -2817,12 +2823,10 @@ impl Evaluator<'_, '_> {
             }
             format!("assets/{raw_dir}/")
         };
-        let entries = self
-            .sandbox
-            .as_ref()
-            .and_then(|sb| sb.apk_ctx)
-            .map(dexrs_plugin::EvalApkContext::list_apk_entries)
-            .unwrap_or_default();
+        let entries = match entries {
+            Some(entries) => entries?,
+            None => self.apk_entries(),
+        };
         self.charge(entries.len() as u64)?;
 
         let mut children = BTreeSet::new();

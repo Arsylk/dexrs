@@ -1150,6 +1150,39 @@ function envAnswer(msg) {
   return bytes ? { data: encodeBytesToWire(bytes) } : { errno: EACCES };
 }
 
+// `openat(path, flags)` and `close(fd)` as native code would make them, for a descriptor Java
+// hands to it. The page of the two system calls is executable only while one runs: apps look
+// for writable code in their memory.
+const SYSCALL_CODE = [
+  0xd2800708, 0xd4000001, 0xd65f03c0, // mov x8, #56 (openat); svc #0; ret
+  0xd2800728, 0xd4000001, 0xd65f03c0, // mov x8, #57 (close); svc #0; ret
+];
+const PAGE = 0x1000;
+let syscallPage = 0;
+
+function guestSyscall(slot, ...callArgs) {
+  if (!syscallPage) {
+    syscallPage = Math.ceil(emu.mem.allocScratch(2 * PAGE) / PAGE) * PAGE;
+    emu.mem.writeBytes(syscallPage, new Uint8Array(new Uint32Array(SYSCALL_CODE).buffer));
+  }
+  emu.mem.protect(syscallPage, PAGE, "rx");
+  try {
+    return emu.call(syscallPage + slot * 12, ...callArgs);
+  } finally {
+    emu.mem.protect(syscallPage, PAGE, "rw");
+  }
+}
+
+function envOpen(path, flags) {
+  const st = envStat(path, true);
+  if (st.errno) return st;
+  const buf = emu.mem.allocScratch(path.length * 3 + 1);
+  emu.mem.writeCString(buf, path);
+  const fd = guestSyscall(0, -100, buf, flags, 0);
+  emu.mem.free(buf);
+  return fd < 0x80000000 ? { fd } : { errno: EACCES };
+}
+
 function handleHostOp(msg) {
   if (!msg || msg.op === "quit") {
     return false;
@@ -1158,6 +1191,17 @@ function handleHostOp(msg) {
   if (msg.op === "env_read" || msg.op === "env_list" || msg.op === "env_stat") {
     try {
       sendResp({ op: "env_result", ok: true, ...envAnswer(msg) });
+    } catch (e) {
+      sendResp({ op: "env_result", ok: false, error: String(e) });
+    }
+    return true;
+  }
+
+  if (msg.op === "env_open" || msg.op === "env_close") {
+    try {
+      const done = msg.op === "env_open" ? envOpen(String(msg.path), Number(msg.flags)) : {};
+      if (msg.op === "env_close") guestSyscall(1, Number(msg.fd));
+      sendResp({ op: "env_result", ok: true, ...done });
     } catch (e) {
       sendResp({ op: "env_result", ok: false, error: String(e) });
     }

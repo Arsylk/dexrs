@@ -673,6 +673,15 @@ pub trait JniBridgeHost {
     fn env_stat(&self, _path: &str, _follow: bool) -> Option<Result<FileStat, Errno>> {
         None
     }
+
+    /// Opens the existing file `path` in the emulated process, for a descriptor number native
+    /// code can use as well. `None` when this bridge has no such process.
+    fn native_open(&self, _path: &str, _flags: i32) -> Option<Result<i32, Errno>> {
+        None
+    }
+
+    /// Closes a descriptor [`native_open`](Self::native_open) returned.
+    fn native_close(&self, _fd: i32) {}
 }
 
 impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &T {
@@ -724,6 +733,14 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &T {
     fn env_stat(&self, path: &str, follow: bool) -> Option<Result<FileStat, Errno>> {
         (**self).env_stat(path, follow)
     }
+
+    fn native_open(&self, path: &str, flags: i32) -> Option<Result<i32, Errno>> {
+        (**self).native_open(path, flags)
+    }
+
+    fn native_close(&self, fd: i32) {
+        (**self).native_close(fd);
+    }
 }
 
 impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
@@ -774,6 +791,14 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
 
     fn env_stat(&self, path: &str, follow: bool) -> Option<Result<FileStat, Errno>> {
         (**self).env_stat(path, follow)
+    }
+
+    fn native_open(&self, path: &str, flags: i32) -> Option<Result<i32, Errno>> {
+        (**self).native_open(path, flags)
+    }
+
+    fn native_close(&self, fd: i32) {
+        (**self).native_close(fd);
     }
 }
 

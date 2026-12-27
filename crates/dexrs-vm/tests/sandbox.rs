@@ -12339,3 +12339,159 @@ fn java_sees_the_files_of_the_process_the_device_and_the_apk() {
         }
     });
 }
+
+/// A ZIP archive of stored entries.
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let (mut out, mut cd) = (Vec::new(), Vec::new());
+    for (name, data) in entries {
+        let sizes = [
+            (data.len() as u32).to_le_bytes(),
+            (data.len() as u32).to_le_bytes(),
+        ]
+        .concat();
+        let name_len = (name.len() as u32).to_le_bytes();
+        let at = (out.len() as u32).to_le_bytes();
+        out.extend([&b"PK\x03\x04\x14\0"[..], &[0; 12], &sizes, &name_len].concat());
+        out.extend([name.as_bytes(), data].concat());
+        cd.extend([&b"PK\x01\x02\x14\0\x14\0"[..], &[0; 12], &sizes, &name_len].concat());
+        cd.extend([&[0; 10][..], &at, name.as_bytes()].concat());
+    }
+    let (at, count) = (out.len() as u32, (entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd);
+    out.extend([&b"PK\x05\x06\0\0\0\0"[..], &count, &count].concat());
+    out.extend(
+        [
+            &(cd.len() as u32).to_le_bytes()[..],
+            &at.to_le_bytes(),
+            &[0; 2],
+        ]
+        .concat(),
+    );
+    out
+}
+
+const OGG_MOCK_SMALI: &str = r".class public Ltest/OggMock;
+.super Ljava/lang/Object;
+
+.method public static native go()V
+.end method
+
+.method public static open(Ljava/lang/String;)Ljava/io/InputStream;
+    .registers 2
+    const/4 v0, 0x0
+    return-object v0
+.end method
+";
+
+/// Framework calls native code makes: the asset models answer them, and a wire or a hook of the
+/// analyst comes first, as for a call in the bytecode.
+#[test]
+fn native_code_reads_assets_through_java_and_its_calls_can_be_replaced() {
+    const MANAGER: &str = "Landroid/content/res/AssetManager;";
+    const OPEN_FD: &str = "(Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;";
+    struct Bridge(std::cell::RefCell<Vec<String>>);
+    impl JniBridgeHost for Bridge {
+        fn load_library(&self, _: &str, _: bool, _: &mut dyn JniVmView) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn call_native(
+            &self,
+            _: &NativeCall,
+            vm: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            let zip = build_stored_zip(&[("a", b"x"), ("assets/a.ogg", b"OggS-data")]);
+            let at = zip.windows(4).position(|w| w == b"OggS").unwrap() as i64;
+            assert!(vm.vfs_import("/data/data/com.acme.files/x.zip", &zip));
+            let packed = build_deflate_zip("assets/b.txt", b"text");
+            assert!(vm.vfs_import("/data/data/com.acme.files/y.zip", &packed));
+            let manager = vm.new_object(MANAGER, "()V", &[])?;
+            let mut call = |class: &str, name: &str, desc: &str, args: &[&WireValue]| {
+                let args: Vec<WireValue> = args.iter().map(|&a| a.clone()).collect();
+                vm.call_method(class, name, desc, false, &args)
+                    .map(Option::unwrap)
+            };
+            for (path, cookie) in [
+                ("/bin/base.apk", 0),
+                ("/data/data/com.acme.files/x.zip", 2),
+                ("/data/data/com.acme.files/y.zip", 3),
+                ("/data/data/com.acme.files/x.zip", 2),
+            ] {
+                let path = WireValue::string(path);
+                let got = call(
+                    MANAGER,
+                    "addAssetPath",
+                    "(Ljava/lang/String;)I",
+                    &[&manager, &path],
+                )?;
+                assert_eq!(got, WireValue::Int(cookie));
+            }
+            let class = "Landroid/content/res/AssetFileDescriptor;";
+            let afd = call(
+                MANAGER,
+                "openFd",
+                OPEN_FD,
+                &[&manager, &WireValue::string("a.ogg")],
+            )?;
+            assert_eq!(
+                call(class, "getStartOffset", "()J", &[&afd])?,
+                WireValue::Long(at)
+            );
+            // The hook answers instead of the model.
+            assert_eq!(
+                call(class, "getLength", "()J", &[&afd])?,
+                WireValue::Long(-7)
+            );
+            let desc = "()Landroid/os/ParcelFileDescriptor;";
+            let pfd = call(class, "getParcelFileDescriptor", desc, &[&afd])?;
+            let class = "Landroid/os/ParcelFileDescriptor;";
+            assert_eq!(call(class, "detachFd", "()I", &[&pfd])?, WireValue::Int(77));
+            assert!(call(class, "getFd", "()I", &[&pfd]).is_err());
+            // Android opens no descriptor on a compressed entry.
+            let packed = [&manager, &WireValue::string("b.txt")];
+            assert!(call(MANAGER, "openFd", OPEN_FD, &packed).is_err());
+            // `open` is wired to the program's method, which returns null.
+            let desc = "(Ljava/lang/String;)Ljava/io/InputStream;";
+            let opened = call(MANAGER, "open", desc, &packed)?;
+            assert!(matches!(opened, WireValue::Null(_)), "{opened:?}");
+            Ok(None)
+        }
+        fn native_open(&self, path: &str, _: i32) -> Option<Result<i32, dexrs_vm::Errno>> {
+            self.0.borrow_mut().push(path.to_owned());
+            Some(Ok(77))
+        }
+    }
+    struct Hook;
+    impl SandboxHookHost for Hook {
+        fn on_call(&mut self, call: &HookCall) -> Result<HookAction, Refusal> {
+            Ok(if call.name == "getLength" {
+                HookAction::Return(Some(WireValue::Long(-7)))
+            } else {
+                HookAction::Proceed
+            })
+        }
+    }
+    with_smali(&[("OggMock.smali", OGG_MOCK_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let bridge = Bridge(std::cell::RefCell::default());
+        let mut policy = SandboxPolicy::default();
+        let member = |class: &str| MemberKey {
+            class: class.to_owned(),
+            name: "open".to_owned(),
+            descriptor: "(Ljava/lang/String;)Ljava/io/InputStream;".to_owned(),
+        };
+        policy
+            .method_wires
+            .insert(member(MANAGER), member("Ltest/OggMock;"));
+        let mut hook = Hook;
+        let mut sess = SandboxSession::new(p, &lift, None, Some(&LibraryApk), policy)
+            .with_jni_bridge(&bridge)
+            .with_hook_host(&mut hook);
+        let go = find_method(p, "Ltest/OggMock;", "go", "()V");
+        let rep = sess.call(&base_req(go, Vec::new()));
+        assert_eq!(rep.response.status, EvalStatus::Void, "{rep:?}");
+        drop(sess);
+        let opened = bridge.0.into_inner();
+        assert_eq!(opened.len(), 1);
+        assert!(opened[0].ends_with("/com.acme.files/x.zip"), "{opened:?}");
+    });
+}
