@@ -356,6 +356,8 @@ pub(crate) struct SandboxState<'a> {
     /// Persistent named heap objects saved via `"save_new:<key>:<Lpkg/Cls;>"` and retrieved via
     /// `"reuse:<key>"` across [`SandboxSession::call`](crate::SandboxSession::call) invocations.
     pub saved_objects: BTreeMap<String, ObjId>,
+    /// Deterministic M:1 cooperative Java thread scheduler.
+    pub sched: crate::sched::JavaScheduler,
 }
 
 impl<'a> SandboxState<'a> {
@@ -386,6 +388,7 @@ impl<'a> SandboxState<'a> {
             thrown_log: std::collections::VecDeque::new(),
             event_body_bytes: 0,
             saved_objects: BTreeMap::new(),
+            sched: crate::sched::JavaScheduler::default(),
         }
     }
 
@@ -656,7 +659,7 @@ pub(crate) fn run_sandbox_root_with_constructed(
         ev.ensure_clinit(cd.ty)?;
     }
 
-    let out = ev.invoke_inner(kind, req.method, &args)?;
+    let out = ev.invoke_sandbox_root(kind, req.method, &args)?;
     let Some(v) = out else {
         return Ok(SandboxRootResult::Void);
     };
@@ -1008,6 +1011,14 @@ impl Evaluator<'_, '_> {
         if !self.is_sandbox() || !self.is_program_class(class) {
             return Ok(());
         }
+        let saved_tramp = self.allow_trampoline;
+        self.allow_trampoline = false;
+        let out = self.ensure_clinit_inner(class);
+        self.allow_trampoline = saved_tramp;
+        out
+    }
+
+    fn ensure_clinit_inner(&mut self, class: TypeId) -> EvalResult<()> {
         match self
             .sandbox
             .as_ref()
@@ -1715,7 +1726,9 @@ impl Evaluator<'_, '_> {
             fields: BTreeMap::new(),
         }))?;
         let recv = EvalValue::Ref(id);
-        self.invoke_inner(InvokeKind::Direct, ctor_id, std::slice::from_ref(&recv))?;
+        self.without_trampoline(|ev| {
+            ev.invoke_inner(InvokeKind::Direct, ctor_id, std::slice::from_ref(&recv))
+        })?;
         if self.framework_superclass_of(class_desc).as_deref() == Some("Landroid/app/Application;")
         {
             self.bind_application(id)?;

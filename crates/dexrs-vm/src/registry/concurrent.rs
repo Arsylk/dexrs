@@ -26,8 +26,10 @@ native_object!(Executor, s => s.class);
 /// A `FutureTask`.
 #[derive(Debug)]
 pub struct Task {
-    /// The `Callable` or `Runnable` to run, until it ran.
+    /// The `Callable` or `Runnable` to run, until it starts.
     work: Option<EvalValue>,
+    /// `true` while an executor worker thread is cooperatively executing this task.
+    in_progress: bool,
     /// What `get()` returns; a `Runnable`'s fixed result until it ran.
     result: EvalValue,
     thrown: Option<EvalValue>,
@@ -35,6 +37,39 @@ pub struct Task {
 }
 
 native_object!(Task, _s => "Ljava/util/concurrent/FutureTask;");
+
+pub(crate) fn take_future_work(h: &NativeHandle) -> EvalResult<Option<EvalValue>> {
+    with::<Task, _>(h, |t| {
+        if t.cancelled {
+            return None;
+        }
+        let w = t.work.take();
+        if w.is_some() {
+            t.in_progress = true;
+        }
+        w
+    })
+}
+
+pub(crate) fn complete_future_ok(
+    h: &NativeHandle,
+    val: Option<EvalValue>,
+) -> EvalResult<EvalValue> {
+    with::<Task, _>(h, |t| {
+        t.in_progress = false;
+        if let Some(v) = val {
+            t.result = v;
+        }
+        t.result.clone()
+    })
+}
+
+pub(crate) fn complete_future_throw(h: &NativeHandle, exc_id: ObjId) -> EvalResult<()> {
+    with::<Task, _>(h, |t| {
+        t.in_progress = false;
+        t.thrown = Some(EvalValue::Ref(exc_id));
+    })
+}
 
 impl Evaluator<'_, '_> {
     /// Runs `task` and keeps its result or exception.
@@ -66,6 +101,7 @@ impl Evaluator<'_, '_> {
         self.object_id(&work)?;
         self.alloc_native(make_native(Task {
             work: Some(work),
+            in_progress: false,
             result,
             thrown: None,
             cancelled: false,
@@ -75,16 +111,17 @@ impl Evaluator<'_, '_> {
 
 fn task_get(
     ev: &mut Evaluator<'_, '_>,
-    _: ObjId,
+    id: ObjId,
     h: &NativeHandle,
     _: &str,
-    _: &str,
-    _: &[EvalValue],
+    desc: &str,
+    args: &[EvalValue],
 ) -> Handled {
     ev.charge(1)?;
-    let (waiting, result, thrown, cancelled) = with::<Task, _>(h, |t| {
+    let (waiting, in_progress, result, thrown, cancelled) = with::<Task, _>(h, |t| {
         (
             t.work.is_some(),
+            t.in_progress,
             t.result.clone(),
             t.thrown.clone(),
             t.cancelled,
@@ -93,7 +130,29 @@ fn task_get(
     if cancelled {
         return ev.throw_java("Ljava/util/concurrent/CancellationException;", None);
     }
-    if waiting {
+    if in_progress || waiting {
+        if ev.allow_trampoline && in_progress {
+            let timed = desc.starts_with("(J");
+            let deadline_ms = if timed {
+                let d = long(args, 1)?.max(0);
+                let millis = match arg(args, 2) {
+                    u @ EvalValue::Ref(_) => unit_nanos(ev, &u)?.saturating_mul(d) / 1_000_000,
+                    _ => d,
+                };
+                Some(ev.sandbox_now_ms().saturating_add(millis))
+            } else {
+                None
+            };
+            ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                reason: crate::sched::WaitReason::FutureGet {
+                    task: id,
+                    timed,
+                    deadline_ms,
+                },
+                retry_inst: false,
+            });
+            return Err(crate::refusal::Refusal::coop_trampoline());
+        }
         return refuse(Reason::Unmodelled, "get() of a FutureTask nothing runs");
     }
     let Some(EvalValue::Ref(cause)) = thrown else {
@@ -131,16 +190,24 @@ class! {
     fn "isDone" | "isCancelled" "()Z" => |ev, _, h, name, _, _| {
         ev.charge(1)?;
         ret_bool(with::<Task, _>(h, |t| {
-            t.cancelled || (name == "isDone" && t.work.is_none())
+            t.cancelled || (name == "isDone" && t.work.is_none() && !t.in_progress)
         })?)
     };
-    fn "cancel" "(Z)Z" => |ev, _, h, _, _, _| {
+    fn "cancel" "(Z)Z" => |ev, id, h, _, _, _| {
         ev.charge(1)?;
-        ret_bool(with::<Task, _>(h, |t| {
-            let waiting = t.work.take().is_some();
+        let did = with::<Task, _>(h, |t| {
+            let waiting = t.work.take().is_some() || t.in_progress;
+            t.in_progress = false;
             t.cancelled |= waiting;
             waiting
-        })?)
+        })?;
+        if did {
+            if let Some(sb) = &mut ev.sandbox {
+                sb.sched
+                    .wake_future(id, &crate::sched::ResumeOutcome::ThrowCancellation);
+            }
+        }
+        ret_bool(did)
     };
 }
 
@@ -157,6 +224,7 @@ fn task_init(
         recv,
         make_native(Task {
             work: Some(work),
+            in_progress: false,
             result: arg(args, 2),
             thrown: None,
             cancelled: false,
@@ -216,17 +284,15 @@ fn submit(
     args: &[EvalValue],
 ) -> Handled {
     accepting(ev, h)?;
-    if name.starts_with("schedule") {
-        // The clock moves to when the task is due; a periodic task runs its first time.
+    let delay_ms = if name.starts_with("schedule") {
         let delay = long(args, 2)?.max(0);
-        let millis = match arg(args, args.len() - 1) {
+        match arg(args, args.len() - 1) {
             unit @ EvalValue::Ref(_) => unit_nanos(ev, &unit)?.saturating_mul(delay) / 1_000_000,
             _ => delay,
-        };
-        if let Some(sb) = &mut ev.sandbox {
-            sb.advance_clock_ms(millis);
         }
-    }
+    } else {
+        0
+    };
     let result = if desc.starts_with("(Ljava/lang/Runnable;Ljava/lang/Object;)") {
         arg(args, 2)
     } else {
@@ -234,6 +300,49 @@ fn submit(
     };
     let task = ev.new_task(arg(args, 1), result)?;
     let th = ev.native_of::<Task>(&task).ok_or_else(lost_state)?;
+    if ev.allow_trampoline {
+        if let EvalValue::Ref(task_obj) = task {
+            with::<Task, _>(&th, |t| t.in_progress = true)?;
+            let now_ms = ev.sandbox_now_ms();
+            let park_delay = delay_ms > 0 && ev.should_park_java_sleep();
+            let Some(tid) = ev.sandbox.as_mut().map(|sb| sb.sched.alloc_synthetic_tid()) else {
+                return Ok(Some(task));
+            };
+            let worker_obj = ev.alloc_pool_worker_thread(tid)?;
+            if let Some(sb) = &mut ev.sandbox {
+                let mut jt = crate::sched::JavaThread::new(tid, worker_obj, false, true);
+                jt.pending_entry = Some(crate::sched::ThreadEntry::FutureTask {
+                    task_obj,
+                    task_handle: th,
+                });
+                if delay_ms > 0 {
+                    if park_delay {
+                        jt.state = crate::sched::JavaThreadState::Blocked(
+                            crate::sched::WaitReason::Sleep {
+                                wake_ms: now_ms.saturating_add(delay_ms),
+                            },
+                        );
+                        sb.sched.threads.insert(tid, jt);
+                        return Ok(Some(task));
+                    }
+                    sb.advance_clock_ms(delay_ms);
+                }
+                sb.sched.threads.insert(tid, jt);
+            } else {
+                return Ok(Some(task));
+            }
+            ev.coop_signal = Some(crate::sched::CoopSignal::SpawnAndYield {
+                child_tid: tid,
+                caller_ret: Some(task),
+            });
+            return Err(crate::refusal::Refusal::coop_trampoline());
+        }
+    }
+    if delay_ms > 0 {
+        if let Some(sb) = &mut ev.sandbox {
+            sb.advance_clock_ms(delay_ms);
+        }
+    }
     ev.run_task(&th)?;
     Ok(Some(task))
 }
@@ -277,6 +386,32 @@ class! {
         accepting(ev, h)?;
         let work = arg(args, 1);
         ev.object_id(&work)?;
+        if ev.allow_trampoline {
+            let Some(tid) = ev
+                .sandbox
+                .as_mut()
+                .map(|sb| sb.sched.alloc_synthetic_tid())
+            else {
+                return void();
+            };
+            let worker_obj = ev.alloc_pool_worker_thread(tid)?;
+            if let Some(sb) = &mut ev.sandbox {
+                let mut jt = crate::sched::JavaThread::new(tid, worker_obj, false, true);
+                jt.pending_entry = Some(crate::sched::ThreadEntry::Call {
+                    receiver: work,
+                    method_name: "run",
+                    desc: "()V",
+                });
+                sb.sched.threads.insert(tid, jt);
+            } else {
+                return void();
+            }
+            ev.coop_signal = Some(crate::sched::CoopSignal::SpawnAndYield {
+                child_tid: tid,
+                caller_ret: None,
+            });
+            return Err(crate::refusal::Refusal::coop_trampoline());
+        }
         ev.java_call(&work, "run", "()V", &[])?;
         void()
     };
@@ -328,20 +463,291 @@ class! {
     fn "scheduleAtFixedRate" | "scheduleWithFixedDelay" "(Ljava/lang/Runnable;JJLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;" => submit;
 }
 
-class! {
-    LINKED_BLOCKING_QUEUE = "Ljava/util/concurrent/LinkedBlockingQueue;" extends "Ljava/util/LinkedList;"
-        implements ["Ljava/util/concurrent/BlockingQueue;"];
-    new "()V" => |ev, recv, _, _| {
-        let kind = super::collections::Kind::List(std::collections::VecDeque::new());
-        let class = "Ljava/util/concurrent/LinkedBlockingQueue;";
-        ev.charge(1)?;
-        ev.init_native_obj(recv, make_native(super::collections::Coll::new(class, kind)))
+/// Cooperative `LinkedBlockingQueue` backed by a `VecDeque` with bounded/unbounded capacity.
+#[derive(Debug)]
+pub struct BlockingQueueObj {
+    items: std::collections::VecDeque<EvalValue>,
+    capacity: usize,
+}
+
+native_object!(BlockingQueueObj, _s => "Ljava/util/concurrent/LinkedBlockingQueue;");
+
+fn bq_offer_item(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    h: &NativeHandle,
+    item: EvalValue,
+    timed: bool,
+    deadline_ms: Option<i64>,
+    block_if_full: bool,
+) -> Handled {
+    if item.is_null() {
+        return ev.throw_java(NPE, None);
+    }
+    // Fast path: deliver directly to a parked `take()` / `poll()` waiter!
+    let leftover = if let Some(sb) = &mut ev.sandbox {
+        sb.sched.try_wake_queue_take(id, item)
+    } else {
+        Some(item)
     };
-    new "(I)V" => |ev, recv, _, _| {
-        let kind = super::collections::Kind::List(std::collections::VecDeque::new());
-        let class = "Ljava/util/concurrent/LinkedBlockingQueue;";
+    let Some(item) = leftover else {
+        return if block_if_full && !timed {
+            void()
+        } else {
+            ret_bool(true)
+        };
+    };
+    let has_room = with::<BlockingQueueObj, _>(h, |q| {
+        if q.items.len() < q.capacity {
+            q.items.push_back(item.clone());
+            true
+        } else {
+            false
+        }
+    })?;
+    if has_room {
+        return if block_if_full && !timed {
+            void()
+        } else {
+            ret_bool(true)
+        };
+    }
+    if block_if_full && ev.allow_trampoline {
+        ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+            reason: crate::sched::WaitReason::QueuePut {
+                queue: id,
+                item,
+                timed,
+                deadline_ms,
+            },
+            retry_inst: false,
+        });
+        return Err(crate::refusal::Refusal::coop_trampoline());
+    }
+    if block_if_full && !timed {
+        return refuse(Reason::Unmodelled, "BlockingQueue.put on full queue");
+    }
+    ret_bool(false)
+}
+
+fn bq_take_item(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    h: &NativeHandle,
+    timed: bool,
+    deadline_ms: Option<i64>,
+    block_if_empty: bool,
+) -> Handled {
+    let popped = with::<BlockingQueueObj, _>(h, |q| q.items.pop_front())?;
+    if let Some(val) = popped {
+        if let Some(put_item) = ev
+            .sandbox
+            .as_mut()
+            .and_then(|sb| sb.sched.pop_queue_put_waiter(id))
+        {
+            with::<BlockingQueueObj, _>(h, |q| q.items.push_back(put_item))?;
+        }
+        return Ok(Some(val));
+    }
+    if block_if_empty && ev.allow_trampoline {
+        ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+            reason: crate::sched::WaitReason::QueueTake {
+                queue: id,
+                timed,
+                deadline_ms,
+            },
+            retry_inst: false,
+        });
+        return Err(crate::refusal::Refusal::coop_trampoline());
+    }
+    if block_if_empty && !timed {
+        return refuse(Reason::Unmodelled, "BlockingQueue.take on empty queue");
+    }
+    Ok(Some(EvalValue::Null))
+}
+
+class! {
+    LINKED_BLOCKING_QUEUE = "Ljava/util/concurrent/LinkedBlockingQueue;" extends "Ljava/util/AbstractQueue;"
+        implements ["Ljava/util/concurrent/BlockingQueue;", "Ljava/util/Queue;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"];
+    new "()V" => |ev, recv, _, _| {
         ev.charge(1)?;
-        ev.init_native_obj(recv, make_native(super::collections::Coll::new(class, kind)))
+        ev.init_native_obj(recv, make_native(BlockingQueueObj {
+            items: std::collections::VecDeque::new(),
+            capacity: i32::MAX as usize,
+        }))
+    };
+    new "(I)V" => |ev, recv, _, args| {
+        ev.charge(1)?;
+        let cap = int(args, 1)?;
+        if cap <= 0 {
+            return ev.throw_java(IAE, None);
+        }
+        ev.init_native_obj(recv, make_native(BlockingQueueObj {
+            items: std::collections::VecDeque::new(),
+            capacity: cap as usize,
+        }))
+    };
+    fn "put" "(Ljava/lang/Object;)V" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        bq_offer_item(ev, id, h, arg(args, 1), false, None, true)
+    };
+    fn "offer" "(Ljava/lang/Object;)Z" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        bq_offer_item(ev, id, h, arg(args, 1), false, None, false)
+    };
+    fn "offer" "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        let d = long(args, 2)?.max(0);
+        let millis = match arg(args, 3) {
+            u @ EvalValue::Ref(_) => unit_nanos(ev, &u)?.saturating_mul(d) / 1_000_000,
+            _ => d,
+        };
+        let dl = (millis > 0).then(|| ev.sandbox_now_ms().saturating_add(millis));
+        bq_offer_item(ev, id, h, arg(args, 1), true, dl, millis > 0)
+    };
+    fn "add" "(Ljava/lang/Object;)Z" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        let res = bq_offer_item(ev, id, h, arg(args, 1), false, None, false)?;
+        if matches!(res, Some(EvalValue::I32(1))) {
+            ret_bool(true)
+        } else {
+            ev.throw_java("Ljava/lang/IllegalStateException;", Some("Queue full"))
+        }
+    };
+    fn "take" "()Ljava/lang/Object;" => |ev, id, h, _, _, _| {
+        ev.charge(1)?;
+        bq_take_item(ev, id, h, false, None, true)
+    };
+    fn "poll" "()Ljava/lang/Object;" => |ev, id, h, _, _, _| {
+        ev.charge(1)?;
+        bq_take_item(ev, id, h, false, None, false)
+    };
+    fn "poll" "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        let d = long(args, 1)?.max(0);
+        let millis = match arg(args, 2) {
+            u @ EvalValue::Ref(_) => unit_nanos(ev, &u)?.saturating_mul(d) / 1_000_000,
+            _ => d,
+        };
+        let dl = (millis > 0).then(|| ev.sandbox_now_ms().saturating_add(millis));
+        bq_take_item(ev, id, h, true, dl, millis > 0)
+    };
+    fn "peek" "()Ljava/lang/Object;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        Ok(Some(with::<BlockingQueueObj, _>(h, |q| {
+            q.items.front().cloned().unwrap_or(EvalValue::Null)
+        })?))
+    };
+    fn "size" "()I" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        ret_int(with::<BlockingQueueObj, _>(h, |q| q.items.len() as i32)?)
+    };
+    fn "isEmpty" "()Z" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        ret_bool(with::<BlockingQueueObj, _>(h, |q| q.items.is_empty())?)
+    };
+    fn "remainingCapacity" "()I" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        ret_int(with::<BlockingQueueObj, _>(h, |q| {
+            q.capacity.saturating_sub(q.items.len()).min(i32::MAX as usize) as i32
+        })?)
+    };
+    fn "clear" "()V" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        with::<BlockingQueueObj, _>(h, |q| q.items.clear())?;
+        void()
+    };
+    fn "iterator" "()Ljava/util/Iterator;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        let snapshot: Vec<EvalValue> = with::<BlockingQueueObj, _>(h, |q| q.items.iter().cloned().collect())?;
+        let list = ev.new_list(snapshot)?;
+        ev.java_call(&list, "iterator", "()Ljava/util/Iterator;", &[])
+    };
+    fn "toArray" "()[Ljava/lang/Object;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        let snapshot: Vec<EvalValue> = with::<BlockingQueueObj, _>(h, |q| q.items.iter().cloned().collect())?;
+        let list = ev.new_list(snapshot)?;
+        ev.java_call(&list, "toArray", "()[Ljava/lang/Object;", &[])
+    };
+    fn "contains" "(Ljava/lang/Object;)Z" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let target = arg(args, 1);
+        if target.is_null() {
+            return ret_bool(false);
+        }
+        let snapshot: Vec<EvalValue> = with::<BlockingQueueObj, _>(h, |q| q.items.iter().cloned().collect())?;
+        for item in snapshot {
+            if ev.java_equals(&item, &target)? {
+                return ret_bool(true);
+            }
+        }
+        ret_bool(false)
+    };
+    fn "remove" "(Ljava/lang/Object;)Z" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        let target = arg(args, 1);
+        if target.is_null() {
+            return ret_bool(false);
+        }
+        let snapshot: Vec<EvalValue> = with::<BlockingQueueObj, _>(h, |q| q.items.iter().cloned().collect())?;
+        let mut found = None;
+        for (i, item) in snapshot.iter().enumerate() {
+            if ev.java_equals(item, &target)? {
+                found = Some(i);
+                break;
+            }
+        }
+        let Some(idx) = found else {
+            return ret_bool(false);
+        };
+        let removed = with::<BlockingQueueObj, _>(h, |q| q.items.remove(idx).is_some())?;
+        if removed {
+            if let Some(put_item) = ev
+                .sandbox
+                .as_mut()
+                .and_then(|sb| sb.sched.pop_queue_put_waiter(id))
+            {
+                with::<BlockingQueueObj, _>(h, |q| q.items.push_back(put_item))?;
+            }
+        }
+        ret_bool(removed)
+    };
+    fn "addAll" "(Ljava/util/Collection;)Z" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        let items = ev.coll_items(&arg(args, 1))?;
+        let mut changed = false;
+        for item in items {
+            let res = bq_offer_item(ev, id, h, item, false, None, false)?;
+            if matches!(res, Some(EvalValue::I32(1))) {
+                changed = true;
+            } else {
+                return ev.throw_java("Ljava/lang/IllegalStateException;", Some("Queue full"));
+            }
+        }
+        ret_bool(changed)
+    };
+    fn "drainTo" "(Ljava/util/Collection;)I" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        let dst = arg(args, 1);
+        ev.object_id(&dst)?;
+        let mut drained = Vec::new();
+        with::<BlockingQueueObj, _>(h, |q| {
+            while let Some(v) = q.items.pop_front() {
+                drained.push(v);
+            }
+        })?;
+        let n = drained.len();
+        for item in drained {
+            ev.java_call(&dst, "add", "(Ljava/lang/Object;)Z", &[item])?;
+            if let Some(put_item) = ev
+                .sandbox
+                .as_mut()
+                .and_then(|sb| sb.sched.pop_queue_put_waiter(id))
+            {
+                with::<BlockingQueueObj, _>(h, |q| q.items.push_back(put_item))?;
+            }
+        }
+        ret_int(n as i32)
     };
 }
 
@@ -367,32 +773,75 @@ class! {
         }
         ev.init_native_obj(recv, make_native(Latch { count: i64::from(n) }))
     };
-    fn "countDown" "()V" => |ev, _, h, _, _, _| {
+    fn "countDown" "()V" => |ev, id, h, _, _, _| {
         ev.charge(1)?;
-        with::<Latch, _>(h, |l| l.count = (l.count - 1).max(0))?;
+        let reached_zero = with::<Latch, _>(h, |l| {
+            if l.count > 0 {
+                l.count -= 1;
+                l.count == 0
+            } else {
+                false
+            }
+        })?;
+        if reached_zero {
+            if let Some(sb) = &mut ev.sandbox {
+                sb.sched.wake_latch(id);
+            }
+        }
         void()
     };
     fn "getCount" "()J" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
         with::<Latch, _>(h, |l| Some(EvalValue::I64(l.count)))
     };
-    fn "await" "()V" => |ev, _, h, _, _, _| {
+    fn "await" "()V" => |ev, id, h, _, _, _| {
         ev.charge(1)?;
         if with::<Latch, _>(h, |l| l.count)? > 0 {
-            // Every thread that could count down has already run.
+            if ev.allow_trampoline {
+                ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                    reason: crate::sched::WaitReason::Latch {
+                        latch: id,
+                        timed: false,
+                        deadline_ms: None,
+                    },
+                    retry_inst: false,
+                });
+                return Err(crate::refusal::Refusal::coop_trampoline());
+            }
             return refuse(Reason::Unmodelled, "CountDownLatch.await would never return");
         }
         void()
     };
-    fn "await" "(JLjava/util/concurrent/TimeUnit;)Z" => |ev, _, h, _, _, _| {
+    fn "await" "(JLjava/util/concurrent/TimeUnit;)Z" => |ev, id, h, _, _, args| {
         ev.charge(1)?;
-        ret_bool(with::<Latch, _>(h, |l| l.count)? == 0)
+        if with::<Latch, _>(h, |l| l.count)? == 0 {
+            return ret_bool(true);
+        }
+        let d = long(args, 1)?.max(0);
+        let millis = match arg(args, 2) {
+            u @ EvalValue::Ref(_) => unit_nanos(ev, &u)?.saturating_mul(d) / 1_000_000,
+            _ => d,
+        };
+        if millis > 0 && ev.allow_trampoline {
+            let dl = ev.sandbox_now_ms().saturating_add(millis);
+            ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                reason: crate::sched::WaitReason::Latch {
+                    latch: id,
+                    timed: true,
+                    deadline_ms: Some(dl),
+                },
+                retry_inst: false,
+            });
+            return Err(crate::refusal::Refusal::coop_trampoline());
+        }
+        ret_bool(false)
     };
 }
 
-/// A lock and how often its only possible owner holds it.
+/// Cooperative re-entrant lock tracking its owning logical Java thread id and hold count.
 #[derive(Debug)]
 pub struct Lock {
+    owner: Option<u64>,
     held: i32,
 }
 
@@ -403,42 +852,134 @@ class! {
         implements ["Ljava/util/concurrent/locks/Lock;", "Ljava/io/Serializable;"];
     new "()V" => |ev, recv, _, _| {
         ev.charge(1)?;
-        ev.init_native_obj(recv, make_native(Lock { held: 0 }))
+        ev.init_native_obj(recv, make_native(Lock { owner: None, held: 0 }))
     };
     new "(Z)V" => |ev, recv, _, _| {
         ev.charge(1)?;
-        ev.init_native_obj(recv, make_native(Lock { held: 0 }))
+        ev.init_native_obj(recv, make_native(Lock { owner: None, held: 0 }))
     };
-    fn "lock" | "lockInterruptibly" "()V" => |ev, _, h, _, _, _| {
+    fn "lock" | "lockInterruptibly" "()V" => |ev, id, h, _, _, _| {
         ev.charge(1)?;
-        with::<Lock, _>(h, |l| l.held += 1)?;
+        let tid = ev.current_java_tid();
+        let acquired = with::<Lock, _>(h, |l| {
+            if l.owner.is_none() || l.owner == Some(tid) {
+                l.owner = Some(tid);
+                l.held += 1;
+                true
+            } else {
+                false
+            }
+        })?;
+        if !acquired {
+            if ev.allow_trampoline {
+                ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                    reason: crate::sched::WaitReason::Lock {
+                        lock: id,
+                        timed: false,
+                        deadline_ms: None,
+                    },
+                    retry_inst: false,
+                });
+                return Err(crate::refusal::Refusal::coop_trampoline());
+            }
+            return refuse(Reason::Unmodelled, "ReentrantLock contention inside native callback");
+        }
         void()
     };
     fn "tryLock" "()Z" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
-        with::<Lock, _>(h, |l| l.held += 1)?;
-        ret_bool(true)
+        let tid = ev.current_java_tid();
+        let acquired = with::<Lock, _>(h, |l| {
+            if l.owner.is_none() || l.owner == Some(tid) {
+                l.owner = Some(tid);
+                l.held += 1;
+                true
+            } else {
+                false
+            }
+        })?;
+        ret_bool(acquired)
     };
-    fn "tryLock" "(JLjava/util/concurrent/TimeUnit;)Z" => |ev, _, h, _, _, _| {
+    fn "tryLock" "(JLjava/util/concurrent/TimeUnit;)Z" => |ev, id, h, _, _, args| {
         ev.charge(1)?;
-        with::<Lock, _>(h, |l| l.held += 1)?;
-        ret_bool(true)
+        let tid = ev.current_java_tid();
+        let acquired = with::<Lock, _>(h, |l| {
+            if l.owner.is_none() || l.owner == Some(tid) {
+                l.owner = Some(tid);
+                l.held += 1;
+                true
+            } else {
+                false
+            }
+        })?;
+        if acquired {
+            return ret_bool(true);
+        }
+        let d = long(args, 1)?.max(0);
+        let millis = match arg(args, 2) {
+            u @ EvalValue::Ref(_) => unit_nanos(ev, &u)?.saturating_mul(d) / 1_000_000,
+            _ => d,
+        };
+        if millis > 0 && ev.allow_trampoline {
+            let dl = ev.sandbox_now_ms().saturating_add(millis);
+            ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                reason: crate::sched::WaitReason::Lock {
+                    lock: id,
+                    timed: true,
+                    deadline_ms: Some(dl),
+                },
+                retry_inst: false,
+            });
+            return Err(crate::refusal::Refusal::coop_trampoline());
+        }
+        ret_bool(false)
     };
-    fn "unlock" "()V" => |ev, _, h, _, _, _| {
+    fn "unlock" "()V" => |ev, id, h, _, _, _| {
         ev.charge(1)?;
-        if with::<Lock, _>(h, |l| l.held)? == 0 {
+        let tid = ev.current_java_tid();
+        let (bad_owner, released) = with::<Lock, _>(h, |l| {
+            if l.held == 0 || l.owner != Some(tid) {
+                (true, false)
+            } else {
+                l.held -= 1;
+                if l.held == 0 {
+                    l.owner = None;
+                    (false, true)
+                } else {
+                    (false, false)
+                }
+            }
+        })?;
+        if bad_owner {
             return ev.throw_java("Ljava/lang/IllegalMonitorStateException;", None);
         }
-        with::<Lock, _>(h, |l| l.held -= 1)?;
+        if released {
+            if let Some(next_tid) = ev
+                .sandbox
+                .as_mut()
+                .and_then(|sb| sb.sched.pop_lock_waiter(id))
+            {
+                with::<Lock, _>(h, |l| {
+                    l.owner = Some(next_tid);
+                    l.held = 1;
+                })?;
+            }
+        }
         void()
     };
-    fn "isLocked" | "isHeldByCurrentThread" "()Z" => |ev, _, h, _, _, _| {
+    fn "isLocked" "()Z" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
-        ret_bool(with::<Lock, _>(h, |l| l.held)? > 0)
+        ret_bool(with::<Lock, _>(h, |l| l.held > 0)?)
+    };
+    fn "isHeldByCurrentThread" "()Z" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        let tid = ev.current_java_tid();
+        ret_bool(with::<Lock, _>(h, |l| l.owner == Some(tid) && l.held > 0)?)
     };
     fn "getHoldCount" "()I" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
-        ret_int(with::<Lock, _>(h, |l| l.held)?)
+        let tid = ev.current_java_tid();
+        ret_int(with::<Lock, _>(h, |l| if l.owner == Some(tid) { l.held } else { 0 })?)
     };
 }
 
@@ -539,8 +1080,17 @@ class! {
     fn "sleep" "(J)V" => |ev, id, _, _, _, args| {
         ev.charge(1)?;
         let nanos = unit_nanos(ev, &EvalValue::Ref(id))?.saturating_mul(long(args, 1)?.max(0));
+        let ms = nanos / 1_000_000;
+        if ms > 0 && ev.should_park_java_sleep() {
+            let wake_ms = ev.sandbox_now_ms().saturating_add(ms);
+            ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                reason: crate::sched::WaitReason::Sleep { wake_ms },
+                retry_inst: false,
+            });
+            return Err(crate::refusal::Refusal::coop_trampoline());
+        }
         if let Some(sb) = &mut ev.sandbox {
-            sb.advance_clock_ms(nanos / 1_000_000);
+            sb.advance_clock_ms(ms);
         }
         void()
     };

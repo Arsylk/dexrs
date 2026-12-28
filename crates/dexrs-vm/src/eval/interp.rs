@@ -100,7 +100,7 @@ impl<'a> Evaluator<'a, '_> {
     /// Updates the innermost call stack frame's code-unit offset (line number is resolved lazily
     /// only in [`Self::capture_stack`]).
     #[inline]
-    fn update_line(&mut self, at: u32) {
+    pub(crate) fn update_line(&mut self, at: u32) {
         if let Some(top) = self.call_stack.last_mut() {
             top.at = at;
         }
@@ -111,7 +111,7 @@ impl<'a> Evaluator<'a, '_> {
 
     /// Whether heap object `id` is a throwable (`Obj::Exception` or a program subclass of
     /// `java.lang.Throwable`).
-    fn is_throwable_obj(&mut self, id: ObjId) -> EvalResult<bool> {
+    pub(crate) fn is_throwable_obj(&mut self, id: ObjId) -> EvalResult<bool> {
         let scratch_class = match self.heap.get(id) {
             Some(Obj::Exception { .. }) => return Ok(true),
             Some(Obj::Scratch(s)) => {
@@ -129,7 +129,11 @@ impl<'a> Evaluator<'a, '_> {
     ///
     /// Fails closed (`Reason::Unmodelled`) if the subtype relation cannot be decisively
     /// resolved or exceeds [`Self::MAX_EXCEPTION_SUPER_HOPS`].
-    fn exception_matches_id(&mut self, exc_id: ObjId, catch_ty: TypeId) -> EvalResult<bool> {
+    pub(crate) fn exception_matches_id(
+        &mut self,
+        exc_id: ObjId,
+        catch_ty: TypeId,
+    ) -> EvalResult<bool> {
         let Some(obj) = self.heap.get(exc_id) else {
             return Ok(false);
         };
@@ -251,7 +255,12 @@ impl<'a> Evaluator<'a, '_> {
 
     /// Records exception `exc_id` the first time it reaches a frame's unwind step (sandbox
     /// runs only): class, message and the frame it was raised in.
-    fn log_thrown(&mut self, exc_id: ObjId, m: dexrs_model::MethodId, _no_handlers: bool) {
+    pub(crate) fn log_thrown(
+        &mut self,
+        exc_id: ObjId,
+        m: dexrs_model::MethodId,
+        _no_handlers: bool,
+    ) {
         if !self.policy.is_sandbox() {
             return;
         }
@@ -296,7 +305,7 @@ impl<'a> Evaluator<'a, '_> {
     }
 
     /// Notes which frame caught a logged exception.
-    fn log_caught(&mut self, exc_id: ObjId, m: dexrs_model::MethodId) {
+    pub(crate) fn log_caught(&mut self, exc_id: ObjId, m: dexrs_model::MethodId) {
         if !self.policy.is_sandbox() {
             return;
         }

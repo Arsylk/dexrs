@@ -178,7 +178,23 @@ fn alloc_note() -> u32 {
     })
 }
 
+const COOP_TRAMPOLINE_DETAIL: &str = "\0coop_trampoline";
+
 impl Refusal {
+    /// Internal trampoline signal used by the sandbox M:1 cooperative scheduler to bounce from
+    /// `interpret` / blocking framework calls back to the flat frame stepper without Rust
+    /// recursion.
+    #[must_use]
+    pub(crate) const fn coop_trampoline() -> Self {
+        Self::new(Reason::Unmodelled, COOP_TRAMPOLINE_DETAIL)
+    }
+
+    /// Whether this refusal is the internal cooperative trampoline sentinel.
+    #[must_use]
+    pub(crate) fn is_coop_trampoline(&self) -> bool {
+        self.reason == Reason::Unmodelled && self.detail == COOP_TRAMPOLINE_DETAIL
+    }
+
     /// A refusal for `reason` at `detail`.
     #[must_use]
     pub const fn new(reason: Reason, detail: &'static str) -> Self {

@@ -58,8 +58,14 @@ impl Evaluator<'_, '_> {
             return refuse(Reason::Unmodelled, "native library load without JNI bridge");
         };
         self.jni_bridge_depth += 1;
+        let saved_tramp = self.allow_trampoline;
+        self.allow_trampoline = false;
         let res = bridge.load_library(&lib_name, is_path, self);
+        self.allow_trampoline = saved_tramp;
         self.jni_bridge_depth -= 1;
+        if let Some(sb) = &mut self.sandbox {
+            sb.sched.native_may_have_work = true;
+        }
         // Faithful Android behavior: a native library that cannot be resolved or fails to
         // load raises a catchable java.lang.UnsatisfiedLinkError, so on-device packer
         // fallbacks (`try { System.loadLibrary(x) } catch (Throwable) { System.load(path) }`)
@@ -660,6 +666,14 @@ impl Evaluator<'_, '_> {
                 let ms = args.first()?.as_i64().unwrap_or(0);
                 Some((|| {
                     self.charge(1)?;
+                    if ms > 0 && self.should_park_java_sleep() {
+                        let wake_ms = self.sandbox_now_ms().saturating_add(ms);
+                        self.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                            reason: crate::sched::WaitReason::Sleep { wake_ms },
+                            retry_inst: false,
+                        });
+                        return Err(Refusal::coop_trampoline());
+                    }
                     if let Some(sb) = &mut self.sandbox {
                         sb.advance_clock_ms(ms);
                     }
@@ -676,6 +690,14 @@ impl Evaluator<'_, '_> {
                             Some("timeout value is negative"),
                             "Thread.sleep negative",
                         );
+                    }
+                    if ms > 0 && self.should_park_java_sleep() {
+                        let wake_ms = self.sandbox_now_ms().saturating_add(ms);
+                        self.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                            reason: crate::sched::WaitReason::Sleep { wake_ms },
+                            retry_inst: false,
+                        });
+                        return Err(Refusal::coop_trampoline());
                     }
                     if let Some(sb) = &mut self.sandbox {
                         sb.advance_clock_ms(ms);
@@ -695,8 +717,17 @@ impl Evaluator<'_, '_> {
                             "Thread.sleep invalid",
                         );
                     }
+                    let total_ms = ms.saturating_add(i64::from(ns > 0));
+                    if total_ms > 0 && self.should_park_java_sleep() {
+                        let wake_ms = self.sandbox_now_ms().saturating_add(total_ms);
+                        self.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                            reason: crate::sched::WaitReason::Sleep { wake_ms },
+                            retry_inst: false,
+                        });
+                        return Err(Refusal::coop_trampoline());
+                    }
                     if let Some(sb) = &mut self.sandbox {
-                        sb.advance_clock_ms(ms.saturating_add(i64::from(ns > 0)));
+                        sb.advance_clock_ms(total_ms);
                     }
                     Ok(None)
                 })())

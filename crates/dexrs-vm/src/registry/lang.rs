@@ -332,10 +332,10 @@ class! {
 // ThreadLocal
 // ---------------------------------------------------------------------------
 
-/// `ThreadLocal`: one value, as one thread runs at a time and each to its end.
+/// `ThreadLocal`: per-thread value map keyed by logical Java thread id.
 #[derive(Debug)]
 pub struct ThreadLocal {
-    value: Option<EvalValue>,
+    values: std::collections::BTreeMap<u64, EvalValue>,
     /// `withInitial`'s supplier.
     supplier: EvalValue,
 }
@@ -347,7 +347,7 @@ class! {
     new "()V" => |ev, recv, _, _| {
         ev.charge(1)?;
         let state = ThreadLocal {
-            value: None,
+            values: std::collections::BTreeMap::new(),
             supplier: EvalValue::Null,
         };
         ev.init_native_obj(recv, make_native(state))
@@ -357,21 +357,24 @@ class! {
         let supplier = arg(args, 0);
         ev.object_id(&supplier)?;
         ev.alloc_native(make_native(ThreadLocal {
-            value: None,
+            values: std::collections::BTreeMap::new(),
             supplier,
         }))
         .map(Some)
     };
     fn "get" "()Ljava/lang/Object;" => |ev, id, h, _, _, _| {
         ev.charge(1)?;
-        if let Some(v) = with::<ThreadLocal, _>(h, |t| t.value.clone())? {
+        let tid = ev.current_java_tid();
+        if let Some(v) = with::<ThreadLocal, _>(h, |t| t.values.get(&tid).cloned())? {
             return Ok(Some(v));
         }
         let this = EvalValue::Ref(id);
         let first = ev
             .java_call(&this, "initialValue", "()Ljava/lang/Object;", &[])?
             .unwrap_or(EvalValue::Null);
-        with::<ThreadLocal, _>(h, |t| t.value = Some(first.clone()))?;
+        with::<ThreadLocal, _>(h, |t| {
+            t.values.insert(tid, first.clone());
+        })?;
         Ok(Some(first))
     };
     fn "initialValue" "()Ljava/lang/Object;" => |ev, _, h, _, _, _| {
@@ -384,12 +387,18 @@ class! {
     };
     fn "set" "(Ljava/lang/Object;)V" => |ev, _, h, _, _, args| {
         ev.charge(1)?;
-        with::<ThreadLocal, _>(h, |t| t.value = Some(arg(args, 1)))?;
+        let tid = ev.current_java_tid();
+        with::<ThreadLocal, _>(h, |t| {
+            t.values.insert(tid, arg(args, 1));
+        })?;
         void()
     };
     fn "remove" "()V" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
-        with::<ThreadLocal, _>(h, |t| t.value = None)?;
+        let tid = ev.current_java_tid();
+        with::<ThreadLocal, _>(h, |t| {
+            t.values.remove(&tid);
+        })?;
         void()
     };
 }
@@ -399,7 +408,7 @@ class! {
     new "()V" => |ev, recv, _, _| {
         ev.charge(1)?;
         let state = ThreadLocal {
-            value: None,
+            values: std::collections::BTreeMap::new(),
             supplier: EvalValue::Null,
         };
         ev.init_native_obj(recv, make_native(state))

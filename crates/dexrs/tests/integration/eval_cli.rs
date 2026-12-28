@@ -3416,6 +3416,143 @@ fn a_runidbg_of_another_bridge_version_is_refused() {
     );
 }
 
+#[cfg(all(feature = "vm", unix))]
+#[test]
+fn runidbg_worker_wakes_java_after_native_return() {
+    let (Ok(cli), Some(cc)) = (
+        dexrs::commands::runidbg::locate_runidbg_cli(None),
+        find_ndk_aarch64_clang(),
+    ) else {
+        eprintln!("skipped: needs runidbg-cli and Android NDK");
+        return;
+    };
+    let scratch = dexrs_testkit::ScratchDir::new("coop-jni");
+    let Some(dex) = compile_java_to_dex(
+        &scratch,
+        "java",
+        "Worker.java",
+        r#"
+package pkg;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+public class Worker {
+    static final CountDownLatch ready = new CountDownLatch(1);
+    static final ThreadLocal<Object> local = new ThreadLocal<>();
+    static Thread caller;
+    static int result;
+    static native int start();
+    static native int currentTid();
+    public static int javaTid() { return android.os.Process.myTid(); }
+    public static void callback(int tid) {
+        if (Thread.currentThread() != caller && local.get() == null &&
+            android.os.Process.myTid() == tid && currentTid() == tid &&
+            android.os.Process.myTid() == tid) result = 42;
+        local.set(new Object());
+        ready.countDown();
+    }
+    public static int run() throws Exception {
+        System.loadLibrary("worker");
+        caller = Thread.currentThread();
+        local.set(caller);
+        int main = start();
+        if (ready.await(5, TimeUnit.MILLISECONDS)) return -1;
+        if (!ready.await(100, TimeUnit.MILLISECONDS)) return -2;
+        if (currentTid() != main || local.get() != caller) return -3;
+        return result;
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: needs javac and d8");
+        return;
+    };
+    let src = scratch.join("worker.c");
+    std::fs::write(
+        &src,
+        r#"
+#include <jni.h>
+#include <pthread.h>
+#include <unistd.h>
+static JavaVM *vm;
+static void *worker(void *arg) {
+    usleep(20000);
+    JNIEnv *env;
+    if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return NULL;
+    jclass cls = (*env)->FindClass(env, "pkg/Worker");
+    jmethodID cb = (*env)->GetStaticMethodID(env, cls, "callback", "(I)V");
+    (*env)->CallStaticVoidMethod(env, cls, cb, gettid());
+    (*vm)->DetachCurrentThread(vm);
+    return NULL;
+}
+static jint start(JNIEnv *env, jclass cls) {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, worker, NULL)) return -1;
+    return gettid();
+}
+static jint current(JNIEnv *env, jclass cls) {
+    jmethodID mid = (*env)->GetStaticMethodID(env, cls, "javaTid", "()I");
+    jint nested = (*env)->CallStaticIntMethod(env, cls, mid);
+    return nested == gettid() ? nested : -1;
+}
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *v, void *reserved) {
+    vm = v;
+    JNIEnv *env;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
+    jclass cls = (*env)->FindClass(env, "pkg/Worker");
+    JNINativeMethod methods[] = {
+        {"start", "()I", (void *)start},
+        {"currentTid", "()I", (void *)current},
+    };
+    if ((*env)->RegisterNatives(env, cls, methods, 2)) return JNI_ERR;
+    return JNI_VERSION_1_6;
+}
+"#,
+    )
+    .unwrap();
+    let so = scratch.join("libworker.so");
+    let build = Command::new(cc)
+        .args(["-shared", "-fPIC", "-O2", "-o"])
+        .arg(&so)
+        .arg(src)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let apk = scratch.join("worker.apk");
+    std::fs::write(
+        &apk,
+        stored_zip(&[
+            (b"classes.dex", &std::fs::read(dex).unwrap()),
+            (b"lib/arm64-v8a/libworker.so", &std::fs::read(so).unwrap()),
+        ]),
+    )
+    .unwrap();
+    let run = dexrs([
+        "eval",
+        apk.to_str().unwrap(),
+        "--runidbg-path",
+        cli.to_str().unwrap(),
+        "--method",
+        "Lpkg/Worker;->run()I",
+        "--json",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(run.code, 0, "{} {}", run.stdout, run.stderr);
+    let parsed = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
+    assert_eq!(
+        parsed
+            .get("value")
+            .and_then(|v| dexrs_plugin::WireValue::from_json(v).ok()),
+        Some(dexrs_plugin::WireValue::Int(42)),
+        "{} {}",
+        run.stdout,
+        run.stderr
+    );
+}
+
 #[test]
 fn eval_cli_runidbg_arm64_dex_bidirectional_jni_coemulation() {
     let Ok(runidbg_cli) = dexrs::commands::runidbg::locate_runidbg_cli(None) else {

@@ -34,7 +34,10 @@ use dexrs_vm::device::{
     APP_PID, APP_PPID, APP_UID, START_UPTIME_MS, START_WALL_MS, app_environment,
 };
 #[cfg(unix)]
-use dexrs_vm::{AppInstallPaths, Errno, FileStat, MissingEnv, MissingEnvKind, NativeCallResult};
+use dexrs_vm::{
+    AppInstallPaths, Errno, FileStat, MissingEnv, MissingEnvKind, NativeCallResult,
+    NativeStepOutcome,
+};
 use dexrs_vm::{
     DeviceProfile, JniBridgeHost, JniVmView, NativeCall, Reason, Refusal, SandboxSession, VmClock,
 };
@@ -54,11 +57,11 @@ const DEFAULT_RUNIDBG_PATH: &str = "/opt/github/runidbg/target/release/runidbg-c
 /// `Emu.bridgeApi` of the runidbg that `runidbg_bridge.js` is written for. runidbg raises it when
 /// something the bridge uses is added, removed or behaves differently; raise both together.
 #[cfg(unix)]
-const BRIDGE_API: u32 = 3;
+const BRIDGE_API: u32 = 4;
 
 /// Where the matching runidbg comes from.
 #[cfg(unix)]
-const RUNIDBG_SOURCE: &str = "https://github.com/Arsylk/runidbg (tag bridge-v3.1)";
+const RUNIDBG_SOURCE: &str = "https://github.com/Arsylk/runidbg (branch multithread_coop_sched)";
 
 /// Maximum captured stderr bytes from the `runidbg-cli` subprocess (32 KiB).
 #[cfg(unix)]
@@ -2603,6 +2606,54 @@ impl JniBridgeHost for RunidbgHost {
         self.0.borrow_mut().finish_native_call(call, resp)
     }
 
+    fn step_native_quantum(
+        &self,
+        quantum_insns: usize,
+        vm: &mut dyn JniVmView,
+    ) -> Result<NativeStepOutcome, Refusal> {
+        self.bridge().sync_vfs(vm)?;
+        let req = JsonValue::object([
+            ("op", JsonValue::str("step_native")),
+            (
+                "quantum",
+                JsonValue::int(i64::try_from(quantum_insns).unwrap_or(i64::MAX)),
+            ),
+        ]);
+        let failure =
+            |why| Refusal::new(Reason::Unmodelled, "runidbg worker step failed").with_message(why);
+        let frame = self.round_trip(&req, "step_result", vm).map_err(failure)?;
+        if let Some(error) = frame.get("error").and_then(JsonValue::as_string) {
+            return Err(failure(error));
+        }
+        let count = |key| {
+            frame
+                .get(key)
+                .and_then(JsonValue::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| failure(format!("invalid worker count: {key}")))
+        };
+        let live_workers = count("liveWorkers")?;
+        let earliest_deadline_ms = match frame.get("deadlineMs") {
+            Some(JsonValue::Null) => None,
+            Some(t) if t.as_i64().is_some() => t.as_i64(),
+            _ => return Err(failure("invalid native deadline".to_owned())),
+        };
+        match frame.get("kind").and_then(JsonValue::as_string).as_deref() {
+            Some("yielded") => Ok(NativeStepOutcome::Yielded {
+                runnable_count: count("runnableCount")?,
+                live_workers,
+                earliest_deadline_ms,
+            }),
+            Some("idle") => Ok(NativeStepOutcome::Idle {
+                live_workers,
+                blocked_count: count("blockedCount")?,
+                earliest_deadline_ms,
+                deadlock_report: frame.get("deadlockReport").and_then(JsonValue::as_string),
+            }),
+            _ => Err(failure("unexpected worker step response".to_owned())),
+        }
+    }
+
     fn take_diagnostics(&self) -> Vec<MissingEnv> {
         self.0.borrow_mut().take_diagnostics()
     }
@@ -2771,7 +2822,20 @@ impl RunidbgHost {
     ) -> JsonValue {
         let callback = self.bridge().parse_jni_callback(frame);
         let receiver_args = usize::from(callback.passes_receiver());
+        // The native main context belongs to the calling Java thread. Only
+        // independently spawned workers need a separate Java identity.
+        let worker = frame
+            .get("tid")
+            .and_then(JsonValue::as_u64)
+            .and_then(|tid| u32::try_from(tid).ok())
+            .filter(|&tid| tid != APP_PID as u32);
+        if worker.is_some() {
+            vm.set_native_caller_tid(worker);
+        }
         let outcome = execute_parsed_jni_callback(callback, vm);
+        if worker.is_some() {
+            vm.set_native_caller_tid(None);
+        }
         let mutated = vm.take_mutated_args();
         let whiteouts = vm.vfs_whiteouts();
 

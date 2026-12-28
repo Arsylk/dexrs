@@ -12495,3 +12495,575 @@ fn native_code_reads_assets_through_java_and_its_calls_can_be_replaced() {
         assert!(opened[0].ends_with("/com.acme.files/x.zip"), "{opened:?}");
     });
 }
+
+/// Cooperative M:1 Java thread scheduler: `BlockingQueue` consumer-before-producer handoff,
+/// `synchronized` + `Object.wait`/`notify` + `IllegalMonitorStateException`, `CountDownLatch` +
+/// `ReentrantLock` + `ThreadLocal` isolation, `HandlerThread`/`Looper`/`postDelayed`/`quit`,
+/// and `Thread.interrupt()` waking a parked `Thread.sleep`.
+#[test]
+fn coop_scheduler_blocking_queue_monitors_latch_lock_looper_and_thread_local() {
+    let driver = r".class public Ltest/CoopDriver;
+.super Ljava/lang/Object;
+
+.field public static queueOut:Ljava/lang/String;
+.field public static monitorReady:I
+.field public static monitorSeen:I
+.field public static lockCounter:I
+.field public static tlOk:I
+.field public static looperSeen:I
+.field public static interruptedOk:I
+.field public static tl:Ljava/lang/ThreadLocal;
+
+.method public static testQueue()Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ljava/util/concurrent/LinkedBlockingQueue;
+    invoke-direct {v0}, Ljava/util/concurrent/LinkedBlockingQueue;-><init>()V
+    new-instance v1, Ltest/QueueConsumer;
+    invoke-direct {v1, v0}, Ltest/QueueConsumer;-><init>(Ljava/util/concurrent/LinkedBlockingQueue;)V
+    new-instance v2, Ljava/lang/Thread;
+    invoke-direct {v2, v1}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+    invoke-virtual {v2}, Ljava/lang/Thread;->start()V
+    const-string v3, &quot;hello-queue&quot;
+    invoke-virtual {v0, v3}, Ljava/util/concurrent/LinkedBlockingQueue;->put(Ljava/lang/Object;)V
+    invoke-virtual {v2}, Ljava/lang/Thread;->join()V
+    sget-object v3, Ltest/CoopDriver;->queueOut:Ljava/lang/String;
+    return-object v3
+.end method
+
+.method public static testMonitorWaitNotify()I
+    .registers 5
+    const/4 v0, 0x0
+    sput v0, Ltest/CoopDriver;->monitorReady:I
+    sput v0, Ltest/CoopDriver;->monitorSeen:I
+    new-instance v0, Ljava/lang/Object;
+    invoke-direct {v0}, Ljava/lang/Object;-><init>()V
+
+    # Calling wait() without holding the monitor must throw IllegalMonitorStateException.
+    const/4 v4, 0x0
+    :try_imse_start
+    invoke-virtual {v0}, Ljava/lang/Object;->wait()V
+    :try_imse_end
+    goto :after_imse
+    .catch Ljava/lang/IllegalMonitorStateException; {:try_imse_start .. :try_imse_end} :caught_imse
+    :caught_imse
+    move-exception v1
+    const/4 v4, 0x1
+    :after_imse
+
+    new-instance v1, Ltest/MonitorWaiter;
+    invoke-direct {v1, v0}, Ltest/MonitorWaiter;-><init>(Ljava/lang/Object;)V
+    new-instance v2, Ljava/lang/Thread;
+    invoke-direct {v2, v1}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+    invoke-virtual {v2}, Ljava/lang/Thread;->start()V
+
+    monitor-enter v0
+    const/4 v3, 0x1
+    sput v3, Ltest/CoopDriver;->monitorReady:I
+    invoke-virtual {v0}, Ljava/lang/Object;->notify()V
+    monitor-exit v0
+
+    invoke-virtual {v2}, Ljava/lang/Thread;->join()V
+    sget v3, Ltest/CoopDriver;->monitorSeen:I
+    add-int/2addr v3, v4
+    return v3
+.end method
+
+.method public static testLatchLockAndThreadLocal()I
+    .registers 7
+    const/4 v0, 0x0
+    sput v0, Ltest/CoopDriver;->lockCounter:I
+    sput v0, Ltest/CoopDriver;->tlOk:I
+    new-instance v0, Ljava/lang/ThreadLocal;
+    invoke-direct {v0}, Ljava/lang/ThreadLocal;-><init>()V
+    sput-object v0, Ltest/CoopDriver;->tl:Ljava/lang/ThreadLocal;
+    const-string v1, &quot;main-tl&quot;
+    invoke-virtual {v0, v1}, Ljava/lang/ThreadLocal;->set(Ljava/lang/Object;)V
+
+    new-instance v1, Ljava/util/concurrent/CountDownLatch;
+    const/4 v2, 0x2
+    invoke-direct {v1, v2}, Ljava/util/concurrent/CountDownLatch;-><init>(I)V
+    new-instance v2, Ljava/util/concurrent/locks/ReentrantLock;
+    invoke-direct {v2}, Ljava/util/concurrent/locks/ReentrantLock;-><init>()V
+
+    new-instance v3, Ltest/LatchWorker;
+    const-string v4, &quot;w1&quot;
+    invoke-direct {v3, v1, v2, v4}, Ltest/LatchWorker;-><init>(Ljava/util/concurrent/CountDownLatch;Ljava/util/concurrent/locks/ReentrantLock;Ljava/lang/String;)V
+    new-instance v4, Ljava/lang/Thread;
+    invoke-direct {v4, v3}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+
+    new-instance v5, Ltest/LatchWorker;
+    const-string v6, &quot;w2&quot;
+    invoke-direct {v5, v1, v2, v6}, Ltest/LatchWorker;-><init>(Ljava/util/concurrent/CountDownLatch;Ljava/util/concurrent/locks/ReentrantLock;Ljava/lang/String;)V
+    new-instance v6, Ljava/lang/Thread;
+    invoke-direct {v6, v5}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+
+    invoke-virtual {v4}, Ljava/lang/Thread;->start()V
+    invoke-virtual {v6}, Ljava/lang/Thread;->start()V
+    invoke-virtual {v1}, Ljava/util/concurrent/CountDownLatch;->await()V
+
+    invoke-virtual {v0}, Ljava/lang/ThreadLocal;->get()Ljava/lang/Object;
+    move-result-object v3
+    const-string v4, &quot;main-tl&quot;
+    invoke-virtual {v4, v3}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v3
+    sget v4, Ltest/CoopDriver;->lockCounter:I
+    sget v5, Ltest/CoopDriver;->tlOk:I
+    add-int/2addr v4, v5
+    add-int/2addr v4, v3
+    return v4
+.end method
+
+.method public static testHandlerThreadDelayedAndInterrupt()I
+    .registers 8
+    const/4 v0, 0x0
+    sput v0, Ltest/CoopDriver;->looperSeen:I
+    sput v0, Ltest/CoopDriver;->interruptedOk:I
+
+    new-instance v0, Landroid/os/HandlerThread;
+    const-string v1, &quot;ht-coop&quot;
+    invoke-direct {v0, v1}, Landroid/os/HandlerThread;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0}, Landroid/os/HandlerThread;->start()V
+    invoke-virtual {v0}, Landroid/os/HandlerThread;->getLooper()Landroid/os/Looper;
+    move-result-object v1
+    new-instance v2, Landroid/os/Handler;
+    invoke-direct {v2, v1}, Landroid/os/Handler;-><init>(Landroid/os/Looper;)V
+    new-instance v3, Ljava/util/concurrent/CountDownLatch;
+    const/4 v4, 0x1
+    invoke-direct {v3, v4}, Ljava/util/concurrent/CountDownLatch;-><init>(I)V
+    new-instance v4, Ltest/LooperTask;
+    invoke-direct {v4, v3}, Ltest/LooperTask;-><init>(Ljava/util/concurrent/CountDownLatch;)V
+    const-wide/16 v5, 0x32
+    invoke-virtual {v2, v4, v5, v6}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
+    invoke-virtual {v3}, Ljava/util/concurrent/CountDownLatch;->await()V
+    invoke-virtual {v0}, Landroid/os/HandlerThread;->quit()Z
+    invoke-virtual {v0}, Landroid/os/HandlerThread;->join()V
+
+    # Interrupt a sleeping worker thread.
+    new-instance v4, Ltest/SleeperWorker;
+    invoke-direct {v4}, Ltest/SleeperWorker;-><init>()V
+    new-instance v5, Ljava/lang/Thread;
+    invoke-direct {v5, v4}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+    invoke-virtual {v5}, Ljava/lang/Thread;->start()V
+    invoke-virtual {v5}, Ljava/lang/Thread;->interrupt()V
+    invoke-virtual {v5}, Ljava/lang/Thread;->join()V
+
+    sget v6, Ltest/CoopDriver;->looperSeen:I
+    sget v7, Ltest/CoopDriver;->interruptedOk:I
+    add-int/2addr v6, v7
+    return v6
+.end method
+"
+    .replace("&quot;", "\"");
+
+    let queue_consumer = r".class public Ltest/QueueConsumer;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field private final q:Ljava/util/concurrent/LinkedBlockingQueue;
+
+.method public constructor <init>(Ljava/util/concurrent/LinkedBlockingQueue;)V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, Ltest/QueueConsumer;->q:Ljava/util/concurrent/LinkedBlockingQueue;
+    return-void
+.end method
+
+.method public run()V
+    .registers 3
+    iget-object v0, p0, Ltest/QueueConsumer;->q:Ljava/util/concurrent/LinkedBlockingQueue;
+    invoke-virtual {v0}, Ljava/util/concurrent/LinkedBlockingQueue;->take()Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Ljava/lang/String;
+    sput-object v1, Ltest/CoopDriver;->queueOut:Ljava/lang/String;
+    return-void
+.end method
+";
+
+    let monitor_waiter = r".class public Ltest/MonitorWaiter;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field private final lock:Ljava/lang/Object;
+
+.method public constructor <init>(Ljava/lang/Object;)V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, Ltest/MonitorWaiter;->lock:Ljava/lang/Object;
+    return-void
+.end method
+
+.method public run()V
+    .registers 3
+    iget-object v0, p0, Ltest/MonitorWaiter;->lock:Ljava/lang/Object;
+    monitor-enter v0
+    :loop
+    sget v1, Ltest/CoopDriver;->monitorReady:I
+    if-nez v1, :done
+    invoke-virtual {v0}, Ljava/lang/Object;->wait()V
+    goto :loop
+    :done
+    const/4 v1, 0x1
+    sput v1, Ltest/CoopDriver;->monitorSeen:I
+    monitor-exit v0
+    return-void
+.end method
+";
+
+    let latch_worker = r".class public Ltest/LatchWorker;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field private final latch:Ljava/util/concurrent/CountDownLatch;
+.field private final lock:Ljava/util/concurrent/locks/ReentrantLock;
+.field private final tag:Ljava/lang/String;
+
+.method public constructor <init>(Ljava/util/concurrent/CountDownLatch;Ljava/util/concurrent/locks/ReentrantLock;Ljava/lang/String;)V
+    .registers 4
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, Ltest/LatchWorker;->latch:Ljava/util/concurrent/CountDownLatch;
+    iput-object p2, p0, Ltest/LatchWorker;->lock:Ljava/util/concurrent/locks/ReentrantLock;
+    iput-object p3, p0, Ltest/LatchWorker;->tag:Ljava/lang/String;
+    return-void
+.end method
+
+.method public run()V
+    .registers 5
+    sget-object v0, Ltest/CoopDriver;->tl:Ljava/lang/ThreadLocal;
+    iget-object v1, p0, Ltest/LatchWorker;->tag:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/ThreadLocal;->set(Ljava/lang/Object;)V
+    invoke-static {}, Ljava/lang/Thread;->yield()V
+
+    iget-object v2, p0, Ltest/LatchWorker;->lock:Ljava/util/concurrent/locks/ReentrantLock;
+    invoke-virtual {v2}, Ljava/util/concurrent/locks/ReentrantLock;->lock()V
+    sget v3, Ltest/CoopDriver;->lockCounter:I
+    add-int/lit8 v3, v3, 0x1
+    sput v3, Ltest/CoopDriver;->lockCounter:I
+    invoke-virtual {v2}, Ljava/util/concurrent/locks/ReentrantLock;->unlock()V
+
+    invoke-virtual {v0}, Ljava/lang/ThreadLocal;->get()Ljava/lang/Object;
+    move-result-object v3
+    invoke-virtual {v1, v3}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v3
+    if-eqz v3, :skip
+    sget v3, Ltest/CoopDriver;->tlOk:I
+    add-int/lit8 v3, v3, 0x1
+    sput v3, Ltest/CoopDriver;->tlOk:I
+    :skip
+    iget-object v0, p0, Ltest/LatchWorker;->latch:Ljava/util/concurrent/CountDownLatch;
+    invoke-virtual {v0}, Ljava/util/concurrent/CountDownLatch;->countDown()V
+    return-void
+.end method
+";
+
+    let looper_task = r".class public Ltest/LooperTask;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field private final latch:Ljava/util/concurrent/CountDownLatch;
+
+.method public constructor <init>(Ljava/util/concurrent/CountDownLatch;)V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, Ltest/LooperTask;->latch:Ljava/util/concurrent/CountDownLatch;
+    return-void
+.end method
+
+.method public run()V
+    .registers 2
+    const/4 v0, 0x1
+    sput v0, Ltest/CoopDriver;->looperSeen:I
+    iget-object v0, p0, Ltest/LooperTask;->latch:Ljava/util/concurrent/CountDownLatch;
+    invoke-virtual {v0}, Ljava/util/concurrent/CountDownLatch;->countDown()V
+    return-void
+.end method
+";
+
+    let sleeper_worker = r".class public Ltest/SleeperWorker;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public run()V
+    .registers 3
+    const-wide/32 v0, 0xea60
+    :try_s
+    invoke-static {v0, v1}, Ljava/lang/Thread;->sleep(J)V
+    :try_e
+    return-void
+    .catch Ljava/lang/InterruptedException; {:try_s .. :try_e} :caught
+    :caught
+    move-exception v0
+    const/4 v1, 0x1
+    sput v1, Ltest/CoopDriver;->interruptedOk:I
+    return-void
+.end method
+";
+
+    with_smali(
+        &[
+            ("CoopDriver.smali", &driver),
+            ("QueueConsumer.smali", queue_consumer),
+            ("MonitorWaiter.smali", monitor_waiter),
+            ("LatchWorker.smali", latch_worker),
+            ("LooperTask.smali", looper_task),
+            ("SleeperWorker.smali", sleeper_worker),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+
+            let m_queue = find_method(p, "Ltest/CoopDriver;", "testQueue", "()Ljava/lang/String;");
+            let r_queue = eval_sandbox(p, &lift, None, None, &base_req(m_queue, Vec::new()));
+            assert_eq!(r_queue.status, EvalStatus::Returned, "{r_queue:?}");
+            assert_eq!(wire_text(r_queue.value.as_ref().unwrap()), "hello-queue");
+
+            let m_mon = find_method(p, "Ltest/CoopDriver;", "testMonitorWaitNotify", "()I");
+            let r_mon = eval_sandbox(p, &lift, None, None, &base_req(m_mon, Vec::new()));
+            assert_eq!(r_mon.status, EvalStatus::Returned, "{r_mon:?}");
+            assert_eq!(r_mon.value, Some(WireValue::Int(2)));
+
+            let m_latch = find_method(p, "Ltest/CoopDriver;", "testLatchLockAndThreadLocal", "()I");
+            let r_latch = eval_sandbox(p, &lift, None, None, &base_req(m_latch, Vec::new()));
+            assert_eq!(r_latch.status, EvalStatus::Returned, "{r_latch:?}");
+            // 2 lock increments + 2 worker ThreadLocals + 1 main ThreadLocal = 5
+            assert_eq!(r_latch.value, Some(WireValue::Int(5)));
+
+            let m_ht = find_method(
+                p,
+                "Ltest/CoopDriver;",
+                "testHandlerThreadDelayedAndInterrupt",
+                "()I",
+            );
+            let r_ht = eval_sandbox(p, &lift, None, None, &base_req(m_ht, Vec::new()));
+            assert_eq!(r_ht.status, EvalStatus::Returned, "{r_ht:?}");
+            assert_eq!(r_ht.value, Some(WireValue::Int(2)));
+        },
+    )
+    .expect("smali test ran");
+}
+
+/// Cooperative M:1 quantum preemption on a CPU spinlock, deterministic AB-BA deadlock dump,
+/// and cross-VM `JniBridgeHost::step_native_quantum` handoff waking a parked Java `CountDownLatch`.
+#[test]
+fn coop_scheduler_preemption_deadlock_and_native_quantum_handoff() {
+    struct AsyncNativeBridge {
+        saved_latch: std::cell::RefCell<Option<WireValue>>,
+        steps: std::cell::Cell<u32>,
+    }
+
+    impl JniBridgeHost for AsyncNativeBridge {
+        fn load_library(&self, _: &str, _: bool, _: &mut dyn JniVmView) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn call_native(
+            &self,
+            call: &NativeCall,
+            _: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            assert_eq!(call.name, "startAsyncWorker");
+            *self.saved_latch.borrow_mut() = call.args.first().cloned();
+            Ok(None)
+        }
+        fn step_native_quantum(
+            &self,
+            _quantum: usize,
+            vm: &mut dyn JniVmView,
+        ) -> Result<dexrs_vm::NativeStepOutcome, Refusal> {
+            let step = self.steps.get() + 1;
+            self.steps.set(step);
+            if step == 1 {
+                return Ok(dexrs_vm::NativeStepOutcome::Yielded {
+                    runnable_count: 1,
+                    live_workers: 1,
+                    earliest_deadline_ms: None,
+                });
+            }
+            if let Some(latch) = self.saved_latch.borrow_mut().take() {
+                vm.set_native_caller_tid(Some(10_042));
+                vm.set_field(
+                    "Ltest/CoopEdge;",
+                    "nativeWoken",
+                    "I",
+                    true,
+                    None,
+                    &WireValue::Int(99),
+                )?;
+                let _ = vm.call_method(
+                    "Ljava/util/concurrent/CountDownLatch;",
+                    "countDown",
+                    "()V",
+                    false,
+                    &[latch],
+                )?;
+                vm.set_native_caller_tid(None);
+            }
+            Ok(dexrs_vm::NativeStepOutcome::Idle {
+                live_workers: 0,
+                blocked_count: 0,
+                earliest_deadline_ms: None,
+                deadlock_report: None,
+            })
+        }
+    }
+
+    let driver = r".class public Ltest/CoopEdge;
+.super Ljava/lang/Object;
+
+.field public static volatileFlag:I
+.field public static spinDone:I
+.field public static nativeWoken:I
+
+.method public static native startAsyncWorker(Ljava/util/concurrent/CountDownLatch;)V
+.end method
+
+.method public static testSpinPreemption()I
+    .registers 3
+    const/4 v0, 0x0
+    sput v0, Ltest/CoopEdge;->volatileFlag:I
+    sput v0, Ltest/CoopEdge;->spinDone:I
+    new-instance v0, Ltest/SpinWorker;
+    invoke-direct {v0}, Ltest/SpinWorker;-><init>()V
+    new-instance v1, Ljava/lang/Thread;
+    invoke-direct {v1, v0}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+    invoke-virtual {v1}, Ljava/lang/Thread;->start()V
+    const/4 v2, 0x1
+    sput v2, Ltest/CoopEdge;->volatileFlag:I
+    invoke-virtual {v1}, Ljava/lang/Thread;->join()V
+    sget v2, Ltest/CoopEdge;->spinDone:I
+    return v2
+.end method
+
+.method public static testAbBaDeadlock()I
+    .registers 5
+    new-instance v0, Ljava/lang/Object;
+    invoke-direct {v0}, Ljava/lang/Object;-><init>()V
+    new-instance v1, Ljava/lang/Object;
+    invoke-direct {v1}, Ljava/lang/Object;-><init>()V
+    new-instance v2, Ltest/DeadlockWorker;
+    invoke-direct {v2, v1, v0}, Ltest/DeadlockWorker;-><init>(Ljava/lang/Object;Ljava/lang/Object;)V
+    new-instance v3, Ljava/lang/Thread;
+    invoke-direct {v3, v2}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+    monitor-enter v0
+    invoke-virtual {v3}, Ljava/lang/Thread;->start()V
+    invoke-static {}, Ljava/lang/Thread;->yield()V
+    monitor-enter v1
+    monitor-exit v1
+    monitor-exit v0
+    const/4 v4, 0x1
+    return v4
+.end method
+
+.method public static testNativeWorkerWakesLatch()I
+    .registers 3
+    const/4 v0, 0x0
+    sput v0, Ltest/CoopEdge;->nativeWoken:I
+    new-instance v0, Ljava/util/concurrent/CountDownLatch;
+    const/4 v1, 0x1
+    invoke-direct {v0, v1}, Ljava/util/concurrent/CountDownLatch;-><init>(I)V
+    invoke-static {v0}, Ltest/CoopEdge;->startAsyncWorker(Ljava/util/concurrent/CountDownLatch;)V
+    invoke-virtual {v0}, Ljava/util/concurrent/CountDownLatch;->await()V
+    sget v2, Ltest/CoopEdge;->nativeWoken:I
+    return v2
+.end method
+";
+
+    let spin_worker = r".class public Ltest/SpinWorker;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public run()V
+    .registers 2
+    :spin
+    sget v0, Ltest/CoopEdge;->volatileFlag:I
+    if-nez v0, :done
+    goto :spin
+    :done
+    const/16 v0, 0x2a
+    sput v0, Ltest/CoopEdge;->spinDone:I
+    return-void
+.end method
+";
+
+    let deadlock_worker = r".class public Ltest/DeadlockWorker;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field private final first:Ljava/lang/Object;
+.field private final second:Ljava/lang/Object;
+
+.method public constructor <init>(Ljava/lang/Object;Ljava/lang/Object;)V
+    .registers 3
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, Ltest/DeadlockWorker;->first:Ljava/lang/Object;
+    iput-object p2, p0, Ltest/DeadlockWorker;->second:Ljava/lang/Object;
+    return-void
+.end method
+
+.method public run()V
+    .registers 3
+    iget-object v0, p0, Ltest/DeadlockWorker;->first:Ljava/lang/Object;
+    iget-object v1, p0, Ltest/DeadlockWorker;->second:Ljava/lang/Object;
+    monitor-enter v0
+    invoke-static {}, Ljava/lang/Thread;->yield()V
+    monitor-enter v1
+    monitor-exit v1
+    monitor-exit v0
+    return-void
+.end method
+";
+
+    with_smali(
+        &[
+            ("CoopEdge.smali", driver),
+            ("SpinWorker.smali", spin_worker),
+            ("DeadlockWorker.smali", deadlock_worker),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+
+            // 1. Quantum preemption breaks a CPU spinlock cleanly.
+            let m_spin = find_method(p, "Ltest/CoopEdge;", "testSpinPreemption", "()I");
+            let r_spin = eval_sandbox(p, &lift, None, None, &base_req(m_spin, Vec::new()));
+            assert_eq!(r_spin.status, EvalStatus::Returned, "{r_spin:?}");
+            assert_eq!(r_spin.value, Some(WireValue::Int(42)));
+
+            // 2. AB-BA monitor deadlock produces a deterministic diagnostic refusal.
+            let m_dead = find_method(p, "Ltest/CoopEdge;", "testAbBaDeadlock", "()I");
+            let r_dead = eval_sandbox(p, &lift, None, None, &base_req(m_dead, Vec::new()));
+            assert_eq!(r_dead.status, EvalStatus::Refused, "{r_dead:?}");
+            let msg = r_dead.refusal.as_deref().unwrap_or("");
+            assert!(
+                msg.contains("deadlock") && msg.contains("java-tid=1") && msg.contains("Monitor("),
+                "expected deadlock dump with both threads, got: {msg}"
+            );
+
+            // 3. Cross-VM step_native_quantum wakes a parked Java CountDownLatch.await().
+            let bridge = AsyncNativeBridge {
+                saved_latch: std::cell::RefCell::new(None),
+                steps: std::cell::Cell::new(0),
+            };
+            let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+                .with_jni_bridge(&bridge);
+            let m_nat = find_method(p, "Ltest/CoopEdge;", "testNativeWorkerWakesLatch", "()I");
+            let r_nat = sess.call(&base_req(m_nat, Vec::new()));
+            assert_eq!(r_nat.response.status, EvalStatus::Returned, "{r_nat:?}");
+            assert_eq!(r_nat.response.value, Some(WireValue::Int(99)));
+            assert!(
+                bridge.steps.get() >= 2,
+                "expected at least 2 native quantum steps, got {}",
+                bridge.steps.get()
+            );
+        },
+    )
+    .expect("smali test ran");
+}

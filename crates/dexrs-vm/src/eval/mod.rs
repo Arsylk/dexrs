@@ -475,6 +475,11 @@ pub struct Evaluator<'a, 'p> {
     pub(crate) wired_active: Vec<MemberKey>,
     /// Deduplicated, bounded missing-environment diagnostics recorded during sandbox runs.
     pub(crate) missing_env: Vec<MissingEnv>,
+    /// `true` while executing at the top level of the sandbox M:1 cooperative scheduler so
+    /// program calls and blocking framework waits bounce onto explicit [`EvalFrame`]s.
+    pub(crate) allow_trampoline: bool,
+    /// Pending cooperative scheduler trampoline signal paired with `Refusal::coop_trampoline()`.
+    pub(crate) coop_signal: Option<crate::sched::CoopSignal>,
 }
 
 impl std::fmt::Debug for Evaluator<'_, '_> {
@@ -553,6 +558,8 @@ impl<'a, 'p> Evaluator<'a, 'p> {
             last_jni_mutations: Vec::new(),
             wired_active: Vec::new(),
             missing_env: Vec::new(),
+            allow_trampoline: false,
+            coop_signal: None,
         }
     }
 
@@ -756,6 +763,17 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         refuse(Reason::Throws, detail)
     }
 
+    /// Runs `f` with the cooperative trampoline disabled so nested Rust callers (reflection,
+    /// `Ldexrs/Vm;`, `Class.newInstance`, `<clinit>`, JNI callbacks) observe the completed
+    /// result rather than a `PushFrame` bounce.
+    pub(crate) fn without_trampoline<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.allow_trampoline;
+        self.allow_trampoline = false;
+        let out = f(self);
+        self.allow_trampoline = prev;
+        out
+    }
+
     /// What the evaluator reads.
     #[must_use]
     pub fn cx(&self) -> &EvalCx<'a, 'p> {
@@ -837,6 +855,8 @@ impl<'a, 'p> Evaluator<'a, 'p> {
         self.reflect_depth = 0;
         self.wired_active.clear();
         self.missing_env.clear();
+        self.allow_trampoline = false;
+        self.coop_signal = None;
         self.helper.transcendentals = 0;
     }
 

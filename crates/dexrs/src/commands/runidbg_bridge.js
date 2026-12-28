@@ -14,6 +14,10 @@ const emu = Emu.create({
   searchPaths: [CONFIG.libsDir],
   realClock: false,
 });
+// dexrs drives workers between top-level native calls. A blocked Java caller
+// can then be woken by a JNI callback after its initiating call has returned.
+emu.threads.setMode("cooperative");
+emu.threads.setExternalCoSched(true);
 // Marks a line of the call log on standard error for `native_log.rs`.
 const CALL_MARK = "\u001e";
 // Also when the user's script starts the log itself.
@@ -844,6 +848,7 @@ emu.jni.onUnhandled((info) => {
 
   sendResp({
     op: "jni_callback",
+    tid: emu.threads.currentTid(),
     kind: info.kind,
     className: info.className,
     thisObj: thisObj,
@@ -1448,6 +1453,24 @@ function handleHostOp(msg) {
         vfsExports: flushVfsExports(),
         registeredNatives: collectRegisteredNativesPayload(),
       });
+    }
+    return true;
+  }
+
+  if (msg.op === "step_native") {
+    try {
+      const step = emu.threads.step(msg.quantum);
+      // Timers are in the native monotonic epoch. Convert before rounding so
+      // host-side realtime offsets and sub-millisecond deadlines are preserved.
+      let deadlineMs = null;
+      if (step.earliestDeadlineNs != null) {
+        const t = emu.vfs.timeInfo();
+        const wall = t.realtimeNs + BigInt(step.earliestDeadlineNs) - t.unixNs;
+        deadlineMs = Number((wall + NS_PER_MS - 1n) / NS_PER_MS);
+      }
+      sendResp({ op: "step_result", ...step, deadlineMs, vfsExports: flushVfsExports() });
+    } catch (e) {
+      sendResp({ op: "step_result", error: String(e) });
     }
     return true;
   }

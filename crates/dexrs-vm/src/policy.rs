@@ -587,6 +587,39 @@ pub trait JniVmView {
     fn take_mutated_args(&mut self) -> Vec<(usize, WireValue)> {
         Vec::new()
     }
+
+    /// Temporarily binds the current `Thread.currentThread()` identity to the emulated native
+    /// worker `tid` while servicing a `jni_callback` (or `None` to restore the active Java
+    /// thread).
+    fn set_native_caller_tid(&mut self, _tid: Option<u32>) {}
+}
+
+/// Outcome of stepping background native worker threads across [`JniBridgeHost::step_native_quantum`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum NativeStepOutcome {
+    /// Bridge has no cooperative native worker scheduler (or no live native workers).
+    #[default]
+    None,
+    /// Native workers executed a bounded quantum and more native work remains runnable.
+    Yielded {
+        /// Number of native threads still runnable.
+        runnable_count: usize,
+        /// Number of non-exited native worker threads.
+        live_workers: usize,
+        /// Earliest native timer/timeout wakeup (monotonic/wall ms), if any.
+        earliest_deadline_ms: Option<i64>,
+    },
+    /// Zero native threads are currently runnable (sleeping, blocked, or finished).
+    Idle {
+        /// Number of non-exited native worker threads.
+        live_workers: usize,
+        /// Number of native threads currently parked on sync primitives or timers.
+        blocked_count: usize,
+        /// Earliest native timer/timeout wakeup (ms), if any.
+        earliest_deadline_ms: Option<i64>,
+        /// Optional diagnostic dump of blocked native threads when deadlocked.
+        deadlock_report: Option<String>,
+    },
 }
 
 /// Maximum nested Java ↔ Native re-entry depth permitted across [`JniBridgeHost`].
@@ -682,6 +715,16 @@ pub trait JniBridgeHost {
 
     /// Closes a descriptor [`native_open`](Self::native_open) returned.
     fn native_close(&self, _fd: i32) {}
+
+    /// Steps runnable background native worker threads for up to `quantum_insns` instructions,
+    /// servicing any `jni_callback`s raised against `vm`.
+    fn step_native_quantum(
+        &self,
+        _quantum_insns: usize,
+        _vm: &mut dyn JniVmView,
+    ) -> Result<NativeStepOutcome, Refusal> {
+        Ok(NativeStepOutcome::None)
+    }
 }
 
 impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &T {
@@ -741,6 +784,14 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &T {
     fn native_close(&self, fd: i32) {
         (**self).native_close(fd);
     }
+
+    fn step_native_quantum(
+        &self,
+        quantum_insns: usize,
+        vm: &mut dyn JniVmView,
+    ) -> Result<NativeStepOutcome, Refusal> {
+        (**self).step_native_quantum(quantum_insns, vm)
+    }
 }
 
 impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
@@ -799,6 +850,14 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
 
     fn native_close(&self, fd: i32) {
         (**self).native_close(fd);
+    }
+
+    fn step_native_quantum(
+        &self,
+        quantum_insns: usize,
+        vm: &mut dyn JniVmView,
+    ) -> Result<NativeStepOutcome, Refusal> {
+        (**self).step_native_quantum(quantum_insns, vm)
     }
 }
 

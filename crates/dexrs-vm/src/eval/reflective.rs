@@ -950,7 +950,7 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
         if let Some(id) = m.id {
-            return self.invoke_inner(kind, id, args);
+            return self.without_trampoline(|ev| ev.invoke_inner(kind, id, args));
         }
         // A framework member the program does not reference: in Sandbox mode dispatch through
         // the full sandbox framework pipeline (mocks, Android models, APK context, logging, JDK,
@@ -960,14 +960,9 @@ impl Evaluator<'_, '_> {
             if kind == InvokeKind::Static {
                 self.note_init(m.declaring);
             }
-            return self.sandbox_dispatch_framework(
-                &class,
-                None,
-                &m.name,
-                &m.descriptor,
-                kind,
-                args,
-            );
+            return self.without_trampoline(|ev| {
+                ev.sandbox_dispatch_framework(&class, None, &m.name, &m.descriptor, kind, args)
+            });
         }
         let row = match args.first().filter(|_| kind != InvokeKind::Static) {
             Some(recv) => {
@@ -1250,7 +1245,7 @@ impl Evaluator<'_, '_> {
                 self.reflect_depth += 1;
                 let (access, has_code) = self.def_flags(def)?;
                 let out = self
-                    .interpret(def, access, has_code, &call)
+                    .without_trampoline(|ev| ev.interpret(def, access, has_code, &call))
                     .map_err(|r| self.wrap_invocation_target_exception(r));
                 self.reflect_depth -= 1;
                 return box_reflective_result(self, out?, ret);
@@ -1258,7 +1253,9 @@ impl Evaluator<'_, '_> {
         }
         self.reflect_depth += 1;
         let out = self
-            .sandbox_dispatch_framework(class, None, name, desc, kind, &call)
+            .without_trampoline(|ev| {
+                ev.sandbox_dispatch_framework(class, None, name, desc, kind, &call)
+            })
             .map_err(|r| self.wrap_invocation_target_exception(r));
         self.reflect_depth -= 1;
         box_reflective_result(self, out?, ret)

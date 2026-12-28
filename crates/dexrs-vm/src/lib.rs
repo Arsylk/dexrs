@@ -44,6 +44,7 @@ pub mod reflect;
 pub mod refusal;
 pub mod registry;
 pub mod sandbox;
+pub(crate) mod sched;
 pub mod session;
 pub mod stack;
 pub mod statics;
@@ -74,8 +75,8 @@ pub use facts::{
 pub use options::DeobfOptions;
 pub use policy::{
     DEFAULT_TRACE_LIMIT, EvalMode, HookAction, HookCall, JniBridgeHost, JniVmView,
-    MAX_JNI_REENTRY_DEPTH, MemberKey, MethodWire, NativeCall, NativeCallResult, SandboxHookHost,
-    SandboxPolicy, TraceConfig, VmPolicy,
+    MAX_JNI_REENTRY_DEPTH, MemberKey, MethodWire, NativeCall, NativeCallResult, NativeStepOutcome,
+    SandboxHookHost, SandboxPolicy, TraceConfig, VmPolicy,
 };
 pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
 pub use procfs::{Errno, FileStat, ProcessIdentity, is_env_path};

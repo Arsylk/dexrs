@@ -317,6 +317,15 @@ impl Evaluator<'_, '_> {
         }
         let trace_idx = self.trace_begin(kind, Some(m), &names, args);
         let res = self.invoke_dispatch(kind, m, &names, args);
+        if res.as_ref().is_err_and(Refusal::is_coop_trampoline) {
+            if let Some(crate::sched::CoopSignal::PushFrame(ref mut frame)) = self.coop_signal {
+                frame.trace_idx = trace_idx;
+                if !self.policy.sandbox.capture_calls.is_empty() {
+                    frame.capture_meta = Some((Rc::clone(&names), args.to_vec()));
+                }
+            }
+            return res;
+        }
         self.trace_end(trace_idx, &res);
         if let Ok(ref ret_opt) = res {
             self.maybe_capture_call(&names, args, ret_opt.as_ref());
@@ -328,7 +337,7 @@ impl Evaluator<'_, '_> {
         &mut self,
         kind: InvokeKind,
         m: MethodId,
-        names: &MethodNames,
+        names: &Rc<MethodNames>,
         args: &[EvalValue],
     ) -> EvalResult<Option<EvalValue>> {
         if let Some(res) = self.env_pre_invoke(kind, names, args) {
@@ -336,6 +345,14 @@ impl Evaluator<'_, '_> {
         }
         let after = self.after_hook_call(kind, names, args);
         let res = self.invoke_dispatch_body(kind, m, names, args);
+        if res.as_ref().is_err_and(Refusal::is_coop_trampoline) {
+            if let Some(crate::sched::CoopSignal::PushFrame(ref mut frame)) = self.coop_signal {
+                if let Some(call) = after {
+                    frame.after_hook = Some((Rc::clone(names), call));
+                }
+            }
+            return res;
+        }
         self.run_after_hook(after, names, res)
     }
 
@@ -355,7 +372,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Lets the script's after-call hook see and replace the result `res` of the call `after`.
-    fn run_after_hook(
+    pub(crate) fn run_after_hook(
         &mut self,
         after: Option<HookCall>,
         names: &MethodNames,
@@ -703,6 +720,13 @@ impl Evaluator<'_, '_> {
             }
             self.interpret(repl_id, repl_access, repl_has_code, call_args)
         })();
+        if out.as_ref().is_err_and(Refusal::is_coop_trampoline) {
+            if let Some(crate::sched::CoopSignal::PushFrame(ref mut frame)) = self.coop_signal {
+                frame.pop_wired_active = true;
+                frame.discard_return = target_is_void;
+                return out;
+            }
+        }
         self.wired_active.pop();
         match out {
             Ok(_) if target_is_void => Ok(None),
@@ -901,7 +925,8 @@ impl Evaluator<'_, '_> {
             false,
         )?;
         let unboxed = self.vm_unbox_varargs(varargs, &params)?;
-        let out = self.invoke_inner(InvokeKind::Static, target_mid, &unboxed)?;
+        let out = self
+            .without_trampoline(|ev| ev.invoke_inner(InvokeKind::Static, target_mid, &unboxed))?;
         self.vm_box_return(out, ret).map(Some)
     }
 
@@ -968,7 +993,8 @@ impl Evaluator<'_, '_> {
         } else {
             InvokeKind::Virtual
         };
-        let out = self.invoke_inner(invoke_kind, target_mid, &full_args)?;
+        let out =
+            self.without_trampoline(|ev| ev.invoke_inner(invoke_kind, target_mid, &full_args))?;
         self.vm_box_return(out, ret).map(Some)
     }
 
@@ -1017,7 +1043,7 @@ impl Evaluator<'_, '_> {
         let mut full_args = Vec::with_capacity(1 + unboxed.len());
         full_args.push(new_obj.clone());
         full_args.extend(unboxed);
-        self.invoke_inner(InvokeKind::Direct, ctor_mid, &full_args)?;
+        self.without_trampoline(|ev| ev.invoke_inner(InvokeKind::Direct, ctor_mid, &full_args))?;
         Ok(Some(new_obj))
     }
 
@@ -1799,6 +1825,11 @@ impl Evaluator<'_, '_> {
                             self.check_named_class(&runtime, &names.class)?;
                         }
                         if self.policy.is_sandbox() {
+                            if let Some(res) =
+                                self.try_object_monitor_call(&recv, &names.name, &names.desc, args)
+                            {
+                                return res;
+                            }
                             if let Some(res) = self.try_sandbox_member_reflection(
                                 &runtime,
                                 &names.name,
@@ -1850,6 +1881,11 @@ impl Evaluator<'_, '_> {
                 }
                 if self.policy.is_sandbox() {
                     if let Some(res) =
+                        self.try_object_monitor_call(&recv, &names.name, &names.desc, args)
+                    {
+                        return res;
+                    }
+                    if let Some(res) =
                         self.try_sandbox_class_reflection(&names.name, &names.desc, args)
                     {
                         return res;
@@ -1896,6 +1932,13 @@ impl Evaluator<'_, '_> {
                 self.interpret(def, access, has_code, args)
             }
             Selected::Framework(class) => {
+                if let Some(recv) = args.first() {
+                    if let Some(res) =
+                        self.try_object_monitor_call(recv, &names.name, &names.desc, args)
+                    {
+                        return res;
+                    }
+                }
                 if let Some(android) = self.try_android_framework_inherited(&class, names, args) {
                     return android;
                 }
@@ -2210,14 +2253,77 @@ impl Evaluator<'_, '_> {
             }
             return refuse(Reason::Unmodelled, "native or abstract method");
         }
+        if self.depth() > self.policy.max_depth {
+            return refuse(Reason::Depth, "call depth");
+        }
+        if self.allow_trampoline && self.is_sandbox() {
+            let sync_monitor = if access.contains(AccessFlags::DECLARED_SYNCHRONIZED)
+                || access.contains(AccessFlags::SYNCHRONIZED)
+            {
+                let key = if access.is_static() {
+                    self.cx
+                        .program
+                        .method_def(def)
+                        .map(|(cd, _)| crate::sched::MonitorKey::Class(cd.ty))
+                } else {
+                    match args.first() {
+                        Some(EvalValue::Ref(id)) => Some(crate::sched::MonitorKey::Object(*id)),
+                        Some(EvalValue::Class(desc)) => self
+                            .cx
+                            .program
+                            .symbols()
+                            .lookup_type(desc)
+                            .map(crate::sched::MonitorKey::Class),
+                        _ => None,
+                    }
+                };
+                if let Some(k) = key {
+                    let tid = self.current_java_tid();
+                    let already = self
+                        .sandbox
+                        .as_mut()
+                        .and_then(|sb| sb.sched.threads.get_mut(&tid))
+                        .and_then(|t| t.pre_acquired_sync.take())
+                        == Some(k);
+                    if !already {
+                        let acquired = self.sandbox.as_mut().is_none_or(|sb| {
+                            sb.sched.monitor_enter(
+                                k,
+                                tid,
+                                crate::sched::MonitorWaitKind::SyncInvoke,
+                            )
+                        });
+                        if !acquired {
+                            self.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                                reason: crate::sched::WaitReason::Monitor {
+                                    key: k,
+                                    kind: crate::sched::MonitorWaitKind::SyncInvoke,
+                                },
+                                retry_inst: true,
+                            });
+                            return Err(Refusal::coop_trampoline());
+                        }
+                    }
+                    Some(k)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let ir = self.body(def)?;
+            let ret_is_ref = crate::value::is_reference(&self.names(def)?.ret);
+            let regs = self.frame_pool.pop().unwrap_or_default();
+            let frame =
+                crate::sched::EvalFrame::new(def, ir, ret_is_ref, args, regs, sync_monitor)?;
+            self.coop_signal = Some(crate::sched::CoopSignal::PushFrame(Box::new(frame)));
+            return Err(Refusal::coop_trampoline());
+        }
         if access.contains(AccessFlags::DECLARED_SYNCHRONIZED)
             || access.contains(AccessFlags::SYNCHRONIZED)
         {
             // A synchronized method locks its receiver or class; on a scratch object or a
             // class whose monitor nobody else holds in an evaluation, that is a no-op.
-        }
-        if self.depth() > self.policy.max_depth {
-            return refuse(Reason::Depth, "call depth");
         }
         let ir = self.body(def)?;
         self.stack.push(def);
@@ -2767,11 +2873,17 @@ impl Evaluator<'_, '_> {
         let Some(bridge) = self.jni_bridge else {
             return refuse(Reason::Unmodelled, "native method without JNI bridge");
         };
+        let saved_tramp = self.allow_trampoline;
+        self.allow_trampoline = false;
         self.jni_bridge_depth += 1;
         self.stack.push(def);
         let res = bridge.call_native_ex(&call, self);
         self.stack.pop();
         self.jni_bridge_depth -= 1;
+        self.allow_trampoline = saved_tramp;
+        if let Some(sb) = &mut self.sandbox {
+            sb.sched.native_may_have_work = true;
+        }
 
         let outcome = res?;
         for (idx, updated) in &outcome.mutated_args {
@@ -3636,6 +3748,38 @@ impl JniVmView for Evaluator<'_, '_> {
 
     fn take_mutated_args(&mut self) -> Vec<(usize, WireValue)> {
         std::mem::take(&mut self.last_jni_mutations)
+    }
+
+    fn set_native_caller_tid(&mut self, tid: Option<u32>) {
+        let Some(sb) = &mut self.sandbox else {
+            return;
+        };
+        let Some(native_tid) = tid else {
+            if let Some(previous) = sb.sched.native_callers.pop() {
+                sb.android.running_thread = previous;
+            }
+            return;
+        };
+        sb.sched
+            .native_callers
+            .push(sb.android.running_thread.clone());
+        if native_tid == crate::device::APP_PID as u32 {
+            return;
+        }
+        let existing = sb.sched.native_tid_threads.get(&native_tid).cloned();
+        let obj = if let Some(v) = existing {
+            v
+        } else if let Ok(v) = self.alloc_native_worker_thread(native_tid) {
+            if let Some(sb) = &mut self.sandbox {
+                sb.sched.native_tid_threads.insert(native_tid, v.clone());
+            }
+            v
+        } else {
+            return;
+        };
+        if let Some(sb) = &mut self.sandbox {
+            sb.android.running_thread = Some(obj);
+        }
     }
 
     fn has_class(&self, class: &str) -> bool {

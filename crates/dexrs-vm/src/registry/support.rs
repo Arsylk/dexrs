@@ -129,9 +129,12 @@ impl Evaluator<'_, '_> {
         if self.depth() > self.policy.max_depth {
             return refuse(Reason::Depth, "nested framework calls");
         }
+        let saved_tramp = self.allow_trampoline;
+        self.allow_trampoline = false;
         self.reflect_depth += 1;
         let out = f(self);
         self.reflect_depth -= 1;
+        self.allow_trampoline = saved_tramp;
         out
     }
 

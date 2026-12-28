@@ -3350,8 +3350,9 @@ impl Evaluator<'_, '_> {
                     self.resolve_vm_program_method(&rc, "onCreate", "()V", false, None, true)
                 {
                     self.reflect_depth += 1;
-                    let res =
-                        self.invoke_inner(InvokeKind::Virtual, mid, std::slice::from_ref(app_arg));
+                    let res = self.without_trampoline(|ev| {
+                        ev.invoke_inner(InvokeKind::Virtual, mid, std::slice::from_ref(app_arg))
+                    });
                     self.reflect_depth -= 1;
                     res?;
                 }
@@ -3421,8 +3422,9 @@ impl Evaluator<'_, '_> {
                 self.resolve_vm_program_method(&desc, "<init>", "()V", false, None, false)
             {
                 self.reflect_depth += 1;
-                let res =
-                    self.invoke_inner(InvokeKind::Direct, ctor_id, std::slice::from_ref(&obj));
+                let res = self.without_trampoline(|ev| {
+                    ev.invoke_inner(InvokeKind::Direct, ctor_id, std::slice::from_ref(&obj))
+                });
                 self.reflect_depth -= 1;
                 res?;
             }
@@ -3448,11 +3450,9 @@ impl Evaluator<'_, '_> {
                     true,
                 ) {
                     self.reflect_depth += 1;
-                    let res = self.invoke_inner(
-                        InvokeKind::Virtual,
-                        mid,
-                        &[obj.clone(), base_ctx.clone()],
-                    );
+                    let res = self.without_trampoline(|ev| {
+                        ev.invoke_inner(InvokeKind::Virtual, mid, &[obj.clone(), base_ctx.clone()])
+                    });
                     self.reflect_depth -= 1;
                     res?;
                 }

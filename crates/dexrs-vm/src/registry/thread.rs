@@ -1,6 +1,7 @@
-//! `Thread`, `Looper`, `Handler` and `HandlerThread`. One thread runs at a time: `start()` and
-//! `post()` run their target to its end before they return, with the started thread as
-//! `Thread.currentThread()` meanwhile, and move the virtual clock by any delay.
+//! `Thread`, `Looper`, `Handler` and `HandlerThread`. In sandbox mode these run on the
+//! deterministic M:1 cooperative scheduler in [`crate::sched`], with child-first scheduling on
+//! `start()` and `post()` so fire-and-forget tasks finish immediately while blocking or looping
+//! threads park and interleave deterministically with other Java and native threads.
 
 use super::builtins::make_native;
 use super::support::{
@@ -18,6 +19,7 @@ pub struct Thread {
     target: EvalValue,
     name: String,
     id: i64,
+    native_tid: Option<u32>,
     started: bool,
     daemon: bool,
     interrupted: bool,
@@ -29,11 +31,23 @@ pub struct Thread {
 }
 
 impl Thread {
+    /// Logical Java thread id (`1` for main).
+    pub(crate) fn java_id(&self) -> u64 {
+        u64::try_from(self.id).unwrap_or(1)
+    }
+
     /// Kernel thread id: the process id for the main thread, one of its own for any other.
     fn tid(&self) -> i32 {
+        if let Some(tid) = self.native_tid {
+            return tid as i32;
+        }
         let own = if self.id == 1 { 0 } else { self.id as i32 };
         crate::device::APP_PID + own
     }
+}
+
+pub(crate) fn clear_thread_interrupt(h: &NativeHandle) -> EvalResult<()> {
+    with::<Thread, _>(h, |t| t.interrupted = false)
 }
 
 native_object!(Thread, s => s.class,
@@ -89,13 +103,14 @@ impl Evaluator<'_, '_> {
         Ok(v)
     }
 
-    fn main_thread(&mut self) -> EvalResult<EvalValue> {
+    pub(crate) fn main_thread(&mut self) -> EvalResult<EvalValue> {
         self.singleton("thread:main", |ev| {
             ev.alloc_native(make_native(Thread {
                 class: "Ljava/lang/Thread;",
                 target: EvalValue::Null,
                 name: "main".to_owned(),
                 id: 1,
+                native_tid: None,
                 started: true,
                 daemon: false,
                 interrupted: false,
@@ -105,6 +120,79 @@ impl Evaluator<'_, '_> {
                 looper: None,
             }))
         })
+    }
+
+    /// Allocates a synthetic `java.lang.Thread` representing an emulated native worker `tid`
+    /// while it executes a JNI callback.
+    pub(crate) fn alloc_native_worker_thread(&mut self, native_tid: u32) -> EvalResult<EvalValue> {
+        let java_id = self
+            .sandbox
+            .as_mut()
+            .ok_or_else(lost_state)?
+            .sched
+            .alloc_synthetic_tid();
+        self.alloc_native(make_native(Thread {
+            class: "Ljava/lang/Thread;",
+            target: EvalValue::Null,
+            name: format!("NativeThread-{native_tid}"),
+            id: i64::try_from(java_id).unwrap_or(i64::MAX),
+            native_tid: Some(native_tid),
+            started: true,
+            daemon: true,
+            interrupted: false,
+            priority: 5,
+            loader: None,
+            handler: EvalValue::Null,
+            looper: None,
+        }))
+    }
+
+    /// Allocates a synthetic `java.lang.Thread` for an executor pool worker task with a unique
+    /// logical Java thread id so `ThreadLocal` values stay isolated per worker.
+    pub(crate) fn alloc_pool_worker_thread(&mut self, java_id: u64) -> EvalResult<EvalValue> {
+        self.alloc_native(make_native(Thread {
+            class: "Ljava/lang/Thread;",
+            target: EvalValue::Null,
+            name: format!("pool-thread-{java_id}"),
+            id: i64::try_from(java_id).unwrap_or(i64::MAX),
+            native_tid: None,
+            started: true,
+            daemon: true,
+            interrupted: false,
+            priority: 5,
+            loader: None,
+            handler: EvalValue::Null,
+            looper: None,
+        }))
+    }
+
+    /// Delivers an uncaught exception from worker thread `t` to its `UncaughtExceptionHandler`
+    /// or the process default handler.
+    pub(crate) fn deliver_uncaught_exception(
+        &mut self,
+        t: &EvalValue,
+        exc: ObjId,
+    ) -> EvalResult<()> {
+        let own = match self.native_of::<Thread>(t) {
+            Some(h) => with::<Thread, _>(&h, |th| th.handler.clone())?,
+            None => EvalValue::Null,
+        };
+        let handler = if own.is_null() {
+            self.sandbox
+                .as_ref()
+                .and_then(|sb| sb.android.singletons.get("thread:handler").cloned())
+                .filter(|v| self.native_of::<KillHandler>(v).is_none())
+                .unwrap_or(EvalValue::Null)
+        } else {
+            own
+        };
+        if handler.is_null() {
+            return Ok(());
+        }
+        let args = [t.clone(), EvalValue::Ref(exc)];
+        let desc = "(Ljava/lang/Thread;Ljava/lang/Throwable;)V";
+        self.java_call(&handler, "uncaughtException", desc, &args)
+            .map(|_| ())
     }
 
     pub(crate) fn current_thread(&mut self) -> EvalResult<EvalValue> {
@@ -224,6 +312,7 @@ fn thread_init(
             target,
             name,
             id,
+            native_tid: None,
             started: false,
             daemon: false,
             interrupted: false,
@@ -240,7 +329,7 @@ fn thread_call(
     id: ObjId,
     h: &NativeHandle,
     name: &str,
-    _: &str,
+    desc: &str,
     args: &[EvalValue],
 ) -> Handled {
     ev.charge(1)?;
@@ -250,13 +339,77 @@ fn thread_call(
             if with::<Thread, _>(h, |t| std::mem::replace(&mut t.started, true))? {
                 return ev.throw_java("Ljava/lang/IllegalThreadStateException;", None);
             }
+            if ev.allow_trampoline {
+                let (tid, daemon) = with::<Thread, _>(h, |t| (t.java_id(), t.daemon))?;
+                if let Some(sb) = &mut ev.sandbox {
+                    let mut jt = crate::sched::JavaThread::new(tid, this.clone(), false, daemon);
+                    jt.pending_entry = Some(crate::sched::ThreadEntry::Call {
+                        receiver: this,
+                        method_name: "run",
+                        desc: "()V",
+                    });
+                    sb.sched.threads.insert(tid, jt);
+                }
+                ev.coop_signal = Some(crate::sched::CoopSignal::SpawnAndYield {
+                    child_tid: tid,
+                    caller_ret: None,
+                });
+                return Err(crate::refusal::Refusal::coop_trampoline());
+            }
             ev.run_thread(&this, h)?;
             void()
         }
         "run" => {
             let target = with::<Thread, _>(h, |t| t.target.clone())?;
             if !target.is_null() {
+                if ev.allow_trampoline {
+                    if let Some(cls) = ev.heap.runtime_desc(&target) {
+                        ev.dispatch_member(&cls, "run", "()V", false, &[target])?;
+                        return void();
+                    }
+                }
                 ev.java_call(&target, "run", "()V", &[])?;
+            }
+            void()
+        }
+        "join" => {
+            let timeout_ms = match desc {
+                "(J)V" => {
+                    let ms = long(args, 1)?;
+                    if ms < 0 {
+                        return ev.throw_java(IAE, Some("timeout value is negative"));
+                    }
+                    ms
+                }
+                "(JI)V" => {
+                    let ms = long(args, 1)?;
+                    let ns = int(args, 2)?;
+                    if ms < 0 || !(0..=999_999).contains(&ns) {
+                        return ev.throw_java(IAE, Some("timeout value out of range"));
+                    }
+                    ms.saturating_add(i64::from(ns > 0))
+                }
+                _ => 0,
+            };
+            let target_tid = with::<Thread, _>(h, |t| t.java_id())?;
+            let alive = ev
+                .sandbox
+                .as_ref()
+                .is_some_and(|sb| sb.sched.is_thread_alive(target_tid));
+            if alive && target_tid != ev.current_java_tid() {
+                if !ev.allow_trampoline {
+                    return refuse(Reason::Unmodelled, "Thread.join inside native callback");
+                }
+                let deadline_ms =
+                    (timeout_ms > 0).then(|| ev.sandbox_now_ms().saturating_add(timeout_ms));
+                ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+                    reason: crate::sched::WaitReason::Join {
+                        target_tid,
+                        deadline_ms,
+                    },
+                    retry_inst: false,
+                });
+                return Err(crate::refusal::Refusal::coop_trampoline());
             }
             void()
         }
@@ -285,14 +438,23 @@ fn thread_call(
             with::<Thread, _>(h, |t| t.daemon = on)?;
             void()
         }
-        // A started thread has ended by the time another can ask, but for the callers of the
-        // running one.
         "isAlive" => {
+            let tid = with::<Thread, _>(h, |t| t.java_id())?;
+            let alive = ev
+                .sandbox
+                .as_ref()
+                .is_some_and(|sb| sb.sched.is_thread_alive(tid));
             let current = ev.current_thread()? == this;
-            ret_bool(current || ev.main_thread()? == this)
+            ret_bool(alive || current || ev.main_thread()? == this)
         }
         "interrupt" => {
-            with::<Thread, _>(h, |t| t.interrupted = true)?;
+            let tid = with::<Thread, _>(h, |t| {
+                t.interrupted = true;
+                t.java_id()
+            })?;
+            if let Some(sb) = &mut ev.sandbox {
+                sb.sched.interrupt_thread(tid);
+            }
             void()
         }
         "isInterrupted" => ret_bool(with::<Thread, _>(h, |t| t.interrupted)?),
@@ -316,7 +478,6 @@ fn thread_call(
                 Ok(Some(own))
             }
         }
-        // join
         _ => void(),
     }
 }
@@ -352,7 +513,18 @@ fn thread_static(
             void()
         }
         // yield
-        _ => void(),
+        _ => {
+            if ev.allow_trampoline
+                && ev
+                    .sandbox
+                    .as_ref()
+                    .is_some_and(|sb| sb.sched.has_other_runnable())
+            {
+                ev.coop_signal = Some(crate::sched::CoopSignal::Yield);
+                return Err(crate::refusal::Refusal::coop_trampoline());
+            }
+            void()
+        }
     }
 }
 
@@ -406,14 +578,24 @@ class! {
         thread_init(ev, recv, "(Ljava/lang/String;)V", args)?;
         handler_thread(ev, recv)
     };
-    // Prepares its looper; the loop itself runs each message as it is posted.
+    // Prepares its looper and enters the cooperative Looper message pump.
     fn "run" "()V" => |ev, id, h, _, _, _| {
         ev.charge(1)?;
         let looper = ev.alloc_native(make_native(Looper {
             thread: EvalValue::Ref(id),
         }))?;
+        let looper_id = match looper {
+            EvalValue::Ref(lid) => Some(lid),
+            _ => None,
+        };
         with::<Thread, _>(h, |t| t.looper = Some(looper))?;
         ev.java_call(&EvalValue::Ref(id), "onLooperPrepared", "()V", &[])?;
+        if ev.allow_trampoline {
+            if let Some(lid) = looper_id {
+                ev.coop_signal = Some(crate::sched::CoopSignal::EnterLooperLoop { looper: lid });
+                return Err(crate::refusal::Refusal::coop_trampoline());
+            }
+        }
         void()
     };
     fn "onLooperPrepared" "()V" => |ev, _, _, _, _, _| {
@@ -430,7 +612,16 @@ class! {
     };
     fn "quit" | "quitSafely" "()Z" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
-        ret_bool(with::<Thread, _>(h, |t| t.looper.is_some())?)
+        let looper = with::<Thread, _>(h, |t| t.looper.clone())?;
+        let had = looper.is_some();
+        if let Some(EvalValue::Ref(lid)) = looper {
+            let now = ev.sandbox_now_ms();
+            if let Some(sb) = &mut ev.sandbox {
+                sb.sched.looper_queues.entry(lid).or_default().quit = true;
+                sb.sched.wake_looper(lid, now);
+            }
+        }
+        ret_bool(had)
     };
 }
 
@@ -468,6 +659,13 @@ class! {
     };
     static "loop" "()V" => |ev, _, _, _, _| {
         ev.charge(1)?;
+        if ev.allow_trampoline {
+            let t = ev.current_thread()?;
+            if let EvalValue::Ref(lid) = ev.looper_of(&t)? {
+                ev.coop_signal = Some(crate::sched::CoopSignal::EnterLooperLoop { looper: lid });
+                return Err(crate::refusal::Refusal::coop_trampoline());
+            }
+        }
         void()
     };
     fn "getThread" "()Ljava/lang/Thread;" => |ev, _, h, _, _, _| {
@@ -479,8 +677,13 @@ class! {
         let t = with::<Looper, _>(h, |l| l.thread.clone())?;
         ret_bool(t == ev.current_thread()?)
     };
-    fn "quit" | "quitSafely" "()V" => |ev, _, _, _, _, _| {
+    fn "quit" | "quitSafely" "()V" => |ev, id, _, _, _, _| {
         ev.charge(1)?;
+        let now = ev.sandbox_now_ms();
+        if let Some(sb) = &mut ev.sandbox {
+            sb.sched.looper_queues.entry(id).or_default().quit = true;
+            sb.sched.wake_looper(id, now);
+        }
         void()
     };
 }
@@ -546,19 +749,105 @@ fn handler_post(
     ev.charge(1)?;
     let work = arg(args, 1);
     ev.object_id(&work)?;
-    if name == "postDelayed" {
-        let delay = long(args, args.len() - 1)?.max(0);
-        if let Some(sb) = &mut ev.sandbox {
-            sb.advance_clock_ms(delay);
+    let delay = if name == "postDelayed" {
+        long(args, args.len() - 1)?.max(0)
+    } else if name == "postAtTime" {
+        let target_up = long(args, args.len() - 1)?;
+        let now_up = ev.sandbox.as_ref().map_or(0, |sb| sb.clock.uptime_ms());
+        target_up.saturating_sub(now_up).max(0)
+    } else {
+        0
+    };
+    let looper = with::<Handler, _>(h, |h| h.looper.clone())?;
+    let now_ms = ev.sandbox_now_ms();
+
+    // If the target Looper has a live thread parked in Looper.loop(), enqueue directly onto it.
+    if let EvalValue::Ref(lid) = looper {
+        let looping_tid = ev
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.sched.looper_queues.get(&lid))
+            .and_then(|q| q.looping_tid);
+        if let Some(ltid) = looping_tid {
+            let msg = crate::sched::LooperMessage {
+                runnable: work,
+                due_ms: now_ms.saturating_add(delay),
+            };
+            let woken = if let Some(sb) = &mut ev.sandbox {
+                let q = sb.sched.looper_queues.entry(lid).or_default();
+                if q.quit {
+                    return ret_bool(false);
+                }
+                if name == "postAtFrontOfQueue" {
+                    q.messages.push_front(msg);
+                } else {
+                    q.messages.push_back(msg);
+                }
+                sb.sched.wake_looper(lid, now_ms)
+            } else {
+                None
+            };
+            if delay == 0 && ev.allow_trampoline && woken.is_some() && ltid != ev.current_java_tid()
+            {
+                ev.coop_signal = Some(crate::sched::CoopSignal::SpawnAndYield {
+                    child_tid: ltid,
+                    caller_ret: Some(EvalValue::I32(1)),
+                });
+                return Err(crate::refusal::Refusal::coop_trampoline());
+            }
+            return ret_bool(true);
         }
     }
-    // The message runs on the looper's thread.
-    let looper = with::<Handler, _>(h, |h| h.looper.clone())?;
+
+    // Main looper (or a looper whose thread is not running Looper.loop()): run on that looper's
+    // thread. When cooperative trampoline is active, run via a child-first task so blocking waits
+    // inside posted Runnables can park and interleave with native/Java threads.
     let thread = match ev.native_of::<Looper>(&looper) {
         Some(l) => Some(with::<Looper, _>(&l, |l| l.thread.clone())?),
         None => None,
     };
     let main = ev.main_thread()?;
+    if ev.allow_trampoline {
+        let task_thread = thread.clone().unwrap_or_else(|| main.clone());
+        let park_delay = delay > 0 && ev.should_park_java_sleep();
+        if delay > 0 && !park_delay {
+            if let Some(sb) = &mut ev.sandbox {
+                sb.advance_clock_ms(delay);
+            }
+        }
+        let child_tid = if let Some(sb) = &mut ev.sandbox {
+            let tid = sb.sched.alloc_synthetic_tid();
+            let mut jt = crate::sched::JavaThread::new(tid, task_thread, false, true);
+            jt.pending_entry = Some(crate::sched::ThreadEntry::Call {
+                receiver: work,
+                method_name: "run",
+                desc: "()V",
+            });
+            if park_delay {
+                jt.state =
+                    crate::sched::JavaThreadState::Blocked(crate::sched::WaitReason::Sleep {
+                        wake_ms: now_ms.saturating_add(delay),
+                    });
+                sb.sched.threads.insert(tid, jt);
+                return ret_bool(true);
+            }
+            sb.sched.threads.insert(tid, jt);
+            tid
+        } else {
+            return ret_bool(true);
+        };
+        ev.coop_signal = Some(crate::sched::CoopSignal::SpawnAndYield {
+            child_tid,
+            caller_ret: Some(EvalValue::I32(1)),
+        });
+        return Err(crate::refusal::Refusal::coop_trampoline());
+    }
+
+    if delay > 0 {
+        if let Some(sb) = &mut ev.sandbox {
+            sb.advance_clock_ms(delay);
+        }
+    }
     let before = ev.sandbox.as_mut().and_then(|sb| {
         std::mem::replace(
             &mut sb.android.running_thread,
