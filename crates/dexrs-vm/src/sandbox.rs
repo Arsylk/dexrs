@@ -1819,14 +1819,33 @@ impl Evaluator<'_, '_> {
             _ => Rc::from(class),
         };
 
-        let session_receiver = match receiver {
-            Some(r) if !ctor => Some(self.eval_to_session_value(r, &member_class)?),
-            _ => None,
+        let mut convert = || -> EvalResult<_> {
+            let session_receiver = match receiver {
+                Some(r) if !ctor => Some(self.eval_to_session_value(r, &member_class)?),
+                _ => None,
+            };
+            let mut session_args = Vec::with_capacity(rest.len());
+            for (a, p) in rest.iter().zip(&params) {
+                session_args.push(self.eval_to_session_value(a, p)?);
+            }
+            Ok((session_receiver, session_args))
         };
-        let mut session_args = Vec::with_capacity(rest.len());
-        for (a, p) in rest.iter().zip(&params) {
-            session_args.push(self.eval_to_session_value(a, p)?);
-        }
+        let (session_receiver, session_args) = match convert() {
+            Ok(v) => v,
+            Err(r) => {
+                // An object of a modelled class has no member of this name here.
+                if matches!(r.reason, Reason::Unrepresentable) {
+                    self.record_missing_env(
+                        MissingEnvKind::Method,
+                        class,
+                        name,
+                        desc,
+                        "framework member not modelled",
+                    );
+                }
+                return Err(r);
+            }
+        };
 
         let req = SessionCall {
             member: MemberRef::new(&member_class, name, desc),

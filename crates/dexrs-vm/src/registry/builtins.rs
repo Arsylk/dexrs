@@ -117,6 +117,15 @@ fn atomic_ref_get_and_set(
     Ok(Some(prev))
 }
 
+/// Whether `a` and `b` are one object; a null can also be the constant 0.
+pub(super) fn same_reference(a: &EvalValue, b: &EvalValue) -> bool {
+    match (a, b) {
+        (EvalValue::Ref(a), EvalValue::Ref(b)) => a == b,
+        (EvalValue::Class(a), EvalValue::Class(b)) => a == b,
+        (a, b) => a.is_null() && b.is_null(),
+    }
+}
+
 fn atomic_ref_cas(
     ev: &mut Evaluator<'_, '_>,
     _: ObjId,
@@ -130,11 +139,7 @@ fn atomic_ref_cas(
     let update = args.get(2).cloned().unwrap_or(EvalValue::Null);
     let mut obj = downcast_mut::<AtomicReferenceObj>(h)
         .ok_or_else(|| crate::refusal::Refusal::new(Reason::Unmodelled, "not AtomicReference"))?;
-    let matched = match (&obj.value, &expect) {
-        (EvalValue::Null, EvalValue::Null) => true,
-        (EvalValue::Ref(a), EvalValue::Ref(b)) => a == b,
-        _ => false,
-    };
+    let matched = same_reference(&obj.value, &expect);
     if matched {
         obj.value = update;
     }

@@ -79,8 +79,20 @@ impl Evaluator<'_, '_> {
         Ok(EvalValue::Ref(id))
     }
 
-    /// The locale the device profile's system runs in.
+    /// The locale of a new `Configuration`.
+    pub(crate) fn locale_now(&mut self) -> Handled {
+        self.default_locale()
+    }
+
+    /// The locale `Locale.setDefault` set, else the one the device profile's system runs in.
     fn default_locale(&mut self) -> Handled {
+        if let Some(set) = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.android.locale.clone())
+        {
+            return Ok(Some(set));
+        }
         let tag = self.policy.sandbox.device.locale();
         let (language, country) = tag.split_once('-').unwrap_or((tag, ""));
         self.new_locale(language, country).map(Some)
@@ -205,6 +217,15 @@ class! {
     static "getDefault" "()Ljava/util/Locale;" => |ev, _, _, _, _| ev.default_locale();
     static "getDefault" "(Ljava/util/Locale$Category;)Ljava/util/Locale;" => |ev, _, _, _, _| {
         ev.default_locale()
+    };
+    static "setDefault" "(Ljava/util/Locale;)V" => |ev, _, _, _, args| {
+        ev.charge(1)?;
+        let locale = arg(args, 0);
+        ev.object_id(&locale)?;
+        if let Some(sb) = &mut ev.sandbox {
+            sb.android.locale = Some(locale);
+        }
+        Ok(None)
     };
     static "forLanguageTag" "(Ljava/lang/String;)Ljava/util/Locale;" => |ev, _, _, _, args| {
         let tag = ev.read_str_req(&arg(args, 0), "Locale.forLanguageTag(null)")?;

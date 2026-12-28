@@ -348,8 +348,7 @@ pub static TYPES: &[ClassDef] = &[
     ),
     class("Landroid/telephony/TelephonyManager;", OBJECT, &[]),
     class("Landroid/provider/Settings;", OBJECT, &[]),
-    class("Landroid/provider/Settings$Global;", OBJECT, &[]),
-    class("Landroid/provider/Settings$Secure;", OBJECT, &[]),
+    class("Landroid/provider/Settings$NameValueTable;", OBJECT, &[]),
     class("Landroid/text/TextUtils;", OBJECT, &[]),
     class(
         "Landroid/view/accessibility/AccessibilityManager;",

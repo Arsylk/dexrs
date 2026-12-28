@@ -1326,6 +1326,8 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &HASH_MAP,
     &LINKED_HASH_MAP,
     &CONCURRENT_HASH_MAP,
+    &WEAK_HASH_MAP,
+    &ENUM_MAP,
     &HASHTABLE,
     &TREE_MAP,
     &ARRAY_MAP,
@@ -1443,6 +1445,52 @@ class! {
     fn "keySet" "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;" => map_basic;
     fn "contains" "(Ljava/lang/Object;)Z" => map_basic;
     fn "keys" | "elements" "()Ljava/util/Enumeration;" => enumerate;
+}
+
+fn weak_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    desc: &str,
+    args: &[EvalValue],
+) -> EvalResult<()> {
+    let m = JMap::new("Ljava/util/WeakHashMap;", Layout::Hash);
+    map_init(ev, recv, desc, args, m)
+}
+
+class! {
+    /// `WeakHashMap`, in the order of a `HashMap`. No key is ever collected.
+    WEAK_HASH_MAP = "Ljava/util/WeakHashMap;" extends "Ljava/util/AbstractMap;" implements ["Ljava/util/Map;"];
+    new "()V" => weak_init;
+    new "(I)V" => weak_init;
+    new "(IF)V" => weak_init;
+    new "(Ljava/util/Map;)V" => weak_init;
+}
+
+fn enum_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    desc: &str,
+    args: &[EvalValue],
+) -> EvalResult<()> {
+    let m = JMap::new("Ljava/util/EnumMap;", Layout::Sorted);
+    let desc = if desc == "(Ljava/lang/Class;)V" {
+        ev.object_id_or_class(&arg(args, 1))?;
+        "()V"
+    } else {
+        "(Ljava/util/Map;)V"
+    };
+    map_init(ev, recv, desc, args, m)
+}
+
+class! {
+    /// `EnumMap`: the constants compare by their ordinals.
+    ENUM_MAP = "Ljava/util/EnumMap;" extends "Ljava/util/AbstractMap;"
+        implements ["Ljava/lang/Cloneable;", "Ljava/io/Serializable;"];
+    new "(Ljava/lang/Class;)V" => enum_init;
+    new "(Ljava/util/EnumMap;)V" => enum_init;
+    new "(Ljava/util/Map;)V" => enum_init;
+    fn "put" "(Ljava/lang/Enum;Ljava/lang/Object;)Ljava/lang/Object;" => map_basic;
+    fn "clone" "()Ljava/util/EnumMap;" => map_object;
 }
 
 fn table_init(

@@ -254,6 +254,40 @@ fn new_executor(
     .map(Some)
 }
 
+/// `Executors.defaultThreadFactory()`: how many threads it made.
+#[derive(Debug)]
+pub struct Factory(u32);
+
+native_object!(Factory, _s => "Ljava/util/concurrent/Executors$DefaultThreadFactory;");
+
+class! {
+    DEFAULT_THREAD_FACTORY = "Ljava/util/concurrent/Executors$DefaultThreadFactory;" extends "Ljava/lang/Object;"
+        implements ["Ljava/util/concurrent/ThreadFactory;"];
+    fn "newThread" "(Ljava/lang/Runnable;)Ljava/lang/Thread;" => |ev, _, h, _, _, args| {
+        let n = with::<Factory, _>(h, |f| {
+            f.0 += 1;
+            f.0
+        })?;
+        let name = ev.alloc_str(&format!("pool-1-thread-{n}"))?;
+        ev.java_new("Ljava/lang/Thread;", "(Ljava/lang/Runnable;Ljava/lang/String;)V", &[arg(args, 1), name])
+            .map(Some)
+    };
+}
+
+/// The executor itself: only a cast could tell it from the wrapper.
+fn unconfigurable(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    _: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let executor = arg(args, 0);
+    ev.object_id(&executor)?;
+    Ok(Some(executor))
+}
+
 class! {
     EXECUTORS = "Ljava/util/concurrent/Executors;" extends "Ljava/lang/Object;" implements [];
     static "newCachedThreadPool" | "newSingleThreadExecutor" | "newWorkStealingPool" "()Ljava/util/concurrent/ExecutorService;" => new_executor;
@@ -263,6 +297,12 @@ class! {
     static "newScheduledThreadPool" "(I)Ljava/util/concurrent/ScheduledExecutorService;" => new_executor;
     static "newScheduledThreadPool" "(ILjava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ScheduledExecutorService;" => new_executor;
     static "newSingleThreadScheduledExecutor" "()Ljava/util/concurrent/ScheduledExecutorService;" => new_executor;
+    static "defaultThreadFactory" | "privilegedThreadFactory" "()Ljava/util/concurrent/ThreadFactory;" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        ev.alloc_native(make_native(Factory(0))).map(Some)
+    };
+    static "unconfigurableExecutorService" "(Ljava/util/concurrent/ExecutorService;)Ljava/util/concurrent/ExecutorService;" => unconfigurable;
+    static "unconfigurableScheduledExecutorService" "(Ljava/util/concurrent/ScheduledExecutorService;)Ljava/util/concurrent/ScheduledExecutorService;" => unconfigurable;
     static "newSingleThreadScheduledExecutor" "(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ScheduledExecutorService;" => new_executor;
 }
 
@@ -457,6 +497,11 @@ class! {
         implements ["Ljava/util/concurrent/ScheduledExecutorService;"];
     new "(I)V" => pool_init;
     new "(ILjava/util/concurrent/ThreadFactory;)V" => pool_init;
+    fn "setRemoveOnCancelPolicy" | "setExecuteExistingDelayedTasksAfterShutdownPolicy"
+        | "setContinueExistingPeriodicTasksAfterShutdownPolicy" "(Z)V" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        void()
+    };
     fn "schedule" "(Ljava/lang/Runnable;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;" => submit;
     fn "schedule" "(Ljava/util/concurrent/Callable;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;" => submit;
     fn "scheduleAtFixedRate" | "scheduleWithFixedDelay" "(Ljava/lang/Runnable;JJLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/ScheduledFuture;" => submit;
@@ -465,11 +510,12 @@ class! {
 /// Cooperative `LinkedBlockingQueue` backed by a `VecDeque` with bounded/unbounded capacity.
 #[derive(Debug)]
 pub struct BlockingQueueObj {
+    class: &'static str,
     items: std::collections::VecDeque<EvalValue>,
     capacity: usize,
 }
 
-native_object!(BlockingQueueObj, _s => "Ljava/util/concurrent/LinkedBlockingQueue;");
+native_object!(BlockingQueueObj, s => s.class);
 
 fn bq_offer_item(
     ev: &mut Evaluator<'_, '_>,
@@ -565,27 +611,110 @@ fn bq_take_item(
     Ok(Some(EvalValue::Null))
 }
 
+fn queue_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    desc: &str,
+    args: &[EvalValue],
+    class: &'static str,
+) -> EvalResult<()> {
+    ev.charge(1)?;
+    let capacity = if desc.starts_with("(I") {
+        let n = int(args, 1)?;
+        if n <= 0 {
+            return ev.throw_java(IAE, None);
+        }
+        n as usize
+    } else if class == SYNCHRONOUS_QUEUE.desc {
+        // It holds nothing: an offer succeeds only if a thread waits to take.
+        0
+    } else {
+        i32::MAX as usize
+    };
+    let items = std::collections::VecDeque::new();
+    ev.init_native_obj(
+        recv,
+        make_native(BlockingQueueObj {
+            class,
+            items,
+            capacity,
+        }),
+    )
+}
+
+/// A class with the members of `LinkedBlockingQueue`; those of a deque's ends are not there.
+const fn queue_class(
+    desc: &'static str,
+    interfaces: &'static [&'static str],
+    ctors: &'static [super::CtorDef],
+) -> ClassDef {
+    ClassDef {
+        desc,
+        superclass: Some("Ljava/util/AbstractQueue;"),
+        interfaces,
+        constructible: true,
+        static_fields: &[],
+        instance_fields: &[],
+        ctors,
+        static_methods: &[],
+        instance_methods: LINKED_BLOCKING_QUEUE.instance_methods,
+    }
+}
+
+static ARRAY_BLOCKING_QUEUE: ClassDef = queue_class(
+    "Ljava/util/concurrent/ArrayBlockingQueue;",
+    &["Ljava/util/concurrent/BlockingQueue;"],
+    &[
+        super::CtorDef {
+            desc: "(I)V",
+            handler: |ev, recv, d, a| queue_init(ev, recv, d, a, ARRAY_BLOCKING_QUEUE.desc),
+        },
+        super::CtorDef {
+            desc: "(IZ)V",
+            handler: |ev, recv, d, a| queue_init(ev, recv, d, a, ARRAY_BLOCKING_QUEUE.desc),
+        },
+    ],
+);
+
+static LINKED_BLOCKING_DEQUE: ClassDef = queue_class(
+    "Ljava/util/concurrent/LinkedBlockingDeque;",
+    &[
+        "Ljava/util/concurrent/BlockingDeque;",
+        "Ljava/util/concurrent/BlockingQueue;",
+        "Ljava/util/Deque;",
+    ],
+    &[
+        super::CtorDef {
+            desc: "()V",
+            handler: |ev, recv, d, a| queue_init(ev, recv, d, a, LINKED_BLOCKING_DEQUE.desc),
+        },
+        super::CtorDef {
+            desc: "(I)V",
+            handler: |ev, recv, d, a| queue_init(ev, recv, d, a, LINKED_BLOCKING_DEQUE.desc),
+        },
+    ],
+);
+
+static SYNCHRONOUS_QUEUE: ClassDef = queue_class(
+    "Ljava/util/concurrent/SynchronousQueue;",
+    &["Ljava/util/concurrent/BlockingQueue;"],
+    &[
+        super::CtorDef {
+            desc: "()V",
+            handler: |ev, recv, d, a| queue_init(ev, recv, d, a, SYNCHRONOUS_QUEUE.desc),
+        },
+        super::CtorDef {
+            desc: "(Z)V",
+            handler: |ev, recv, d, a| queue_init(ev, recv, d, a, SYNCHRONOUS_QUEUE.desc),
+        },
+    ],
+);
+
 class! {
     LINKED_BLOCKING_QUEUE = "Ljava/util/concurrent/LinkedBlockingQueue;" extends "Ljava/util/AbstractQueue;"
         implements ["Ljava/util/concurrent/BlockingQueue;", "Ljava/util/Queue;", "Ljava/util/Collection;", "Ljava/lang/Iterable;"];
-    new "()V" => |ev, recv, _, _| {
-        ev.charge(1)?;
-        ev.init_native_obj(recv, make_native(BlockingQueueObj {
-            items: std::collections::VecDeque::new(),
-            capacity: i32::MAX as usize,
-        }))
-    };
-    new "(I)V" => |ev, recv, _, args| {
-        ev.charge(1)?;
-        let cap = int(args, 1)?;
-        if cap <= 0 {
-            return ev.throw_java(IAE, None);
-        }
-        ev.init_native_obj(recv, make_native(BlockingQueueObj {
-            items: std::collections::VecDeque::new(),
-            capacity: cap as usize,
-        }))
-    };
+    new "()V" => |ev, recv, d, a| queue_init(ev, recv, d, a, LINKED_BLOCKING_QUEUE.desc);
+    new "(I)V" => |ev, recv, d, a| queue_init(ev, recv, d, a, LINKED_BLOCKING_QUEUE.desc);
     fn "put" "(Ljava/lang/Object;)V" => |ev, id, h, _, _, args| {
         ev.charge(1)?;
         bq_offer_item(ev, id, h, arg(args, 1), false, None, true)
@@ -984,6 +1113,163 @@ class! {
     };
 }
 
+/// `ReentrantReadWriteLock`. A thread that would have to wait for another refuses.
+#[derive(Debug, Default)]
+pub struct RwLock {
+    writer: Option<u64>,
+    writes: i32,
+    readers: std::collections::BTreeMap<u64, i32>,
+    /// The two views, made with it.
+    views: Vec<EvalValue>,
+}
+
+native_object!(RwLock, _s => "Ljava/util/concurrent/locks/ReentrantReadWriteLock;");
+
+/// `ReadLock` or `WriteLock` of the lock it names.
+#[derive(Debug)]
+pub struct RwView {
+    of: NativeHandle,
+    write: bool,
+}
+
+native_object!(RwView, s => if s.write {
+    "Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;"
+} else {
+    "Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;"
+});
+
+fn rw_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    _: &str,
+    _: &[EvalValue],
+) -> EvalResult<()> {
+    ev.charge(1)?;
+    let lock = make_native(RwLock::default());
+    for write in [false, true] {
+        let of = std::rc::Rc::clone(&lock);
+        let view = ev.alloc_native(make_native(RwView { of, write }))?;
+        with::<RwLock, _>(&lock, |l| l.views.push(view))?;
+    }
+    ev.init_native_obj(recv, lock)
+}
+
+fn rw_call(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    _: &str,
+    _: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let tid = ev.current_java_tid();
+    with::<RwLock, _>(h, |l| {
+        Some(match name {
+            "readLock" => l.views.first().cloned().unwrap_or(EvalValue::Null),
+            "writeLock" => l.views.get(1).cloned().unwrap_or(EvalValue::Null),
+            "isWriteLocked" => EvalValue::boolean(l.writes > 0),
+            "isWriteLockedByCurrentThread" => EvalValue::boolean(l.writer == Some(tid)),
+            "getReadLockCount" => EvalValue::I32(l.readers.values().sum()),
+            "getReadHoldCount" => EvalValue::I32(l.readers.get(&tid).copied().unwrap_or(0)),
+            // `getWriteHoldCount`
+            _ => EvalValue::I32(if l.writer == Some(tid) { l.writes } else { 0 }),
+        })
+    })
+}
+
+class! {
+    READ_WRITE_LOCK = "Ljava/util/concurrent/locks/ReentrantReadWriteLock;" extends "Ljava/lang/Object;"
+        implements ["Ljava/util/concurrent/locks/ReadWriteLock;", "Ljava/io/Serializable;"];
+    new "()V" => rw_init;
+    new "(Z)V" => rw_init;
+    fn "readLock" "()Ljava/util/concurrent/locks/Lock;" => rw_call;
+    fn "writeLock" "()Ljava/util/concurrent/locks/Lock;" => rw_call;
+    fn "readLock" "()Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;" => rw_call;
+    fn "writeLock" "()Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;" => rw_call;
+    fn "isWriteLocked" | "isWriteLockedByCurrentThread" "()Z" => rw_call;
+    fn "getReadLockCount" | "getReadHoldCount" | "getWriteHoldCount" "()I" => rw_call;
+}
+
+fn rw_view_call(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    _: &str,
+    _: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let tid = ev.current_java_tid();
+    let (of, write) = with::<RwView, _>(h, |v| (std::rc::Rc::clone(&v.of), v.write))?;
+    if name == "unlock" {
+        let held = with::<RwLock, _>(&of, |l| {
+            if write {
+                if l.writer != Some(tid) {
+                    return false;
+                }
+                l.writes -= 1;
+                if l.writes == 0 {
+                    l.writer = None;
+                }
+                return true;
+            }
+            let Some(n) = l.readers.get_mut(&tid) else {
+                return false;
+            };
+            *n -= 1;
+            if *n == 0 {
+                l.readers.remove(&tid);
+            }
+            true
+        })?;
+        if !held {
+            return ev.throw_java("Ljava/lang/IllegalMonitorStateException;", None);
+        }
+        return void();
+    }
+    let taken = with::<RwLock, _>(&of, |l| {
+        let free = l.writer.is_none_or(|w| w == tid);
+        if write {
+            // A reader cannot upgrade: with its own read lock it would wait for itself.
+            if !free || (l.writer.is_none() && !l.readers.is_empty()) {
+                return false;
+            }
+            l.writer = Some(tid);
+            l.writes += 1;
+        } else {
+            if !free {
+                return false;
+            }
+            *l.readers.entry(tid).or_insert(0) += 1;
+        }
+        true
+    })?;
+    if name == "tryLock" {
+        return ret_bool(taken);
+    }
+    if !taken {
+        return refuse(Reason::Unmodelled, "waiting for a ReentrantReadWriteLock");
+    }
+    void()
+}
+
+class! {
+    READ_LOCK = "Ljava/util/concurrent/locks/ReentrantReadWriteLock$ReadLock;" extends "Ljava/lang/Object;"
+        implements ["Ljava/util/concurrent/locks/Lock;", "Ljava/io/Serializable;"];
+    fn "lock" | "lockInterruptibly" | "unlock" "()V" => rw_view_call;
+    fn "tryLock" "()Z" => rw_view_call;
+    fn "tryLock" "(JLjava/util/concurrent/TimeUnit;)Z" => rw_view_call;
+}
+
+class! {
+    WRITE_LOCK = "Ljava/util/concurrent/locks/ReentrantReadWriteLock$WriteLock;" extends "Ljava/lang/Object;"
+        implements ["Ljava/util/concurrent/locks/Lock;", "Ljava/io/Serializable;"];
+    fn "lock" | "lockInterruptibly" | "unlock" "()V" => rw_view_call;
+    fn "tryLock" "()Z" => rw_view_call;
+    fn "tryLock" "(JLjava/util/concurrent/TimeUnit;)Z" => rw_view_call;
+}
+
 // ---------------------------------------------------------------------------
 // TimeUnit
 // ---------------------------------------------------------------------------
@@ -1115,4 +1401,11 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &COUNT_DOWN_LATCH,
     &REENTRANT_LOCK,
     &TIME_UNIT,
+    &DEFAULT_THREAD_FACTORY,
+    &ARRAY_BLOCKING_QUEUE,
+    &LINKED_BLOCKING_DEQUE,
+    &SYNCHRONOUS_QUEUE,
+    &READ_WRITE_LOCK,
+    &READ_LOCK,
+    &WRITE_LOCK,
 ];

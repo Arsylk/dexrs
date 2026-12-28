@@ -13151,3 +13151,61 @@ fn inherited_statics_device_policy_and_named_uuids_answer() {
     )
     .expect("smali test ran");
 }
+
+const STARTUP_CLASSES_SMALI: &str = r#".class public Ltest/Startup;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 5
+    const-string v0, "(\\w+)=(\\d+)"
+    invoke-static {v0}, Ljava/util/regex/Pattern;->compile(Ljava/lang/String;)Ljava/util/regex/Pattern;
+    move-result-object v0
+    const-string v1, "a=1, bc=23"
+    invoke-virtual {v0, v1}, Ljava/util/regex/Pattern;->matcher(Ljava/lang/CharSequence;)Ljava/util/regex/Matcher;
+    move-result-object v0
+    const-string v1, "$2:$1"
+    invoke-virtual {v0, v1}, Ljava/util/regex/Matcher;->replaceAll(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+
+    new-instance v1, Ljava/util/concurrent/atomic/AtomicReferenceArray;
+    const/4 v2, 0x2
+    invoke-direct {v1, v2}, Ljava/util/concurrent/atomic/AtomicReferenceArray;-><init>(I)V
+    const/4 v2, 0x1
+    invoke-virtual {v1, v2, v0}, Ljava/util/concurrent/atomic/AtomicReferenceArray;->set(ILjava/lang/Object;)V
+    invoke-virtual {v1, v2}, Ljava/util/concurrent/atomic/AtomicReferenceArray;->get(I)Ljava/lang/Object;
+    move-result-object v0
+
+    new-instance v1, Ljava/util/concurrent/CopyOnWriteArrayList;
+    invoke-direct {v1}, Ljava/util/concurrent/CopyOnWriteArrayList;-><init>()V
+    invoke-virtual {v1, v0}, Ljava/util/concurrent/CopyOnWriteArrayList;->add(Ljava/lang/Object;)Z
+    invoke-virtual {v1, v0}, Ljava/util/concurrent/CopyOnWriteArrayList;->addIfAbsent(Ljava/lang/Object;)Z
+    invoke-static {}, Landroid/app/AppGlobals;->getInitialApplication()Landroid/app/Application;
+    move-result-object v0
+    invoke-static {v0}, Landroid/preference/PreferenceManager;->getDefaultSharedPreferences(Landroid/content/Context;)Landroid/content/SharedPreferences;
+    move-result-object v0
+    invoke-interface {v0}, Landroid/content/SharedPreferences;->getAll()Ljava/util/Map;
+    move-result-object v0
+    invoke-interface {v0}, Ljava/util/Map;->values()Ljava/util/Collection;
+    move-result-object v0
+    invoke-virtual {v1, v0}, Ljava/util/concurrent/CopyOnWriteArrayList;->addAll(Ljava/util/Collection;)Z
+    invoke-virtual {v1}, Ljava/lang/Object;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn classes_apps_need_at_startup_work_without_the_jvm() {
+    with_smali(&[("Startup.smali", STARTUP_CLASSES_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, "Ltest/Startup;", "run", "()Ljava/lang/String;");
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let rep = sess.call(&base_req(run, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "[1:a, 23:bc]"
+        );
+    })
+    .expect("smali test ran");
+}

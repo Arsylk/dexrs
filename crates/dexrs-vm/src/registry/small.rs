@@ -1,0 +1,1036 @@
+//! Small framework classes that apps use while they start: atomic arrays, `ClassValue`, the
+//! property getters of the boxes, and Android's value classes and registrations.
+
+use std::rc::Rc;
+
+use super::ClassDef;
+use super::NativeHandle;
+use super::builtins::make_native;
+use super::support::{Handled, IAE, IOOBE, NPE, arg, int, ret_bool, ret_int, void, with};
+use crate::android_sandbox::AndroidObj;
+use crate::eval::Evaluator;
+use crate::refusal::{EvalResult, Reason, refuse};
+use crate::value::{ArrData, BoxKind, EvalValue, Obj, ObjId};
+
+// ---------------------------------------------------------------------------
+// java.util.concurrent.atomic arrays
+// ---------------------------------------------------------------------------
+
+/// `AtomicReferenceArray`, `AtomicIntegerArray` and `AtomicLongArray`.
+#[derive(Debug)]
+pub struct AtomicArray {
+    class: &'static str,
+    items: Vec<EvalValue>,
+}
+
+native_object!(AtomicArray, s => s.class);
+
+fn atomic_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    desc: &str,
+    args: &[EvalValue],
+    class: &'static str,
+    zero: &EvalValue,
+) -> EvalResult<()> {
+    let items = if desc == "(I)V" {
+        let n = int(args, 1)?;
+        let Ok(n) = usize::try_from(n) else {
+            return ev.throw_java(
+                "Ljava/lang/NegativeArraySizeException;",
+                Some(&n.to_string()),
+            );
+        };
+        if n > dexrs_plugin::limits::limits().collection_items {
+            return refuse(Reason::Budget, "atomic array length");
+        }
+        vec![zero.clone(); n]
+    } else {
+        let a = arg(args, 1);
+        ev.array_len(&a)?;
+        match ev.heap.array_of(&a)?.map(|a| &a.data) {
+            Some(ArrData::L(v)) => v.clone(),
+            Some(ArrData::I(v)) => v.iter().map(|&n| EvalValue::I32(n)).collect(),
+            Some(ArrData::J(v)) => v.iter().map(|&n| EvalValue::I64(n)).collect(),
+            _ => return refuse(Reason::Unmodelled, "atomic array elements"),
+        }
+    };
+    ev.charge(1 + items.len() as u64 / 8)?;
+    ev.init_native_obj(recv, make_native(AtomicArray { class, items }))
+}
+
+/// Whether `compareAndSet` finds what it expects.
+fn same(a: &EvalValue, b: &EvalValue) -> bool {
+    match (a, b) {
+        (EvalValue::I32(a), EvalValue::I32(b)) => a == b,
+        (EvalValue::I64(a), EvalValue::I64(b)) => a == b,
+        (a, b) => super::builtins::same_reference(a, b),
+    }
+}
+
+fn atomic_call(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let len = with::<AtomicArray, _>(h, |a| a.items.len())?;
+    if name == "length" {
+        return ret_int(len as i32);
+    }
+    let i = int(args, 1)?;
+    let Some(at) = usize::try_from(i).ok().filter(|&i| i < len) else {
+        return ev.throw_java(IOOBE, Some(&format!("index {i}")));
+    };
+    let get = with::<AtomicArray, _>(h, |a| a.items.get(at).cloned())?.unwrap_or(EvalValue::Null);
+    let add = |by: i64| match &get {
+        EvalValue::I64(n) => EvalValue::I64(n.wrapping_add(by)),
+        n => EvalValue::I32(n.as_i32().unwrap_or(0).wrapping_add(by as i32)),
+    };
+    let by = |i: usize| match args.get(i) {
+        Some(EvalValue::I64(n)) => *n,
+        other => i64::from(other.and_then(EvalValue::as_i32).unwrap_or(0)),
+    };
+    let (new, out) = match name {
+        "get" | "getAcquire" | "getPlain" | "getOpaque" => return Ok(Some(get)),
+        "set" | "lazySet" | "setRelease" | "setPlain" | "setOpaque" => {
+            (args.get(2).cloned().unwrap_or(EvalValue::Null), None)
+        }
+        "getAndSet" => (args.get(2).cloned().unwrap_or(EvalValue::Null), Some(get)),
+        "getAndIncrement" => (add(1), Some(get.clone())),
+        "getAndDecrement" => (add(-1), Some(get.clone())),
+        "getAndAdd" => (add(by(2)), Some(get.clone())),
+        "incrementAndGet" => (add(1), Some(add(1))),
+        "decrementAndGet" => (add(-1), Some(add(-1))),
+        "addAndGet" => (add(by(2)), Some(add(by(2)))),
+        // `compareAndSet` and its weak forms
+        _ => {
+            if !same(&get, args.get(2).unwrap_or(&EvalValue::Null)) {
+                return ret_bool(false);
+            }
+            (
+                args.get(3).cloned().unwrap_or(EvalValue::Null),
+                Some(EvalValue::boolean(true)),
+            )
+        }
+    };
+    with::<AtomicArray, _>(h, |a| {
+        if let Some(slot) = a.items.get_mut(at) {
+            *slot = new;
+        }
+    })?;
+    Ok(out)
+}
+
+class! {
+    ATOMIC_REFERENCE_ARRAY = "Ljava/util/concurrent/atomic/AtomicReferenceArray;" extends "Ljava/lang/Object;"
+        implements ["Ljava/io/Serializable;"];
+    new "(I)V" => |ev, recv, d, a| atomic_init(ev, recv, d, a, ATOMIC_REFERENCE_ARRAY.desc, &EvalValue::Null);
+    new "([Ljava/lang/Object;)V" => |ev, recv, d, a| atomic_init(ev, recv, d, a, ATOMIC_REFERENCE_ARRAY.desc, &EvalValue::Null);
+    fn "length" "()I" => atomic_call;
+    fn "get" | "getAcquire" | "getPlain" | "getOpaque" "(I)Ljava/lang/Object;" => atomic_call;
+    fn "set" | "lazySet" | "setRelease" | "setPlain" | "setOpaque" "(ILjava/lang/Object;)V" => atomic_call;
+    fn "getAndSet" "(ILjava/lang/Object;)Ljava/lang/Object;" => atomic_call;
+    fn "compareAndSet" | "weakCompareAndSet" "(ILjava/lang/Object;Ljava/lang/Object;)Z" => atomic_call;
+}
+
+class! {
+    ATOMIC_INTEGER_ARRAY = "Ljava/util/concurrent/atomic/AtomicIntegerArray;" extends "Ljava/lang/Object;"
+        implements ["Ljava/io/Serializable;"];
+    new "(I)V" => |ev, recv, d, a| atomic_init(ev, recv, d, a, ATOMIC_INTEGER_ARRAY.desc, &EvalValue::I32(0));
+    new "([I)V" => |ev, recv, d, a| atomic_init(ev, recv, d, a, ATOMIC_INTEGER_ARRAY.desc, &EvalValue::I32(0));
+    fn "length" "()I" => atomic_call;
+    fn "get" | "getAndIncrement" | "getAndDecrement" | "incrementAndGet" | "decrementAndGet" "(I)I" => atomic_call;
+    fn "set" | "lazySet" "(II)V" => atomic_call;
+    fn "getAndSet" | "getAndAdd" | "addAndGet" "(II)I" => atomic_call;
+    fn "compareAndSet" | "weakCompareAndSet" "(III)Z" => atomic_call;
+}
+
+class! {
+    ATOMIC_LONG_ARRAY = "Ljava/util/concurrent/atomic/AtomicLongArray;" extends "Ljava/lang/Object;"
+        implements ["Ljava/io/Serializable;"];
+    new "(I)V" => |ev, recv, d, a| atomic_init(ev, recv, d, a, ATOMIC_LONG_ARRAY.desc, &EvalValue::I64(0));
+    new "([J)V" => |ev, recv, d, a| atomic_init(ev, recv, d, a, ATOMIC_LONG_ARRAY.desc, &EvalValue::I64(0));
+    fn "length" "()I" => atomic_call;
+    fn "get" | "getAndIncrement" | "getAndDecrement" | "incrementAndGet" | "decrementAndGet" "(I)J" => atomic_call;
+    fn "set" | "lazySet" "(IJ)V" => atomic_call;
+    fn "getAndSet" | "getAndAdd" | "addAndGet" "(IJ)J" => atomic_call;
+    fn "compareAndSet" | "weakCompareAndSet" "(IJJ)Z" => atomic_call;
+}
+
+// ---------------------------------------------------------------------------
+// Long.getLong, Integer.getInteger, Boolean.getBoolean
+// ---------------------------------------------------------------------------
+
+/// `Long.decode` and `Integer.decode`, `None` where they throw.
+fn decode(text: &str) -> Option<i64> {
+    let (negative, digits) = match text.as_bytes().first()? {
+        b'-' => (true, text.get(1..)?),
+        b'+' => (false, text.get(1..)?),
+        _ => (false, text),
+    };
+    let (radix, digits) = if let Some(d) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        (16, d)
+    } else if let Some(d) = digits.strip_prefix('#') {
+        (16, d)
+    } else if digits.len() > 1 && digits.starts_with('0') {
+        (8, digits.get(1..)?)
+    } else {
+        (10, digits)
+    };
+    if digits.starts_with(['-', '+']) {
+        return None;
+    }
+    let n = i128::from_str_radix(digits, radix).ok()?;
+    i64::try_from(if negative { -n } else { n }).ok()
+}
+
+/// `getLong(name[, default])` and the like: the value of a system property.
+fn property_number(
+    ev: &mut Evaluator<'_, '_>,
+    class: &str,
+    _: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    let name = arg(args, 0);
+    let empty = !name.is_null() && ev.units_of(&name)?.is_empty();
+    let value = if name.is_null() || empty {
+        EvalValue::Null
+    } else {
+        let get = "(Ljava/lang/String;)Ljava/lang/String;";
+        ev.nested(|ev| ev.dispatch_member("Ljava/lang/System;", "getProperty", get, true, &[name]))?
+            .unwrap_or(EvalValue::Null)
+    };
+    let text = if value.is_null() {
+        None
+    } else {
+        Some(String::from_utf16_lossy(&ev.units_of(&value)?))
+    };
+    if class == "Ljava/lang/Boolean;" {
+        return ret_bool(text.is_some_and(|t| t.eq_ignore_ascii_case("true")));
+    }
+    let long_class = class == "Ljava/lang/Long;";
+    let number = text
+        .and_then(|t| decode(&t))
+        .filter(|n| long_class || i32::try_from(*n).is_ok())
+        .or(match args.get(1) {
+            Some(EvalValue::I64(n)) => Some(*n),
+            Some(EvalValue::I32(n)) if desc.starts_with("(Ljava/lang/String;I)") => {
+                Some(i64::from(*n))
+            }
+            _ => None,
+        });
+    match number {
+        Some(n) => {
+            let kind = if long_class {
+                BoxKind::Long
+            } else {
+                BoxKind::Int
+            };
+            Ok(Some(EvalValue::Ref(ev.heap.alloc(Obj::Boxed(kind, n))?)))
+        }
+        None => Ok(Some(arg(args, 1))),
+    }
+}
+
+class! {
+    LONG = "Ljava/lang/Long;" extends "Ljava/lang/Number;" implements ["Ljava/lang/Comparable;"];
+    static "getLong" "(Ljava/lang/String;)Ljava/lang/Long;" => property_number;
+    static "getLong" "(Ljava/lang/String;J)Ljava/lang/Long;" => property_number;
+    static "getLong" "(Ljava/lang/String;Ljava/lang/Long;)Ljava/lang/Long;" => property_number;
+}
+
+class! {
+    INTEGER = "Ljava/lang/Integer;" extends "Ljava/lang/Number;" implements ["Ljava/lang/Comparable;"];
+    static "getInteger" "(Ljava/lang/String;)Ljava/lang/Integer;" => property_number;
+    static "getInteger" "(Ljava/lang/String;I)Ljava/lang/Integer;" => property_number;
+    static "getInteger" "(Ljava/lang/String;Ljava/lang/Integer;)Ljava/lang/Integer;" => property_number;
+}
+
+class! {
+    BOOLEAN = "Ljava/lang/Boolean;" extends "Ljava/lang/Object;" implements ["Ljava/lang/Comparable;", "Ljava/io/Serializable;"];
+    static "getBoolean" "(Ljava/lang/String;)Z" => property_number;
+}
+
+// ---------------------------------------------------------------------------
+// ClassValue
+// ---------------------------------------------------------------------------
+
+/// `ClassValue`: what `computeValue` gave for each class.
+#[derive(Debug, Default)]
+pub struct ClassValueObj(Vec<(Rc<str>, EvalValue)>);
+
+native_object!(ClassValueObj, _s => "Ljava/lang/ClassValue;");
+
+class! {
+    CLASS_VALUE = "Ljava/lang/ClassValue;" extends "Ljava/lang/Object;" implements [];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(ClassValueObj::default()))
+    };
+    fn "get" "(Ljava/lang/Class;)Ljava/lang/Object;" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        let EvalValue::Class(class) = arg(args, 1) else {
+            return ev.throw_java(NPE, None);
+        };
+        let known = |v: &mut ClassValueObj| v.0.iter().find(|e| e.0 == class).map(|e| e.1.clone());
+        if let Some(value) = with::<ClassValueObj, _>(h, known)? {
+            return Ok(Some(value));
+        }
+        let compute = "(Ljava/lang/Class;)Ljava/lang/Object;";
+        let of = EvalValue::Class(Rc::clone(&class));
+        let value = ev
+            .java_call(&EvalValue::Ref(id), "computeValue", compute, &[of])?
+            .unwrap_or(EvalValue::Null);
+        with::<ClassValueObj, _>(h, |v| v.0.push((class, value.clone())))?;
+        Ok(Some(value))
+    };
+    fn "remove" "(Ljava/lang/Class;)V" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        if let EvalValue::Class(class) = arg(args, 1) {
+            with::<ClassValueObj, _>(h, |v| v.0.retain(|e| e.0 != class))?;
+        }
+        void()
+    };
+}
+
+// ---------------------------------------------------------------------------
+// android.net
+// ---------------------------------------------------------------------------
+
+/// `NetworkRequest` and its builder: nothing reads what is requested, since no network changes.
+#[derive(Debug)]
+pub struct Request(&'static str);
+
+native_object!(Request, s => s.0);
+
+class! {
+    NETWORK_REQUEST = "Landroid/net/NetworkRequest;" extends "Ljava/lang/Object;" implements ["Landroid/os/Parcelable;"];
+}
+
+class! {
+    NETWORK_REQUEST_BUILDER = "Landroid/net/NetworkRequest$Builder;" extends "Ljava/lang/Object;" implements [];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Request(NETWORK_REQUEST_BUILDER.desc)))
+    };
+    fn "addCapability" | "removeCapability" | "addTransportType" | "removeTransportType"
+        "(I)Landroid/net/NetworkRequest$Builder;" => |ev, id, _, _, _, _| {
+        ev.charge(1)?;
+        Ok(Some(EvalValue::Ref(id)))
+    };
+    fn "clearCapabilities" "()Landroid/net/NetworkRequest$Builder;" => |ev, id, _, _, _, _| {
+        ev.charge(1)?;
+        Ok(Some(EvalValue::Ref(id)))
+    };
+    fn "build" "()Landroid/net/NetworkRequest;" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        ev.alloc_native(make_native(Request(NETWORK_REQUEST.desc))).map(Some)
+    };
+}
+
+class! {
+    /// For what apps derive from it. `ConnectivityManager` never calls it: the network stays.
+    NETWORK_CALLBACK = "Landroid/net/ConnectivityManager$NetworkCallback;" extends "Ljava/lang/Object;" implements [];
+    new "()V" => |ev, _, _, _| ev.charge(1);
+    new "(I)V" => |ev, _, _, _| ev.charge(1);
+}
+
+// ---------------------------------------------------------------------------
+// android.content, android.os, android.app
+// ---------------------------------------------------------------------------
+
+/// `IntentFilter`: its actions, categories and data schemes.
+#[derive(Debug, Default)]
+pub struct Filter {
+    actions: Vec<String>,
+    categories: Vec<String>,
+    schemes: Vec<String>,
+    priority: i32,
+}
+
+native_object!(Filter, _s => "Landroid/content/IntentFilter;");
+
+fn filter_call(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    if desc.starts_with("(Ljava/lang/String;)") {
+        let text = String::from_utf16_lossy(&ev.units_of(&arg(args, 1))?);
+        return with::<Filter, _>(h, |f| {
+            let list = if name.ends_with("Action") {
+                &mut f.actions
+            } else if name.ends_with("Category") {
+                &mut f.categories
+            } else {
+                &mut f.schemes
+            };
+            let known = list.contains(&text);
+            if name.starts_with("has") {
+                return Some(EvalValue::boolean(known));
+            }
+            if !known {
+                list.push(text);
+            }
+            None
+        });
+    }
+    match name {
+        "getAction" => {
+            let i = int(args, 1)?;
+            let action =
+                with::<Filter, _>(h, |f| f.actions.get(usize::try_from(i).ok()?).cloned())?;
+            match action {
+                Some(a) => ev.alloc_str(&a).map(Some),
+                None => ev.throw_java("Ljava/lang/ArrayIndexOutOfBoundsException;", None),
+            }
+        }
+        "setPriority" => {
+            let n = int(args, 1)?;
+            with::<Filter, _>(h, |f| f.priority = n)?;
+            void()
+        }
+        "countActions" => ret_int(with::<Filter, _>(h, |f| f.actions.len())? as i32),
+        "countCategories" => ret_int(with::<Filter, _>(h, |f| f.categories.len())? as i32),
+        _ => ret_int(with::<Filter, _>(h, |f| f.priority)?),
+    }
+}
+
+class! {
+    INTENT_FILTER = "Landroid/content/IntentFilter;" extends "Ljava/lang/Object;" implements ["Landroid/os/Parcelable;"];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Filter::default()))
+    };
+    new "(Ljava/lang/String;)V" => |ev, recv, _, args| {
+        let action = String::from_utf16_lossy(&ev.units_of(&arg(args, 1))?);
+        ev.init_native_obj(recv, make_native(Filter { actions: vec![action], ..Filter::default() }))
+    };
+    fn "addAction" | "addCategory" | "addDataScheme" "(Ljava/lang/String;)V" => filter_call;
+    fn "hasAction" | "hasCategory" | "hasDataScheme" "(Ljava/lang/String;)Z" => filter_call;
+    fn "getAction" "(I)Ljava/lang/String;" => filter_call;
+    fn "countActions" | "countCategories" | "getPriority" "()I" => filter_call;
+    fn "setPriority" "(I)V" => filter_call;
+}
+
+/// `ResultReceiver`, whose subclass takes the result.
+#[derive(Debug)]
+pub struct Receiver;
+
+native_object!(Receiver, _s => "Landroid/os/ResultReceiver;");
+
+class! {
+    RESULT_RECEIVER = "Landroid/os/ResultReceiver;" extends "Ljava/lang/Object;" implements ["Landroid/os/Parcelable;"];
+    new "(Landroid/os/Handler;)V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Receiver))
+    };
+    fn "send" "(ILandroid/os/Bundle;)V" => |ev, id, _, _, _, args| {
+        let rest = args.get(1..).unwrap_or(&[]).to_vec();
+        ev.java_call(&EvalValue::Ref(id), "onReceiveResult", "(ILandroid/os/Bundle;)V", &rest)
+    };
+    fn "onReceiveResult" "(ILandroid/os/Bundle;)V" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        void()
+    };
+}
+
+/// `FileObserver`: no other process changes files, so it has no events.
+#[derive(Debug)]
+pub struct Observer;
+
+native_object!(Observer, _s => "Landroid/os/FileObserver;");
+
+fn observer_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    _: &str,
+    _: &[EvalValue],
+) -> EvalResult<()> {
+    ev.charge(1)?;
+    ev.init_native_obj(recv, make_native(Observer))
+}
+
+class! {
+    FILE_OBSERVER = "Landroid/os/FileObserver;" extends "Ljava/lang/Object;" implements [];
+    new "(Ljava/lang/String;)V" => observer_init;
+    new "(Ljava/lang/String;I)V" => observer_init;
+    new "(Ljava/io/File;)V" => observer_init;
+    new "(Ljava/io/File;I)V" => observer_init;
+    fn "startWatching" | "stopWatching" | "finalize" "()V" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        void()
+    };
+}
+
+/// `NotificationChannel`; `NotificationManager` keeps the ones an app creates.
+#[derive(Clone, Debug)]
+pub struct Channel {
+    pub(crate) id: String,
+    name: EvalValue,
+    importance: i32,
+    description: EvalValue,
+}
+
+native_object!(Channel, _s => "Landroid/app/NotificationChannel;");
+
+class! {
+    NOTIFICATION_CHANNEL = "Landroid/app/NotificationChannel;" extends "Ljava/lang/Object;" implements ["Landroid/os/Parcelable;"];
+    new "(Ljava/lang/String;Ljava/lang/CharSequence;I)V" => |ev, recv, _, args| {
+        let id = String::from_utf16_lossy(&ev.units_of(&arg(args, 1))?);
+        let importance = int(args, 3)?;
+        ev.init_native_obj(recv, make_native(Channel {
+            id,
+            name: arg(args, 2),
+            importance,
+            description: EvalValue::Null,
+        }))
+    };
+    fn "getId" "()Ljava/lang/String;" => |ev, _, h, _, _, _| {
+        let id = with::<Channel, _>(h, |c| c.id.clone())?;
+        ev.alloc_str(&id).map(Some)
+    };
+    fn "getName" "()Ljava/lang/CharSequence;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        Ok(Some(with::<Channel, _>(h, |c| c.name.clone())?))
+    };
+    fn "getDescription" "()Ljava/lang/String;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        Ok(Some(with::<Channel, _>(h, |c| c.description.clone())?))
+    };
+    fn "getImportance" "()I" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        ret_int(with::<Channel, _>(h, |c| c.importance)?)
+    };
+    fn "setDescription" "(Ljava/lang/String;)V" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        with::<Channel, _>(h, |c| c.description = arg(args, 1))?;
+        void()
+    };
+    fn "setImportance" "(I)V" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let n = int(args, 1)?;
+        with::<Channel, _>(h, |c| c.importance = n)?;
+        void()
+    };
+    fn "setShowBadge" | "enableLights" | "enableVibration" | "setBypassDnd" "(Z)V" => channel_setting;
+    fn "setLightColor" | "setLockscreenVisibility" "(I)V" => channel_setting;
+    fn "setVibrationPattern" "([J)V" => channel_setting;
+    fn "setGroup" "(Ljava/lang/String;)V" => channel_setting;
+    fn "setSound" "(Landroid/net/Uri;Landroid/media/AudioAttributes;)V" => channel_setting;
+}
+
+/// How a notification looks and sounds, which nothing here shows.
+fn channel_setting(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    _: &NativeHandle,
+    _: &str,
+    _: &str,
+    _: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    void()
+}
+
+impl Evaluator<'_, '_> {
+    /// The members of `NotificationManager` about channels.
+    pub(crate) fn notification_channel_call(
+        &mut self,
+        name: &str,
+        args: &[EvalValue],
+    ) -> Option<Handled> {
+        let work: fn(&mut Self, &EvalValue) -> Handled = match name {
+            "createNotificationChannel" => |ev, a| {
+                let Some(h) = ev.native_of::<Channel>(a) else {
+                    return refuse(Reason::Unmodelled, "notification channel");
+                };
+                let id = with::<Channel, _>(&h, |c| c.id.clone())?;
+                if let Some(sb) = &mut ev.sandbox {
+                    // An existing channel keeps what the user may have set.
+                    sb.android.channels.entry(id).or_insert_with(|| a.clone());
+                }
+                void()
+            },
+            "createNotificationChannels" => |ev, a| {
+                for c in ev.coll_items(a)? {
+                    ev.notification_channel_call(
+                        "createNotificationChannel",
+                        &[EvalValue::Null, c],
+                    )
+                    .unwrap_or_else(void)?;
+                }
+                void()
+            },
+            "getNotificationChannel" | "deleteNotificationChannel" => {
+                let delete = name.starts_with("delete");
+                let id = args.get(1)?.clone();
+                return Some((|| {
+                    let id = String::from_utf16_lossy(&self.units_of(&id)?);
+                    let Some(sb) = &mut self.sandbox else {
+                        return Ok(Some(EvalValue::Null));
+                    };
+                    if delete {
+                        sb.android.channels.remove(&id);
+                        return void();
+                    }
+                    Ok(Some(
+                        sb.android
+                            .channels
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or(EvalValue::Null),
+                    ))
+                })());
+            }
+            "getNotificationChannels" => |ev, _| {
+                let all = ev.sandbox.as_ref().map_or_else(Vec::new, |sb| {
+                    sb.android.channels.values().cloned().collect()
+                });
+                ev.new_list(all).map(Some)
+            },
+            _ => return None,
+        };
+        Some(self.charge(1).and_then(|()| work(self, &arg(args, 1))))
+    }
+
+    /// `SharedPreferences.getAll()`.
+    pub(crate) fn all_preferences(&mut self, file: &str) -> Handled {
+        use crate::android_sandbox::PrefValue;
+        let entries = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.android.prefs.get(file).cloned())
+            .unwrap_or_default();
+        let map = self.java_new("Ljava/util/HashMap;", "()V", &[])?;
+        for (key, value) in entries {
+            let key = self.alloc_str(&key)?;
+            let mut boxed =
+                |kind, bits| self.heap.alloc(Obj::Boxed(kind, bits)).map(EvalValue::Ref);
+            let value = match value {
+                PrefValue::Int(n) => boxed(BoxKind::Int, i64::from(n))?,
+                PrefValue::Long(n) => boxed(BoxKind::Long, n)?,
+                PrefValue::Float(bits) => boxed(BoxKind::Float, i64::from(bits))?,
+                PrefValue::Bool(b) => boxed(BoxKind::Boolean, i64::from(b))?,
+                PrefValue::String(s) => self.alloc_str(&s)?,
+                PrefValue::StringSet(items) => {
+                    let set = self.java_new("Ljava/util/HashSet;", "()V", &[])?;
+                    for item in items {
+                        let item = self.alloc_str(&item)?;
+                        self.java_call(&set, "add", "(Ljava/lang/Object;)Z", &[item])?;
+                    }
+                    set
+                }
+            };
+            let h = self.map_of_mut(&map)?;
+            self.map_put(&h, key, value)?;
+        }
+        Ok(Some(map))
+    }
+}
+
+/// `Settings.Secure.getUriFor(name)` and its siblings.
+fn settings_uri(
+    ev: &mut Evaluator<'_, '_>,
+    class: &str,
+    _: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    let name = String::from_utf16_lossy(&ev.units_of(&arg(args, 0))?);
+    let table = if class.contains("Secure") {
+        "secure"
+    } else if class.contains("Global") {
+        "global"
+    } else {
+        "system"
+    };
+    ev.alloc_android_obj(
+        "Landroid/net/Uri;",
+        AndroidObj::Uri(format!("content://settings/{table}/{name}")),
+    )
+    .map(Some)
+}
+
+class! {
+    SETTINGS_SECURE = "Landroid/provider/Settings$Secure;" extends "Landroid/provider/Settings$NameValueTable;" implements [];
+    static "getUriFor" "(Ljava/lang/String;)Landroid/net/Uri;" => settings_uri;
+}
+
+class! {
+    SETTINGS_GLOBAL = "Landroid/provider/Settings$Global;" extends "Landroid/provider/Settings$NameValueTable;" implements [];
+    static "getUriFor" "(Ljava/lang/String;)Landroid/net/Uri;" => settings_uri;
+}
+
+class! {
+    SETTINGS_SYSTEM = "Landroid/provider/Settings$System;" extends "Landroid/provider/Settings$NameValueTable;" implements [];
+    static "getUriFor" "(Ljava/lang/String;)Landroid/net/Uri;" => settings_uri;
+}
+
+class! {
+    PREFERENCE_MANAGER = "Landroid/preference/PreferenceManager;" extends "Ljava/lang/Object;" implements [];
+    static "getDefaultSharedPreferences" "(Landroid/content/Context;)Landroid/content/SharedPreferences;" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        let file = format!("{}_preferences", ev.effective_package_name());
+        ev.alloc_android_obj("Landroid/content/SharedPreferences;", AndroidObj::SharedPrefs(file)).map(Some)
+    };
+    static "getDefaultSharedPreferencesName" "(Landroid/content/Context;)Ljava/lang/String;" => |ev, _, _, _, _| {
+        let file = format!("{}_preferences", ev.effective_package_name());
+        ev.alloc_str(&file).map(Some)
+    };
+}
+
+class! {
+    WEB_VIEW = "Landroid/webkit/WebView;" extends "Landroid/widget/AbsoluteLayout;" implements [];
+    static "setDataDirectorySuffix" "(Ljava/lang/String;)V" => |ev, _, _, _, args| {
+        if ev.units_of(&arg(args, 0))?.contains(&u16::from(b'/')) {
+            return ev.throw_java(IAE, Some("Suffix contains a path separator"));
+        }
+        void()
+    };
+}
+
+/// The app-op of each runtime permission.
+const PERMISSION_OPS: &[(&str, &str)] = &[
+    ("ACCESS_COARSE_LOCATION", "coarse_location"),
+    ("ACCESS_FINE_LOCATION", "fine_location"),
+    ("READ_CONTACTS", "read_contacts"),
+    ("WRITE_CONTACTS", "write_contacts"),
+    ("READ_CALL_LOG", "read_call_log"),
+    ("WRITE_CALL_LOG", "write_call_log"),
+    ("READ_CALENDAR", "read_calendar"),
+    ("WRITE_CALENDAR", "write_calendar"),
+    ("CALL_PHONE", "call_phone"),
+    ("READ_SMS", "read_sms"),
+    ("RECEIVE_SMS", "receive_sms"),
+    ("RECEIVE_MMS", "receive_mms"),
+    ("RECEIVE_WAP_PUSH", "receive_wap_push"),
+    ("SEND_SMS", "send_sms"),
+    ("CAMERA", "camera"),
+    ("RECORD_AUDIO", "record_audio"),
+    ("READ_PHONE_STATE", "read_phone_state"),
+    ("READ_PHONE_NUMBERS", "read_phone_numbers"),
+    ("ADD_VOICEMAIL", "add_voicemail"),
+    ("USE_SIP", "use_sip"),
+    ("PROCESS_OUTGOING_CALLS", "process_outgoing_calls"),
+    ("BODY_SENSORS", "body_sensors"),
+    ("READ_EXTERNAL_STORAGE", "read_external_storage"),
+    ("WRITE_EXTERNAL_STORAGE", "write_external_storage"),
+    ("SYSTEM_ALERT_WINDOW", "system_alert_window"),
+    ("WRITE_SETTINGS", "write_settings"),
+    ("PACKAGE_USAGE_STATS", "get_usage_stats"),
+    ("REQUEST_INSTALL_PACKAGES", "request_install_packages"),
+];
+
+class! {
+    APP_OPS_MANAGER = "Landroid/app/AppOpsManager;" extends "Ljava/lang/Object;" implements [];
+    static "permissionToOp" "(Ljava/lang/String;)Ljava/lang/String;" => |ev, _, _, _, args| {
+        let permission = String::from_utf16_lossy(&ev.units_of(&arg(args, 0))?);
+        let Some(name) = permission.strip_prefix("android.permission.") else {
+            return Ok(Some(EvalValue::Null));
+        };
+        match PERMISSION_OPS.iter().find(|p| p.0 == name) {
+            Some((_, op)) => ev.alloc_str(&format!("android:{op}")).map(Some),
+            // Permissions granted at install have none.
+            None if matches!(name, "INTERNET" | "ACCESS_NETWORK_STATE" | "ACCESS_WIFI_STATE" | "WAKE_LOCK"
+                | "VIBRATE" | "RECEIVE_BOOT_COMPLETED" | "FOREGROUND_SERVICE") => Ok(Some(EvalValue::Null)),
+            None => refuse(Reason::Unmodelled, "AppOpsManager.permissionToOp of this permission"),
+        }
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+/// `Configuration` of the device profile: an upright phone by day.
+#[derive(Debug)]
+pub struct Config {
+    /// What `setLocale` set.
+    locale: Option<EvalValue>,
+}
+
+native_object!(Config, _s => "Landroid/content/res/Configuration;");
+
+fn config_field(
+    ev: &mut Evaluator<'_, '_>,
+    h: &NativeHandle,
+    name: &str,
+    _: &str,
+) -> EvalResult<Option<EvalValue>> {
+    ev.charge(1)?;
+    let (width, height, dpi) = ev.policy.sandbox.device.screen();
+    let dp = |px: u16| EvalValue::I32(i32::from(px) * 160 / i32::from(dpi.max(1)));
+    Ok(Some(match name {
+        "locale" => {
+            return match with::<Config, _>(h, |c| c.locale.clone())? {
+                Some(set) => Ok(Some(set)),
+                None => ev.locale_now(),
+            };
+        }
+        "fontScale" => EvalValue::float(1.0),
+        // ORIENTATION_PORTRAIT, UI_MODE_TYPE_NORMAL | UI_MODE_NIGHT_NO
+        "orientation" => EvalValue::I32(1),
+        "uiMode" => EvalValue::I32(0x11),
+        "densityDpi" => EvalValue::I32(i32::from(dpi)),
+        "screenWidthDp" | "smallestScreenWidthDp" => dp(width),
+        _ => dp(height),
+    }))
+}
+
+class! {
+    CONFIGURATION = "Landroid/content/res/Configuration;" extends "Ljava/lang/Object;"
+        implements ["Landroid/os/Parcelable;", "Ljava/lang/Comparable;"];
+    iget "locale" "Ljava/util/Locale;" => config_field;
+    iget "fontScale" "F" => config_field;
+    iget "orientation" "I" => config_field;
+    iget "uiMode" "I" => config_field;
+    iget "densityDpi" "I" => config_field;
+    iget "screenWidthDp" "I" => config_field;
+    iget "screenHeightDp" "I" => config_field;
+    iget "smallestScreenWidthDp" "I" => config_field;
+    fn "getLocales" "()Landroid/os/LocaleList;" => |ev, _, h, _, _, _| {
+        match with::<Config, _>(h, |c| c.locale.clone())? {
+            Some(set) => ev.alloc_native(make_native(Locales(vec![set]))).map(Some),
+            None => locale_list(ev),
+        }
+    };
+    fn "setLocale" "(Ljava/util/Locale;)V" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let locale = arg(args, 1);
+        with::<Config, _>(h, |c| c.locale = (!locale.is_null()).then_some(locale))?;
+        void()
+    };
+    fn "getLayoutDirection" "()I" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        ret_int(0)
+    };
+    fn "isNightModeActive" "()Z" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        ret_bool(false)
+    };
+}
+
+/// `LocaleList`: the locales, most wanted first.
+#[derive(Debug)]
+pub struct Locales(Vec<EvalValue>);
+
+native_object!(Locales, _s => "Landroid/os/LocaleList;");
+
+fn locale_list(ev: &mut Evaluator<'_, '_>) -> Handled {
+    let now = ev.locale_now()?.unwrap_or(EvalValue::Null);
+    ev.alloc_native(make_native(Locales(vec![now]))).map(Some)
+}
+
+class! {
+    LOCALE_LIST = "Landroid/os/LocaleList;" extends "Ljava/lang/Object;" implements ["Landroid/os/Parcelable;"];
+    new "([Ljava/util/Locale;)V" => |ev, recv, _, args| {
+        let a = arg(args, 1);
+        ev.array_len(&a)?;
+        let list = match ev.heap.array_of(&a)?.map(|a| &a.data) {
+            Some(ArrData::L(v)) => v.clone(),
+            _ => return refuse(Reason::Unmodelled, "LocaleList array"),
+        };
+        ev.init_native_obj(recv, make_native(Locales(list)))
+    };
+    static "getDefault" | "getAdjustedDefault" "()Landroid/os/LocaleList;" => |ev, _, _, _, _| locale_list(ev);
+    static "getEmptyLocaleList" "()Landroid/os/LocaleList;" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        ev.alloc_native(make_native(Locales(Vec::new()))).map(Some)
+    };
+    fn "get" "(I)Ljava/util/Locale;" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let i = int(args, 1)?;
+        let locale = with::<Locales, _>(h, |l| l.0.get(usize::try_from(i).ok()?).cloned())?;
+        Ok(Some(locale.unwrap_or(EvalValue::Null)))
+    };
+    fn "size" "()I" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        ret_int(with::<Locales, _>(h, |l| l.0.len())? as i32)
+    };
+    fn "isEmpty" "()Z" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        ret_bool(with::<Locales, _>(h, |l| l.0.is_empty())?)
+    };
+    fn "toLanguageTags" "()Ljava/lang/String;" => |ev, _, h, _, _, _| {
+        let mut out = Vec::new();
+        for locale in with::<Locales, _>(h, |l| l.0.clone())? {
+            let tag = ev
+                .java_call(&locale, "toLanguageTag", "()Ljava/lang/String;", &[])?
+                .unwrap_or(EvalValue::Null);
+            if !out.is_empty() {
+                out.push(u16::from(b','));
+            }
+            out.extend_from_slice(&ev.units_of(&tag)?);
+        }
+        ev.new_units(out).map(Some)
+    };
+}
+
+/// `StrictMode.ThreadPolicy` and `VmPolicy` with their builders: nothing here is slow enough to
+/// report.
+#[derive(Debug)]
+pub struct Policy(&'static str);
+
+native_object!(Policy, s => s.0);
+
+const THREAD_POLICY: &str = "Landroid/os/StrictMode$ThreadPolicy;";
+const VM_POLICY: &str = "Landroid/os/StrictMode$VmPolicy;";
+
+fn thread_policy(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    _: &str,
+    desc: &str,
+    _: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let class = if desc.ends_with("VmPolicy;") {
+        VM_POLICY
+    } else {
+        THREAD_POLICY
+    };
+    ev.alloc_native(make_native(Policy(class))).map(Some)
+}
+
+class! {
+    STRICT_MODE = "Landroid/os/StrictMode;" extends "Ljava/lang/Object;" implements [];
+    static "getThreadPolicy" | "allowThreadDiskReads" | "allowThreadDiskWrites" "()Landroid/os/StrictMode$ThreadPolicy;" => thread_policy;
+    static "getVmPolicy" "()Landroid/os/StrictMode$VmPolicy;" => thread_policy;
+    static "setThreadPolicy" "(Landroid/os/StrictMode$ThreadPolicy;)V" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        void()
+    };
+    static "setVmPolicy" "(Landroid/os/StrictMode$VmPolicy;)V" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        void()
+    };
+}
+
+fn policy_builder(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    _: &NativeHandle,
+    _: &str,
+    _: &str,
+    _: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    Ok(Some(EvalValue::Ref(id)))
+}
+
+class! {
+    THREAD_POLICY_BUILDER = "Landroid/os/StrictMode$ThreadPolicy$Builder;" extends "Ljava/lang/Object;" implements [];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Policy(THREAD_POLICY_BUILDER.desc)))
+    };
+    new "(Landroid/os/StrictMode$ThreadPolicy;)V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Policy(THREAD_POLICY_BUILDER.desc)))
+    };
+    fn "detectAll" | "permitAll" | "penaltyLog" | "penaltyDeath" | "penaltyDialog" | "penaltyDropBox"
+        | "penaltyFlashScreen" | "penaltyDeathOnNetwork" | "detectDiskReads" | "detectDiskWrites"
+        | "detectNetwork" | "detectCustomSlowCalls" | "detectResourceMismatches" | "permitDiskReads"
+        | "permitDiskWrites" | "permitNetwork" | "permitCustomSlowCalls"
+        "()Landroid/os/StrictMode$ThreadPolicy$Builder;" => policy_builder;
+    fn "build" "()Landroid/os/StrictMode$ThreadPolicy;" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        ev.alloc_native(make_native(Policy(THREAD_POLICY))).map(Some)
+    };
+}
+
+class! {
+    VM_POLICY_BUILDER = "Landroid/os/StrictMode$VmPolicy$Builder;" extends "Ljava/lang/Object;" implements [];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Policy(VM_POLICY_BUILDER.desc)))
+    };
+    new "(Landroid/os/StrictMode$VmPolicy;)V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Policy(VM_POLICY_BUILDER.desc)))
+    };
+    fn "detectAll" | "penaltyLog" | "penaltyDeath" | "penaltyDropBox" | "detectActivityLeaks"
+        | "detectLeakedClosableObjects" | "detectLeakedSqlLiteObjects" | "detectFileUriExposure"
+        | "detectLeakedRegistrationObjects" | "detectCleartextNetwork" | "detectNonSdkApiUsage"
+        | "permitNonSdkApiUsage"
+        "()Landroid/os/StrictMode$VmPolicy$Builder;" => policy_builder;
+    fn "build" "()Landroid/os/StrictMode$VmPolicy;" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        ev.alloc_native(make_native(Policy(VM_POLICY))).map(Some)
+    };
+}
+
+class! {
+    TRACE = "Landroid/os/Trace;" extends "Ljava/lang/Object;" implements [];
+    static "beginSection" "(Ljava/lang/String;)V" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        void()
+    };
+    static "endSection" "()V" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        void()
+    };
+    static "isEnabled" "()Z" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        ret_bool(false)
+    };
+}
+
+class! {
+    /// Without a current context, as when an app starts, `glGetString` has nothing to tell.
+    GLES20 = "Landroid/opengl/GLES20;" extends "Ljava/lang/Object;" implements [];
+    static "glGetString" "(I)Ljava/lang/String;" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        Ok(Some(EvalValue::Null))
+    };
+}
+
+/// `Resources.getConfiguration()`.
+pub(crate) fn configuration(ev: &mut Evaluator<'_, '_>) -> Handled {
+    ev.charge(1)?;
+    ev.alloc_native(make_native(Config { locale: None }))
+        .map(Some)
+}
+
+pub static ALL_CLASSES: &[&ClassDef] = &[
+    &ATOMIC_REFERENCE_ARRAY,
+    &ATOMIC_INTEGER_ARRAY,
+    &ATOMIC_LONG_ARRAY,
+    &LONG,
+    &INTEGER,
+    &BOOLEAN,
+    &CLASS_VALUE,
+    &NETWORK_REQUEST,
+    &NETWORK_REQUEST_BUILDER,
+    &NETWORK_CALLBACK,
+    &INTENT_FILTER,
+    &RESULT_RECEIVER,
+    &FILE_OBSERVER,
+    &NOTIFICATION_CHANNEL,
+    &SETTINGS_SECURE,
+    &SETTINGS_GLOBAL,
+    &SETTINGS_SYSTEM,
+    &PREFERENCE_MANAGER,
+    &WEB_VIEW,
+    &APP_OPS_MANAGER,
+    &CONFIGURATION,
+    &LOCALE_LIST,
+    &STRICT_MODE,
+    &THREAD_POLICY_BUILDER,
+    &VM_POLICY_BUILDER,
+    &GLES20,
+    &TRACE,
+];

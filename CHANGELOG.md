@@ -2,6 +2,21 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [Unreleased]
+
+### Added
+
+- `java.util.regex.Pattern` and `Matcher`, and the regex members of `String`, run in dexrs itself with ICU's rules. What it cannot decide as Android would goes to the JVM helper or is refused.
+- `AtomicReferenceArray`, `AtomicIntegerArray`, `AtomicLongArray`, `EnumMap`, `WeakHashMap`, `CopyOnWriteArrayList`, `CopyOnWriteArraySet`, `ConcurrentLinkedQueue`, `ConcurrentLinkedDeque`, `ArrayBlockingQueue`, `LinkedBlockingDeque`, `SynchronousQueue`, `ReentrantReadWriteLock`, `ClassValue`, `Collections.newSetFromMap`, `Executors.defaultThreadFactory`, `Long.getLong`, `Integer.getInteger`, `Boolean.getBoolean`, `Locale.setDefault`; an app's own subclasses of `AbstractCollection` and `AbstractList`.
+- `FileObserver`, `NetworkRequest`, `NetworkCallback`, `IntentFilter`, `ResultReceiver`, `NotificationChannel`, `Configuration`, `LocaleList`, `StrictMode`, `Trace`, default `SharedPreferences`, `SharedPreferences.getAll`, dimension resources, `AppOpsManager.permissionToOp`, `WebView.setDataDirectorySuffix`.
+
+### Fixes
+
+- `AtomicReference.compareAndSet(null, x)` could fail when it should succeed, and code that retries looped until the fuel was used up.
+- `clone()` of an array through `Object`, which `values()` of an enum uses, works.
+- `dexrs unpack` reports the first phase that failed. It said `void` when only a later phase was fine.
+- A missing member of a modelled class is in `missing_env`. The refusal only said "object for session".
+
 ## [0.11.1] - 2026-12-28
 
 Bug fixes for apps whose native code has several threads. **Use runidbg from [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg), tag `bridge-v4.1`.** Tag `bridge-v4` still works with this version, but has the first bug below.

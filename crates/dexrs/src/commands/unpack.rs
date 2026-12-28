@@ -467,10 +467,13 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                     stack_trace: report.response.stack_trace.clone(),
                     fuel_used: report.response.fuel_used,
                 });
-                last_status = report.response.status;
-                last_threw_class = report.response.threw_class;
-                last_threw_message = report.response.threw_message;
-                last_refusal = report.response.refusal;
+                // The first phase that fails is the result of the run.
+                if !matches!(last_status, EvalStatus::Refused | EvalStatus::Threw) {
+                    last_status = report.response.status;
+                    last_threw_class = report.response.threw_class;
+                    last_threw_message = report.response.threw_message;
+                    last_refusal = report.response.refusal;
+                }
                 merge_missing_env(&mut acc_missing_env, report.missing_env);
                 merge_artifacts(&mut acc_artifacts, report.artifacts);
                 merge_events(&mut acc_events, report.events);

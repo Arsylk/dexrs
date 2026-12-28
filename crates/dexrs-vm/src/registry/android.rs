@@ -179,6 +179,63 @@ pub(crate) fn resource_scalar(
     refuse(Reason::Unmodelled, "a cycle of resource references")
 }
 
+/// `Resources.getDimension(I)`, `getDimensionPixelSize(I)`, `getDimensionPixelOffset(I)`.
+pub(crate) fn resource_dimension(
+    ev: &mut Evaluator<'_, '_>,
+    name: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let mut cur = int(args, 1)? as u32;
+    let dpi = f32::from(ev.policy.sandbox.device.screen().2);
+    // `android.R.dimen.app_icon_size`: the framework's own table is not part of an APK.
+    if cur == 0x0105_0000 {
+        let px = 48.0 * dpi / 160.0;
+        return Ok(Some(if name == "getDimension" {
+            EvalValue::float(px)
+        } else {
+            EvalValue::I32(px as i32)
+        }));
+    }
+    for _ in 0..20 {
+        let Some(value) = ev.resource(cur).and_then(|r| r.value) else {
+            return ev.throw_java(NOT_FOUND, Some(&format!("Resource ID #0x{cur:x}")));
+        };
+        let next = value
+            .strip_prefix("@0x")
+            .and_then(|h| u32::from_str_radix(h, 16).ok());
+        if let Some(next) = next {
+            cur = next;
+            continue;
+        }
+        let split = value
+            .find(|c: char| c.is_ascii_alphabetic())
+            .unwrap_or(value.len());
+        let (number, unit) = value.split_at(split);
+        let scale = match unit {
+            "dp" | "dip" | "sp" => dpi / 160.0,
+            "px" => 1.0,
+            "pt" => dpi / 72.0,
+            "in" => dpi,
+            "mm" => dpi / 25.4,
+            _ => return refuse(Reason::Unmodelled, "dimension resource"),
+        };
+        let Ok(number) = number.parse::<f32>() else {
+            return refuse(Reason::Unmodelled, "dimension resource");
+        };
+        let px = number * scale;
+        return Ok(Some(match name {
+            "getDimension" => EvalValue::float(px),
+            "getDimensionPixelOffset" => EvalValue::I32(px as i32),
+            _ => EvalValue::I32(match px.round() as i32 {
+                0 if px != 0.0 => px.signum() as i32,
+                n => n,
+            }),
+        }));
+    }
+    refuse(Reason::Unmodelled, "a cycle of resource references")
+}
+
 const NOT_FOUND: &str = "Landroid/content/res/Resources$NotFoundException;";
 
 pub static ALL_CLASSES: &[&ClassDef] = &[&FILE, &DEX_PATH_LIST, &BROADCAST_RECEIVER];

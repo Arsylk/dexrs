@@ -274,6 +274,10 @@ pub(crate) struct AndroidSandboxState {
     /// read-only Android/zygote defaults). Packers stash values here (e.g. a decrypted class
     /// prefix) that native code later reads back through `System.getProperty`.
     pub system_properties: BTreeMap<String, String>,
+    /// What `Locale.setDefault` set.
+    pub locale: Option<EvalValue>,
+    /// The notification channels the app created, by id.
+    pub channels: BTreeMap<String, EvalValue>,
     /// Native libraries loaded via `System.loadLibrary` / `System.load` in this session.
     pub loaded_libs: BTreeSet<String>,
     /// Cumulative Android JSON nodes accounted in this sandbox session.
@@ -1016,8 +1020,30 @@ impl Evaluator<'_, '_> {
         if recv.is_null() {
             return None;
         }
-        if class.starts_with('[') && name == "clone" && desc == "()Ljava/lang/Object;" {
+        if name == "clone"
+            && desc == "()Ljava/lang/Object;"
+            && (class.starts_with('[')
+                || (class == "Ljava/lang/Object;"
+                    && self.heap.array_of(recv).is_ok_and(|a| a.is_some())))
+        {
             return Some(self.clone_array(recv));
+        }
+
+        // The names with a `$` in a program depend on attributes the class may not have.
+        if class == "Ljava/lang/Class;" && name == "getCanonicalName" {
+            if let EvalValue::Class(cls) = recv {
+                let name = jdk::stack::binary_class_name(cls);
+                if cls.starts_with('L') && !name.contains('$') {
+                    return Some(
+                        self.charge(1)
+                            .and_then(|()| self.alloc_str(&name).map(Some)),
+                    );
+                }
+            }
+        }
+
+        if class == "Ljava/lang/String;" {
+            return crate::registry::regex::string_member(self, name, desc, args);
         }
 
         // Class.getClassLoader() delegates to the coherent singleton app ClassLoader
@@ -1190,6 +1216,15 @@ impl Evaluator<'_, '_> {
                 return Some(self.handle_get_string_res(args));
             }
             match (name, desc) {
+                ("getConfiguration", "()Landroid/content/res/Configuration;") => {
+                    return Some(crate::registry::small::configuration(self));
+                }
+                ("getDimensionPixelSize" | "getDimensionPixelOffset", "(I)I")
+                | ("getDimension", "(I)F") => {
+                    return Some(crate::registry::android::resource_dimension(
+                        self, name, args,
+                    ));
+                }
                 (
                     "getResourceName"
                     | "getResourcePackageName"

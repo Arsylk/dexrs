@@ -120,6 +120,14 @@ impl Evaluator<'_, '_> {
         }
     }
 
+    /// Checks that `v` is a class or another object; `null` throws.
+    pub(crate) fn object_id_or_class(&mut self, v: &EvalValue) -> EvalResult<()> {
+        if !matches!(v, EvalValue::Class(_)) {
+            self.object_id(v)?;
+        }
+        Ok(())
+    }
+
     /// Enters a model that may call another: bounds the native recursion a chain of wrapped
     /// objects would otherwise drive.
     pub(crate) fn nested<T>(

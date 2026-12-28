@@ -104,7 +104,10 @@ pub mod lang;
 pub mod maps;
 pub mod nio;
 pub mod os;
+pub mod regex;
+pub(crate) mod regex_engine;
 pub mod scanner;
+pub mod small;
 pub(crate) mod support;
 pub mod thread;
 pub(crate) mod throwable;
@@ -245,6 +248,8 @@ static MODULES: &[&[&ClassDef]] = &[
     zip::ALL_CLASSES,
     crypto::ALL_CLASSES,
     nio::ALL_CLASSES,
+    regex::ALL_CLASSES,
+    small::ALL_CLASSES,
 ];
 
 /// Indexed, read-only registry built once from the modules' `ALL_CLASSES`.

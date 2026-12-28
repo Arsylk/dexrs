@@ -169,7 +169,17 @@ impl Evaluator<'_, '_> {
                     let aid = self.policy.sandbox.device.android_id();
                     return Some(self.charge(1).and_then(|()| self.alloc_str(aid).map(Some)));
                 }
-                None
+                match key.as_str() {
+                    "default_input_method" | "enabled_input_methods" => {
+                        let ime = "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME";
+                        Some(self.charge(1).and_then(|()| self.alloc_str(ime).map(Some)))
+                    }
+                    // Not set on a phone whose user changed nothing.
+                    "enabled_accessibility_services" | "always_on_vpn_app" => {
+                        Some(self.charge(1).map(|()| Some(EvalValue::Null)))
+                    }
+                    _ => None,
+                }
             }
             (
                 "Ljava/util/concurrent/ConcurrentHashMap;",
@@ -481,6 +491,9 @@ impl Evaluator<'_, '_> {
                         _ => refuse(Reason::Unmodelled, "SystemProperties.getBoolean default"),
                     }
                 })())
+            }
+            ("Ljava/lang/System;", "getSecurityManager", "()Ljava/lang/SecurityManager;") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::Null)))
             }
             ("Ljava/lang/System;", "currentTimeMillis", "()J") => Some((|| {
                 self.charge(1)?;
@@ -847,6 +860,10 @@ impl Evaluator<'_, '_> {
                 "registerActivityLifecycleCallbacks" | "unregisterActivityLifecycleCallbacks",
                 "(Landroid/app/Application$ActivityLifecycleCallbacks;)V",
             ) => Some(self.charge(1).map(|()| None)),
+            (
+                "registerComponentCallbacks" | "unregisterComponentCallbacks",
+                "(Landroid/content/ComponentCallbacks;)V",
+            ) => Some(self.charge(1).map(|()| None)),
             ("attachBaseContext", "(Landroid/content/Context;)V") => {
                 let base = args.get(1).cloned();
                 Some((|| {
@@ -1002,6 +1019,9 @@ impl Evaluator<'_, '_> {
                     )
                     .map(Some)
                 })())
+            }
+            ("getMainLooper", "()Landroid/os/Looper;") => {
+                self.try_android_static_call("Landroid/os/Looper;", name, desc, &[])
             }
             ("getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;") => {
                 let svc_arg = args.get(1)?.clone();
@@ -1411,6 +1431,10 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
         match (name, desc) {
+            ("getAll", "()Ljava/util/Map;") => {
+                let file = pref_name.to_owned();
+                Some(self.charge(1).and_then(|()| self.all_preferences(&file)))
+            }
             ("edit", "()Landroid/content/SharedPreferences$Editor;") => {
                 let pname = pref_name.to_owned();
                 Some(self.charge(1).and_then(|()| {

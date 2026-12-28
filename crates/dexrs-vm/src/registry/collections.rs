@@ -114,6 +114,74 @@ impl Evaluator<'_, '_> {
         self.alloc_native(make_native(Order::Reverse(cmp.clone())))
     }
 
+    /// A member an app's subclass of `AbstractCollection` or `AbstractList` inherits.
+    fn skeleton_call(
+        &mut self,
+        id: ObjId,
+        list: bool,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Handled {
+        self.charge(1)?;
+        let (this, a) = (EvalValue::Ref(id), arg(args, 1));
+        // What the subclass has to define itself.
+        if matches!(name, "size" | "get") || (name == "iterator" && !list) {
+            return refuse(Reason::Unmodelled, "abstract collection member");
+        }
+        if matches!(name, "add" | "set") || (name == "remove" && desc.starts_with("(I)")) {
+            if name == "add" && list && desc == "(Ljava/lang/Object;)Z" {
+                let at = EvalValue::I32(self.java_call_int(&this, "size", "()I", &[])?);
+                self.java_call(&this, "add", "(ILjava/lang/Object;)V", &[at, a])?;
+                return ret_bool(true);
+            }
+            return self.throw_java(UNSUPPORTED, None);
+        }
+        if name == "addAll" && desc.starts_with("(Ljava/util/Collection;)") {
+            let mut changed = false;
+            for x in self.coll_items(&a)? {
+                changed |= self.java_call_int(&this, "add", "(Ljava/lang/Object;)Z", &[x])? != 0;
+            }
+            return ret_bool(changed);
+        }
+        if !matches!(
+            name,
+            "isEmpty"
+                | "contains"
+                | "containsAll"
+                | "toArray"
+                | "forEach"
+                | "toString"
+                | "hashCode"
+                | "equals"
+                | "indexOf"
+                | "lastIndexOf"
+                | "iterator"
+                | "listIterator"
+        ) || (!list && matches!(name, "hashCode" | "equals"))
+        {
+            return refuse(Reason::Unmodelled, "inherited collection member");
+        }
+        let items = if list {
+            let n = self.java_call_int(&this, "size", "()I", &[])?;
+            if n as usize > limits().collection_items {
+                return refuse(Reason::Budget, "collection item limit exceeded");
+            }
+            (0..n)
+                .map(|i| {
+                    let at = [EvalValue::I32(i)];
+                    let x = self.java_call(&this, "get", "(I)Ljava/lang/Object;", &at)?;
+                    Ok(x.unwrap_or(EvalValue::Null))
+                })
+                .collect::<EvalResult<Vec<_>>>()?
+        } else {
+            self.iterate(&this)?
+        };
+        // The rest reads the elements only, as any list does.
+        let copy = self.new_list(items)?;
+        self.java_call(&copy, name, desc, args.get(1..).unwrap_or(&[]))
+    }
+
     /// The handle of collection `v` with any unmodifiable wrappers taken off.
     fn coll_of(&mut self, v: &EvalValue) -> EvalResult<Option<NativeHandle>> {
         self.object_id(v)?;
@@ -383,7 +451,7 @@ impl Evaluator<'_, '_> {
 
     /// `ArrayDeque` holds no null.
     fn deque_null(&mut self, h: &NativeHandle, x: &EvalValue) -> EvalResult<()> {
-        if x.is_null() && with::<Coll, _>(h, |c| c.class == "Ljava/util/ArrayDeque;")? {
+        if x.is_null() && with::<Coll, _>(h, |c| no_nulls(c.class))? {
             return self.throw_java(NPE, None);
         }
         Ok(())
@@ -635,6 +703,9 @@ fn coll_basic(
     desc: &str,
     args: &[EvalValue],
 ) -> Handled {
+    if let Ok(list) = with::<Skeleton, _>(h, |s| s.0 == "Ljava/util/AbstractList;") {
+        return ev.skeleton_call(id, list, name, desc, args);
+    }
     ev.charge(1)?;
     let this = EvalValue::Ref(id);
     let a = arg(args, 1);
@@ -750,11 +821,14 @@ fn coll_basic(
 fn coll_to_array(
     ev: &mut Evaluator<'_, '_>,
     id: ObjId,
-    _: &NativeHandle,
-    _: &str,
+    h: &NativeHandle,
+    name: &str,
     desc: &str,
     args: &[EvalValue],
 ) -> Handled {
+    if let Ok(list) = with::<Skeleton, _>(h, |s| s.0 == "Ljava/util/AbstractList;") {
+        return ev.skeleton_call(id, list, name, desc, args);
+    }
     ev.charge(1)?;
     let items = ev.coll_items(&EvalValue::Ref(id))?;
     if desc == "()[Ljava/lang/Object;" {
@@ -793,9 +867,12 @@ fn coll_object(
     id: ObjId,
     h: &NativeHandle,
     name: &str,
-    _: &str,
+    desc: &str,
     args: &[EvalValue],
 ) -> Handled {
+    if let Ok(list) = with::<Skeleton, _>(h, |s| s.0 == "Ljava/util/AbstractList;") {
+        return ev.skeleton_call(id, list, name, desc, args);
+    }
     ev.charge(1)?;
     let this = EvalValue::Ref(id);
     let target = ev.coll_of(&this)?.unwrap_or_else(|| std::rc::Rc::clone(h));
@@ -879,6 +956,9 @@ fn iterator(
     desc: &str,
     args: &[EvalValue],
 ) -> Handled {
+    if let Ok(list) = with::<Skeleton, _>(h, |s| s.0 == "Ljava/util/AbstractList;") {
+        return ev.skeleton_call(id, list, name, desc, args);
+    }
     ev.charge(1)?;
     let this = EvalValue::Ref(id);
     let mods = ev.coll_mods(&this)?;
@@ -915,6 +995,10 @@ fn iterator(
 
 class! {
     ABSTRACT_COLLECTION = "Ljava/util/AbstractCollection;" extends "Ljava/lang/Object;" implements ["Ljava/util/Collection;"];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Skeleton("Ljava/util/AbstractCollection;")))
+    };
     fn "size" "()I" => coll_basic;
     fn "isEmpty" "()Z" => coll_basic;
     fn "contains" | "add" | "remove" "(Ljava/lang/Object;)Z" => coll_basic;
@@ -953,11 +1037,14 @@ fn index(ev: &mut Evaluator<'_, '_>, v: &EvalValue, i: i32, extra: usize) -> Eva
 fn list_call(
     ev: &mut Evaluator<'_, '_>,
     id: ObjId,
-    _: &NativeHandle,
+    h: &NativeHandle,
     name: &str,
     desc: &str,
     args: &[EvalValue],
 ) -> Handled {
+    if let Ok(list) = with::<Skeleton, _>(h, |s| s.0 == "Ljava/util/AbstractList;") {
+        return ev.skeleton_call(id, list, name, desc, args);
+    }
     ev.charge(1)?;
     let this = EvalValue::Ref(id);
     match name {
@@ -1064,6 +1151,10 @@ fn list_call(
 
 class! {
     ABSTRACT_LIST = "Ljava/util/AbstractList;" extends "Ljava/util/AbstractCollection;" implements ["Ljava/util/List;"];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Skeleton("Ljava/util/AbstractList;")))
+    };
     fn "get" | "remove" "(I)Ljava/lang/Object;" => list_call;
     fn "set" "(ILjava/lang/Object;)Ljava/lang/Object;" => list_call;
     fn "add" "(ILjava/lang/Object;)V" => list_call;
@@ -1087,7 +1178,7 @@ fn list_init(
     ev.charge(1)?;
     let items = if desc == "(Ljava/util/Collection;)V" {
         let items = ev.coll_items(&arg(args, 1))?;
-        if class == "Ljava/util/ArrayDeque;" && items.iter().any(EvalValue::is_null) {
+        if no_nulls(class) && items.iter().any(EvalValue::is_null) {
             return ev.throw_java(NPE, None);
         }
         items
@@ -1120,6 +1211,134 @@ class! {
     fn "trimToSize" "()V" => list_call;
     fn "clone" "()Ljava/lang/Object;" => coll_basic;
 }
+
+const LINKED_QUEUE: &str = "Ljava/util/concurrent/ConcurrentLinkedQueue;";
+const LINKED_DEQUE: &str = "Ljava/util/concurrent/ConcurrentLinkedDeque;";
+
+/// Whether adding null to a `class` throws.
+fn no_nulls(class: &str) -> bool {
+    matches!(
+        class,
+        "Ljava/util/ArrayDeque;" | LINKED_QUEUE | LINKED_DEQUE
+    )
+}
+
+class! {
+    CONCURRENT_LINKED_QUEUE = "Ljava/util/concurrent/ConcurrentLinkedQueue;" extends "Ljava/util/AbstractCollection;"
+        implements ["Ljava/util/Queue;", "Ljava/io/Serializable;"];
+    new "()V" => |ev, recv, desc, args| list_init(ev, recv, desc, args, LINKED_QUEUE);
+    new "(Ljava/util/Collection;)V" => |ev, recv, desc, args| list_init(ev, recv, desc, args, LINKED_QUEUE);
+    fn "offer" "(Ljava/lang/Object;)Z" => deque_call;
+    fn "element" | "remove" | "poll" | "peek" "()Ljava/lang/Object;" => deque_call;
+    fn "iterator" "()Ljava/util/Iterator;" => snapshot;
+}
+
+class! {
+    CONCURRENT_LINKED_DEQUE = "Ljava/util/concurrent/ConcurrentLinkedDeque;" extends "Ljava/util/AbstractCollection;"
+        implements ["Ljava/util/Deque;", "Ljava/io/Serializable;"];
+    new "()V" => |ev, recv, desc, args| list_init(ev, recv, desc, args, LINKED_DEQUE);
+    new "(Ljava/util/Collection;)V" => |ev, recv, desc, args| list_init(ev, recv, desc, args, LINKED_DEQUE);
+    fn "addFirst" | "addLast" | "push" "(Ljava/lang/Object;)V" => deque_call;
+    fn "offer" | "offerFirst" | "offerLast" | "removeFirstOccurrence" | "removeLastOccurrence" "(Ljava/lang/Object;)Z" => deque_call;
+    fn "getFirst" | "getLast" | "element" | "remove" | "removeFirst" | "removeLast" | "pop" | "poll"
+        | "pollFirst" | "pollLast" | "peek" | "peekFirst" | "peekLast" "()Ljava/lang/Object;" => deque_call;
+    fn "iterator" "()Ljava/util/Iterator;" => snapshot;
+}
+
+const COW_LIST: &str = "Ljava/util/concurrent/CopyOnWriteArrayList;";
+const COW_SET: &str = "Ljava/util/concurrent/CopyOnWriteArraySet;";
+
+/// The iterator of the copy-on-write collections: over the elements there are now.
+fn snapshot(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    _: &NativeHandle,
+    name: &str,
+    _: &str,
+    _: &[EvalValue],
+) -> Handled {
+    let items = ev.coll_items(&EvalValue::Ref(id))?;
+    let all = ev.new_coll(
+        "Ljava/util/Collections$UnmodifiableRandomAccessList;",
+        Kind::Frozen(items),
+    )?;
+    let ty = if name == "iterator" {
+        "Iterator"
+    } else {
+        "ListIterator"
+    };
+    ev.java_call(&all, name, &format!("()Ljava/util/{ty};"), &[])
+}
+
+fn add_absent(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    _: &NativeHandle,
+    _: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let (this, x) = (EvalValue::Ref(id), arg(args, 1));
+    if ev.coll_contains(&this, &x)? {
+        return ret_bool(false);
+    }
+    ret_bool(ev.coll_add(&this, x)?)
+}
+
+class! {
+    COPY_ON_WRITE_LIST = "Ljava/util/concurrent/CopyOnWriteArrayList;" extends "Ljava/util/AbstractList;"
+        implements ["Ljava/util/List;", "Ljava/util/RandomAccess;", "Ljava/lang/Cloneable;", "Ljava/io/Serializable;"];
+    new "()V" => |ev, recv, desc, args| list_init(ev, recv, desc, args, COW_LIST);
+    new "(Ljava/util/Collection;)V" => |ev, recv, desc, args| list_init(ev, recv, desc, args, COW_LIST);
+    new "([Ljava/lang/Object;)V" => |ev, recv, _, args| {
+        let a = arg(args, 1);
+        ev.array_len(&a)?;
+        let items = match ev.heap.array_of(&a)?.map(|a| &a.data) {
+            Some(ArrData::L(v)) => v.clone(),
+            _ => return refuse(Reason::Unmodelled, "CopyOnWriteArrayList array"),
+        };
+        ev.init_native_obj(recv, make_native(Coll::new(COW_LIST, Kind::List(items.into()))))
+    };
+    fn "iterator" "()Ljava/util/Iterator;" => snapshot;
+    fn "listIterator" "()Ljava/util/ListIterator;" => snapshot;
+    fn "addIfAbsent" "(Ljava/lang/Object;)Z" => add_absent;
+    fn "clone" "()Ljava/lang/Object;" => coll_basic;
+}
+
+class! {
+    COPY_ON_WRITE_SET = "Ljava/util/concurrent/CopyOnWriteArraySet;" extends "Ljava/util/AbstractSet;" implements ["Ljava/io/Serializable;"];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Coll::new(COW_SET, Kind::List(VecDeque::new()))))
+    };
+    new "(Ljava/util/Collection;)V" => |ev, recv, _, args| {
+        let items = ev.coll_items(&arg(args, 1))?;
+        ev.init_native_obj(recv, make_native(Coll::new(COW_SET, Kind::List(VecDeque::new()))))?;
+        for x in items {
+            if !ev.coll_contains(recv, &x)? {
+                ev.coll_add(recv, x)?;
+            }
+        }
+        Ok(())
+    };
+    fn "add" "(Ljava/lang/Object;)Z" => add_absent;
+    fn "addAll" "(Ljava/util/Collection;)Z" => |ev, id, h, _, _, args| {
+        let mut changed = false;
+        for x in ev.coll_items(&arg(args, 1))? {
+            let added = add_absent(ev, id, h, "", "", &[EvalValue::Null, x])?;
+            changed |= matches!(added, Some(EvalValue::I32(1)));
+        }
+        ret_bool(changed)
+    };
+    fn "iterator" "()Ljava/util/Iterator;" => snapshot;
+}
+
+/// What an app's own `AbstractCollection` or `AbstractList` answers through its overrides.
+#[derive(Debug)]
+pub struct Skeleton(&'static str);
+
+native_object!(Skeleton, s => s.0);
 
 class! {
     VECTOR = "Ljava/util/Vector;" extends "Ljava/util/AbstractList;"
@@ -1706,6 +1925,10 @@ class! {
 }
 
 class! {
+    SET_FROM_MAP = "Ljava/util/Collections$SetFromMap;" extends "Ljava/util/AbstractSet;" implements ["Ljava/io/Serializable;"];
+}
+
+class! {
     SINGLETON_SET = "Ljava/util/Collections$SingletonSet;" extends "Ljava/util/AbstractSet;" implements ["Ljava/io/Serializable;"];
 }
 
@@ -2042,6 +2265,15 @@ class! {
     static "singleton" "(Ljava/lang/Object;)Ljava/util/Set;" => constant;
     static "singletonMap" "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Map;" => constant;
     static "nCopies" "(ILjava/lang/Object;)Ljava/util/List;" => constant;
+    static "newSetFromMap" "(Ljava/util/Map;)Ljava/util/Set;" => |ev, _, _, _, args| {
+        ev.charge(1)?;
+        let map = arg(args, 0);
+        let h = ev.map_of(&map)?;
+        if self::map(&h, |m| m.len())? != 0 {
+            return ev.throw_java(IAE, Some("Map is non-empty"));
+        }
+        ev.new_coll("Ljava/util/Collections$SetFromMap;", Kind::Set { map, view: false }).map(Some)
+    };
     static "unmodifiableList" | "synchronizedList" "(Ljava/util/List;)Ljava/util/List;" => wrapper;
     static "unmodifiableMap" | "synchronizedMap" "(Ljava/util/Map;)Ljava/util/Map;" => wrapper;
     static "unmodifiableSet" | "synchronizedSet" "(Ljava/util/Set;)Ljava/util/Set;" => wrapper;
@@ -2194,6 +2426,11 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &IMMUTABLE_LIST,
     &EMPTY_SET,
     &SINGLETON_SET,
+    &SET_FROM_MAP,
+    &COPY_ON_WRITE_LIST,
+    &CONCURRENT_LINKED_QUEUE,
+    &CONCURRENT_LINKED_DEQUE,
+    &COPY_ON_WRITE_SET,
     &KEY_SET_VIEW,
     &ORDER,
     &COMPARATOR,

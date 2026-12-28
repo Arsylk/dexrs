@@ -2399,6 +2399,8 @@ impl Evaluator<'_, '_> {
     ) -> Option<EvalResult<Option<EvalValue>>> {
         let recv = args.first()?.clone();
         match (name, desc) {
+            // Nothing is drawn.
+            ("setTheme", "(I)V") => Some(self.charge(1).map(|()| None)),
             ("setOuterContext", "(Landroid/content/Context;)V") => {
                 let outer = args.get(1)?.clone();
                 Some((|| {
@@ -3020,11 +3022,23 @@ impl Evaluator<'_, '_> {
             "Landroid/hardware/SensorManager;" | "Landroid/hardware/SystemSensorManager;" => {
                 self.try_sensor_manager_call(name, desc, args)
             }
+            // `dalvik.vm.heapgrowthlimit` and `heapsize` of phones with this much memory.
+            "Landroid/app/ActivityManager;"
+                if matches!(name, "getMemoryClass" | "getLargeMemoryClass") =>
+            {
+                let mb = if name == "getMemoryClass" { 256 } else { 512 };
+                Some(self.charge(1).map(|()| Some(EvalValue::I32(mb))))
+            }
             "Landroid/app/ActivityManager;" => self.try_activity_manager_call(name, desc, args),
             "Landroid/net/ConnectivityManager;" => {
                 self.try_connectivity_manager_call(name, desc, args)
             }
             "Landroid/telephony/TelephonyManager;" => self.try_telephony_manager_call(name, desc),
+            "Landroid/app/NotificationManager;"
+                if name.contains("NotificationChannel") && !name.contains("Group") =>
+            {
+                self.notification_channel_call(name, args)
+            }
             "Landroid/app/NotificationManager;" => match (name, desc.ends_with(")V")) {
                 (
                     "notify"
@@ -3033,6 +3047,7 @@ impl Evaluator<'_, '_> {
                     | "createNotificationChannel"
                     | "createNotificationChannels"
                     | "createNotificationChannelGroup"
+                    | "createNotificationChannelGroups"
                     | "deleteNotificationChannel"
                     | "deleteNotificationChannelGroup",
                     true,
@@ -4118,6 +4133,14 @@ impl Evaluator<'_, '_> {
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
         match (name, desc) {
+            // The network does not change, so that no callback has anything to report.
+            (
+                "registerNetworkCallback"
+                | "registerDefaultNetworkCallback"
+                | "requestNetwork"
+                | "unregisterNetworkCallback",
+                _,
+            ) if desc.ends_with(")V") => Some(self.charge(1).map(|()| None)),
             ("getActiveNetwork", "()Landroid/net/Network;") => {
                 Some(self.charge(1).and_then(|()| {
                     self.alloc_android_obj(
