@@ -25,19 +25,26 @@ use crate::value::EvalValue;
 /// `0xffc00000` in release builds. A select on the integer bits is not folded that way.
 #[must_use]
 pub fn canon_f32(v: f32) -> f32 {
-    f32::from_bits(if v.is_nan() { 0x7fc0_0000 } else { v.to_bits() })
+    let bits = std::hint::black_box(v.to_bits());
+    f32::from_bits(if bits & 0x7fff_ffff > 0x7f80_0000 {
+        0x7fc0_0000
+    } else {
+        bits
+    })
 }
 
 /// `v`, or the canonical NaN when it is a NaN.
 ///
-/// The choice is made on the bits, for the reason [`canon_f32`] gives: on the `f64` itself an
-/// optimised build kept `0xfff8000000000000` for `Math.sqrt(-1.0)`.
+/// The choice is made on opaque bits, for the reason [`canon_f32`] gives: an optimised build
+/// kept `0xfff8000000000000` for `Math.sqrt(-1.0)`, on the `f64` itself and, at `opt-level` 2,
+/// on bits it knew to come from the square root.
 #[must_use]
 pub fn canon_f64(v: f64) -> f64 {
-    f64::from_bits(if v.is_nan() {
+    let bits = std::hint::black_box(v.to_bits());
+    f64::from_bits(if bits & (u64::MAX >> 1) > 0x7ff0_0000_0000_0000 {
         0x7ff8_0000_0000_0000
     } else {
-        v.to_bits()
+        bits
     })
 }
 

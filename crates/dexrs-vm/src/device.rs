@@ -190,7 +190,7 @@ const PIXEL_8_PRO: Device = Device {
     base_os: "",
     security_patch: "2024-08-05",
     android_release: "14",
-    sdk_int: 34,
+    sdk_int: 37,
     first_sdk_int: 34,
     build_time_secs: 1_719_515_836,
     build_date: "Thu Jun 27 19:17:16 UTC 2024",
