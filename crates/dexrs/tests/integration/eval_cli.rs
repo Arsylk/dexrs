@@ -3575,8 +3575,11 @@ package pkg;
 public class Demo {
     private static final Object TOKEN = new Object();
 
+    public static int negative() { return -2; }
+
     // Called from native code, and calls native code again before it returns.
     public static String dexPrefix() {
+        if (nativeTwice(0) != -2) return "bad signed JNI result";
         return "FROM_DEX" + nativeTwice(21) + ":";
     }
 
@@ -3621,8 +3624,10 @@ public class Demo {
 #include <string.h>
 
 static jint native_twice(JNIEnv *env, jclass cls, jint n) {
-    (void)env;
-    (void)cls;
+    if (n == 0) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, cls, "negative", "()I");
+        return (*env)->CallStaticIntMethod(env, cls, mid);
+    }
     return n * 2;
 }
 

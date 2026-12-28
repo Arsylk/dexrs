@@ -626,6 +626,8 @@ function decodeWireToJniValue(w, forNativeArg) {
 
 function decodeNativeReturn(retVal, retSig, d0BitsStr) {
   if (!retSig || retSig === "V") return { t: "void" };
+  // X0 can contain a sign-extended jint. Narrow before Number rounds away its low bits.
+  if (typeof retVal === "bigint" && "ZBSCI".includes(retSig)) retVal = BigInt.asUintN(32, retVal);
   if (retSig === "Z") return { t: "bool", v: (Number(retVal) & 1) !== 0 };
   if (retSig === "B") return { t: "byte", v: (Number(retVal) << 24) >> 24 };
   if (retSig === "S") return { t: "short", v: (Number(retVal) << 16) >> 16 };
