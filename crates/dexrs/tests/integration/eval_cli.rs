@@ -3442,8 +3442,77 @@ public class Worker {
     static int result;
     static native int start();
     static native int currentTid();
-    public static int javaTid() { return android.os.Process.myTid(); }
-    public static void callback(int tid) {
+    static native int lockTwice();
+    static native void awaitDirectly(CountDownLatch latch);
+    public static int directWait() throws Exception {
+        System.loadLibrary("worker");
+        entered = new CountDownLatch(0);
+        new Peer().start();
+        awaitDirectly(ready);
+        return ready.getCount() == 0 ? 42 : -9;
+    }
+    public static int nativeStall() {
+        System.loadLibrary("worker");
+        return lockTwice();
+    }
+    static CountDownLatch entered, ack;
+    static boolean stall;
+    static class Peer extends Thread {
+        public void run() {
+            try {
+                entered.await();
+                Thread.sleep(10);
+                ready.countDown();
+            } catch (InterruptedException ignored) {}
+        }
+    }
+    public static int javaTid() throws Exception {
+        if (stall) ready.await();
+        if (entered != null && ack == null) {
+            entered.countDown();
+            // A sandbox clock read consumes 1 ms before either wait starts.
+            long before = System.currentTimeMillis() + 1;
+            if (ready.await(5, TimeUnit.MILLISECONDS)) return -4;
+            if (System.currentTimeMillis() - before != 5) return -5;
+            if (!ready.await(100, TimeUnit.MILLISECONDS)) return -6;
+            if (System.currentTimeMillis() - before != 10) return -7;
+        }
+        return android.os.Process.myTid();
+    }
+    public static int waitInCallback() {
+        System.loadLibrary("worker");
+        entered = new CountDownLatch(1);
+        new Peer().start();
+        return currentTid() == android.os.Process.myTid() ? 42 : -8;
+    }
+    public static int stalled() {
+        System.loadLibrary("worker");
+        stall = true;
+        return currentTid();
+    }
+    public static int returnDuringCallback() throws Exception {
+        return workerWait(true);
+    }
+    public static int workerWait() throws Exception {
+        return workerWait(false);
+    }
+    private static int workerWait(boolean early) throws Exception {
+        System.loadLibrary("worker");
+        entered = new CountDownLatch(1);
+        ack = new CountDownLatch(1);
+        caller = Thread.currentThread();
+        start();
+        entered.await();
+        ack.countDown();
+        if (early) return 42;
+        ready.await();
+        return result;
+    }
+    public static void callback(int tid) throws Exception {
+        if (ack != null) {
+            entered.countDown();
+            ack.await();
+        }
         if (Thread.currentThread() != caller && local.get() == null &&
             android.os.Process.myTid() == tid && currentTid() == tid &&
             android.os.Process.myTid() == tid) result = 42;
@@ -3489,6 +3558,16 @@ static jint start(JNIEnv *env, jclass cls) {
     if (pthread_create(&thread, NULL, worker, NULL)) return -1;
     return gettid();
 }
+static void await_directly(JNIEnv *env, jclass cls, jobject latch) {
+    jclass type = (*env)->GetObjectClass(env, latch);
+    jmethodID mid = (*env)->GetMethodID(env, type, "await", "()V");
+    (*env)->CallVoidMethod(env, latch, mid);
+}
+static jint lock_twice(JNIEnv *env, jclass cls) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    return pthread_mutex_lock(&lock);
+}
 static jint current(JNIEnv *env, jclass cls) {
     jmethodID mid = (*env)->GetStaticMethodID(env, cls, "javaTid", "()I");
     jint nested = (*env)->CallStaticIntMethod(env, cls, mid);
@@ -3502,8 +3581,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *v, void *reserved) {
     JNINativeMethod methods[] = {
         {"start", "()I", (void *)start},
         {"currentTid", "()I", (void *)current},
+        {"lockTwice", "()I", (void *)lock_twice},
+        {"awaitDirectly", "(Ljava/util/concurrent/CountDownLatch;)V", (void *)await_directly},
     };
-    if ((*env)->RegisterNatives(env, cls, methods, 2)) return JNI_ERR;
+    if ((*env)->RegisterNatives(env, cls, methods, sizeof(methods) / sizeof(methods[0]))) return JNI_ERR;
     return JNI_VERSION_1_6;
 }
 "#,
@@ -3530,27 +3611,64 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *v, void *reserved) {
         ]),
     )
     .unwrap();
-    let run = dexrs([
-        "eval",
-        apk.to_str().unwrap(),
-        "--runidbg-path",
-        cli.to_str().unwrap(),
-        "--method",
-        "Lpkg/Worker;->run()I",
-        "--json",
-        "--no-jdk-helper",
-    ]);
-    assert_eq!(run.code, 0, "{} {}", run.stdout, run.stderr);
-    let parsed = dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap();
-    assert_eq!(
-        parsed
-            .get("value")
-            .and_then(|v| dexrs_plugin::WireValue::from_json(v).ok()),
-        Some(dexrs_plugin::WireValue::Int(42)),
-        "{} {}",
-        run.stdout,
-        run.stderr
-    );
+    let evaluate = |method: &str| {
+        let run = dexrs([
+            "eval",
+            apk.to_str().unwrap(),
+            "--runidbg-path",
+            cli.to_str().unwrap(),
+            "--method",
+            method,
+            "--json",
+            "--no-jdk-helper",
+        ]);
+        assert_eq!(run.code, 0, "{} {}", run.stdout, run.stderr);
+        dexrs_plugin::json::JsonValue::parse_compact(run.stdout.trim()).unwrap()
+    };
+    for method in [
+        "run",
+        "waitInCallback",
+        "directWait",
+        "workerWait",
+        "returnDuringCallback",
+    ] {
+        let parsed = evaluate(&format!("Lpkg/Worker;->{method}()I"));
+        assert_eq!(
+            parsed
+                .get("value")
+                .and_then(|v| dexrs_plugin::WireValue::from_json(v).ok()),
+            Some(dexrs_plugin::WireValue::Int(42)),
+            "{method}: {parsed:?}"
+        );
+    }
+    let stalled = evaluate("Lpkg/Worker;->stalled()I");
+    let reason = stalled
+        .get("refusal")
+        .and_then(dexrs_plugin::json::JsonValue::as_string)
+        .unwrap_or_default();
+    for marker in [
+        "JNI callback stalled",
+        "java-tid=1",
+        "CountDownLatch.await",
+        "Native threads:",
+        "linux-tid=10420",
+        "*tid=10420",
+    ] {
+        assert!(reason.contains(marker), "missing {marker} in {stalled:?}");
+    }
+    let native = evaluate("Lpkg/Worker;->nativeStall()I");
+    let reason = native
+        .get("refusal")
+        .and_then(dexrs_plugin::json::JsonValue::as_string)
+        .unwrap_or_default();
+    for marker in [
+        "java-tid=1",
+        "nativeStall",
+        "Native threads:",
+        "BlockedMutex",
+    ] {
+        assert!(reason.contains(marker), "missing {marker} in {reason}");
+    }
 }
 
 #[test]

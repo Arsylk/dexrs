@@ -2606,6 +2606,14 @@ impl JniBridgeHost for RunidbgHost {
         self.0.borrow_mut().finish_native_call(call, resp)
     }
 
+    fn native_thread_dump(&self) -> Option<String> {
+        let mut bridge = self.0.try_borrow_mut().ok()?;
+        let req = JsonValue::object([("op", JsonValue::str("thread_dump"))]);
+        bridge.send_frame(&req).ok()?;
+        let reply = bridge.read_frame(RPC_TIMEOUT).ok()?;
+        reply.get("threads").and_then(JsonValue::as_string)
+    }
+
     fn step_native_quantum(
         &self,
         quantum_insns: usize,
@@ -2795,6 +2803,13 @@ impl RunidbgHost {
                 self.bridge().import_guest_vfs_exports(&frame, vm);
             }
             if op == expected_op {
+                // Capture runidbg's multiline scheduler dump before the normal
+                // native error summary reduces it to the first line.
+                if let Some(error) = frame.get("error").and_then(JsonValue::as_string) {
+                    if let Some((_, dump)) = error.split_once("cooperative thread deadlock:") {
+                        vm.report_native_deadlock(dump.trim());
+                    }
+                }
                 return Ok(frame);
             }
             if op != "jni_callback" {

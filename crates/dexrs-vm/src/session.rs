@@ -367,6 +367,9 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         }
         let out = f(&mut self.ev);
         self.ev.jni_bridge_depth = self.ev.jni_bridge_depth.saturating_sub(1);
+        if let Some(sb) = &mut self.ev.sandbox {
+            sb.sched.bridge_stall = None;
+        }
         out
     }
 

@@ -66,6 +66,7 @@ impl Evaluator<'_, '_> {
         if let Some(sb) = &mut self.sandbox {
             sb.sched.native_may_have_work = true;
         }
+        self.check_bridge_stall()?;
         // Faithful Android behavior: a native library that cannot be resolved or fails to
         // load raises a catchable java.lang.UnsatisfiedLinkError, so on-device packer
         // fallbacks (`try { System.loadLibrary(x) } catch (Throwable) { System.load(path) }`)

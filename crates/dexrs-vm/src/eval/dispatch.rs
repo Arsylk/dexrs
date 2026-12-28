@@ -2884,6 +2884,7 @@ impl Evaluator<'_, '_> {
         if let Some(sb) = &mut self.sandbox {
             sb.sched.native_may_have_work = true;
         }
+        self.check_bridge_stall()?;
 
         let outcome = res?;
         for (idx, updated) in &outcome.mutated_args {
@@ -3366,8 +3367,9 @@ impl Evaluator<'_, '_> {
             }
         }
 
-        let out =
-            self.dispatch_member_for(&class_desc, name, descriptor, is_static, &eval_args, true);
+        let out = self.invoke_jni_callback(|ev| {
+            ev.dispatch_member_for(&class_desc, name, descriptor, is_static, &eval_args, true)
+        });
         self.note_mutated_args(args, &eval_args);
         let out = out?;
 
@@ -3442,7 +3444,9 @@ impl Evaluator<'_, '_> {
             let mut full_args = Vec::with_capacity(1 + eval_args.len());
             full_args.push(new_obj.clone());
             full_args.extend(eval_args);
-            let res = self.invoke_inner(InvokeKind::Direct, ctor_mid, &full_args);
+            let res = self.invoke_jni_callback(|ev| {
+                ev.invoke_inner(InvokeKind::Direct, ctor_mid, &full_args)
+            });
             self.note_mutated_args(args, full_args.get(1..).unwrap_or_default());
             res?;
             return Ok(self.export_for_jni(&new_obj, &class_desc));
@@ -3671,6 +3675,10 @@ impl Evaluator<'_, '_> {
 }
 
 impl JniVmView for Evaluator<'_, '_> {
+    fn report_native_deadlock(&mut self, dump: &str) {
+        self.thread_stall("native deadlock", Some(dump));
+    }
+
     fn call_method(
         &mut self,
         class: &str,

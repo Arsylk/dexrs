@@ -347,6 +347,11 @@ pub(crate) struct JavaThread {
     pub pre_acquired_sync: Option<MonitorKey>,
     pub state: JavaThreadState,
     pub total_steps: u64,
+    /// JNI callbacks return to the waiting native caller even on a worker thread.
+    callback_tid: Option<i32>,
+    /// An outer scheduler root can finish while a worker callback runs its Java peers.
+    finished: Option<EvalResult<Option<EvalValue>>>,
+    reflect_depth: usize,
 }
 
 impl JavaThread {
@@ -369,6 +374,9 @@ impl JavaThread {
             pre_acquired_sync: None,
             state: JavaThreadState::Runnable,
             total_steps: 0,
+            callback_tid: None,
+            finished: None,
+            reflect_depth: 0,
         }
     }
 }
@@ -408,6 +416,8 @@ pub(crate) struct JavaScheduler {
     pub native_callers: Vec<Option<EvalValue>>,
     /// A sleeping native worker may wake before the next Java sleep ends.
     native_timer_pending: bool,
+    /// A bridge stall must survive native fallback handling until the host call returns.
+    pub(crate) bridge_stall: Option<Refusal>,
     /// Whether an attached `JniBridgeHost` may currently have runnable background workers.
     pub native_may_have_work: bool,
 }
@@ -425,6 +435,7 @@ impl Default for JavaScheduler {
             native_tid_threads: BTreeMap::new(),
             native_callers: Vec::new(),
             native_timer_pending: false,
+            bridge_stall: None,
             native_may_have_work: false,
         }
     }
@@ -959,16 +970,27 @@ impl JavaScheduler {
     }
 
     /// Human-readable dump of all Java threads for deadlock & trace diagnostics.
-    pub(crate) fn dump_threads(&self, program: &dexrs_model::Program<'_>) -> String {
+    pub(crate) fn dump_threads(
+        &self,
+        program: &dexrs_model::Program<'_>,
+        live: Option<&LiveFrame>,
+    ) -> String {
         let s = program.symbols();
         let mut out = String::new();
         for (&tid, t) in &self.threads {
             let active = if tid == self.active_tid { "*" } else { " " };
             let role = if t.is_main { "main" } else { "worker" };
-            let top_desc = t
-                .frames
-                .last()
-                .and_then(|f| s.get_method(f.method))
+            let callback = t
+                .callback_tid
+                .map_or_else(String::new, |id| format!(", JNI callback, linux-tid={id}"));
+            let top = live
+                .filter(|_| tid == self.active_tid)
+                .or_else(|| t.call_stack.last());
+            let pc = top.map_or(0, |f| f.at);
+            let top_desc = top
+                .map(|f| f.method)
+                .or_else(|| t.frames.last().map(|f| f.method))
+                .and_then(|m| s.get_method(m))
                 .map_or_else(
                     || "<none>".to_owned(),
                     |ms| {
@@ -982,7 +1004,7 @@ impl JavaScheduler {
                 );
             let _ = writeln!(
                 out,
-                "{active}java-tid={} ({role}, daemon={}, depth={}) top={top_desc} state={}",
+                "{active}java-tid={} ({role}{callback}, daemon={}, depth={}) top={top_desc} pc=0x{pc:x} state={}",
                 t.id,
                 t.daemon,
                 t.frames.len(),
@@ -1064,6 +1086,7 @@ impl Evaluator<'_, '_> {
         if let Some(sb) = &mut self.sandbox {
             if let Some(main) = sb.sched.threads.get_mut(&1) {
                 main.frames.clear();
+                main.finished = None;
                 main.call_stack.clear();
                 main.method_stack.clear();
                 main.wired_active.clear();
@@ -1092,7 +1115,7 @@ impl Evaluator<'_, '_> {
                 match sig {
                     CoopSignal::PushFrame(frame) => {
                         self.push_frame_on_active(*frame);
-                        self.drive_coop_scheduler()
+                        self.drive_coop_scheduler(None)
                     }
                     CoopSignal::SpawnAndYield {
                         child_tid,
@@ -1115,6 +1138,117 @@ impl Evaluator<'_, '_> {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Drive Java callbacks on the same heap, run queue and clock as the caller.
+    /// The native stack remains in the waiting bridge. Its Java caller's frames
+    /// must never be unwound by a callback return or a callback exception.
+    pub(crate) fn invoke_jni_callback(
+        &mut self,
+        mut invoke: impl FnMut(&mut Self) -> EvalResult<Option<EvalValue>>,
+    ) -> EvalResult<Option<EvalValue>> {
+        if self.jni_bridge_depth == 0 || self.sandbox.is_none() {
+            return invoke(self);
+        }
+        self.check_bridge_stall()?;
+        let tid = self.current_java_tid();
+        let linux_tid = self.current_tid()?;
+        let obj = self.current_thread()?;
+        let Some(sb) = &mut self.sandbox else {
+            return refuse(Reason::Unmodelled, "missing JNI sandbox");
+        };
+        let saved_active = sb.sched.active_tid;
+        let running = sb.android.running_thread.clone();
+        let daemon = sb.sched.threads.get(&tid).map_or(tid != 1, |t| t.daemon);
+        let mut callback = JavaThread::new(tid, obj, tid == 1, daemon);
+        callback.callback_tid = Some(linux_tid);
+        callback.state = JavaThreadState::Running;
+        let caller = sb.sched.threads.insert(tid, callback);
+        sb.sched.active_tid = tid;
+
+        // Preserve the live prefix for depth checks, hooks and stack traces.
+        // On refusal the callback may still be parked with its slices saved.
+        let stack = self.stack.clone();
+        let calls = self.call_stack.clone();
+        let wired = self.wired_active.clone();
+        let depth = self.reflect_depth;
+        let saved_signal = self.coop_signal.take();
+        let saved_tramp = self.allow_trampoline;
+        let result = (|| loop {
+            self.allow_trampoline = true;
+            let out = invoke(self);
+            self.allow_trampoline = false;
+            if !out.as_ref().is_err_and(Refusal::is_coop_trampoline) {
+                return out;
+            }
+            match self.coop_signal.take() {
+                Some(CoopSignal::PushFrame(frame)) => {
+                    self.push_frame_on_active(*frame);
+                    return self.drive_coop_scheduler(None);
+                }
+                Some(CoopSignal::Suspend { reason, retry_inst }) => {
+                    if let Some(t) = self
+                        .sandbox
+                        .as_mut()
+                        .and_then(|sb| sb.sched.threads.get_mut(&tid))
+                    {
+                        t.state = JavaThreadState::Blocked(reason);
+                    }
+                    let v = self.drive_coop_scheduler(Some(ActiveStepDone::ParkedOrExited))?;
+                    if !retry_inst {
+                        return Ok(v);
+                    }
+                    self.charge(1)?;
+                }
+                Some(CoopSignal::SpawnAndYield {
+                    child_tid,
+                    caller_ret,
+                }) => {
+                    self.drive_coop_scheduler(Some(ActiveStepDone::YieldedToChild(child_tid)))?;
+                    return Ok(caller_ret);
+                }
+                Some(CoopSignal::Yield) => {
+                    return self.drive_coop_scheduler(Some(ActiveStepDone::QuantumExpired));
+                }
+                _ => {
+                    return refuse(
+                        Reason::Unmodelled,
+                        "unsupported direct JNI scheduler operation",
+                    );
+                }
+            }
+        })();
+
+        self.allow_trampoline = saved_tramp;
+        self.coop_signal = saved_signal;
+        self.stack = stack;
+        self.call_stack = calls;
+        self.wired_active = wired;
+        self.reflect_depth = depth;
+        if let Some(sb) = &mut self.sandbox {
+            sb.sched.active_tid = saved_active;
+            sb.android.running_thread = running;
+            if let Some(callback) = sb.sched.threads.remove(&tid) {
+                // Refused callbacks can leave synchronized frames and waiters
+                // behind. Release only holds acquired by these frames.
+                for frame in callback.frames.iter().rev() {
+                    if let Some(key) = frame.sync_monitor {
+                        let _ = sb.sched.monitor_exit(key, tid);
+                    }
+                }
+            }
+            if result.is_err() {
+                sb.sched.run_queue.retain(|&id| id != tid);
+                for m in sb.sched.monitors.values_mut() {
+                    m.lock_waiters.retain(|&(id, _)| id != tid);
+                    m.cond_waiters.retain(|w| w.thread_id != tid);
+                }
+            }
+            if let Some(caller) = caller {
+                sb.sched.threads.insert(tid, caller);
+            }
+        }
+        result
     }
 
     fn push_frame_on_active(&mut self, frame: EvalFrame) {
@@ -1141,6 +1275,7 @@ impl Evaluator<'_, '_> {
         if let Some(sb) = &mut self.sandbox {
             let tid = sb.sched.active_tid;
             if let Some(t) = sb.sched.threads.get_mut(&tid) {
+                t.reflect_depth = std::mem::take(&mut self.reflect_depth);
                 t.call_stack = call_stack;
                 t.method_stack = method_stack;
                 t.wired_active = wired_active;
@@ -1159,6 +1294,7 @@ impl Evaluator<'_, '_> {
                 return;
             };
             t.state = JavaThreadState::Running;
+            self.reflect_depth = std::mem::take(&mut t.reflect_depth);
             let running = if t.is_main { None } else { Some(t.obj.clone()) };
             (
                 std::mem::take(&mut t.call_stack),
@@ -1233,6 +1369,7 @@ impl Evaluator<'_, '_> {
                 );
             }
         }
+        self.check_bridge_stall()?;
         if matches!(
             &outcome,
             Ok(NativeStepOutcome::Yielded { .. }
@@ -1269,45 +1406,52 @@ impl Evaluator<'_, '_> {
                         sb.sched.make_runnable(tid);
                         sb.sched.make_runnable_front(child);
                     }
-                    ActiveStepDone::ParkedOrExited | ActiveStepDone::MainReturned(_) => {}
+                    ActiveStepDone::ParkedOrExited | ActiveStepDone::RootReturned(_) => {}
                 }
             }
         }
         Ok(())
     }
 
-    /// Core deterministic M:1 co-scheduler loop: drives the main Java thread (`tid == 1`) to
-    /// completion while cooperatively interleaving worker Java threads and native `runidbg`
-    /// workers.
-    fn drive_coop_scheduler(&mut self) -> EvalResult<Option<EvalValue>> {
+    /// Drive the current root (main or a JNI callback). A direct JNI framework
+    /// invocation may already have yielded before any bytecode frame was pushed.
+    fn drive_coop_scheduler(
+        &mut self,
+        mut initial: Option<ActiveStepDone>,
+    ) -> EvalResult<Option<EvalValue>> {
+        let root = self.sandbox.as_ref().map_or(1, |sb| sb.sched.active_tid);
         let mut last_native_outcome = NativeStepOutcome::None;
 
         loop {
             let active_tid = self.sandbox.as_ref().map_or(1, |sb| sb.sched.active_tid);
 
-            // Step the currently active Java thread for up to one quantum.
-            let step_outcome = self.step_active_thread()?;
-
-            // If active thread is still Running (quantum expired), save & re-enqueue it.
-            match step_outcome {
-                ActiveStepDone::MainReturned(ret) => return Ok(ret),
-                ActiveStepDone::QuantumExpired => {
-                    self.save_active_thread_slices();
+            let step = match initial.take() {
+                Some(done) => Ok(done),
+                None => self.step_active_thread(),
+            };
+            // A native worker can wake main and then park in the same callback.
+            // Keep the result with its owner until the enclosing drive resumes.
+            match step {
+                Ok(ActiveStepDone::RootReturned(v)) if active_tid == root => return Ok(v),
+                Ok(ActiveStepDone::RootReturned(v)) => self.defer_root_result(active_tid, Ok(v)),
+                Err(e) if active_tid != root && self.is_scheduler_root(active_tid) => {
+                    self.defer_root_result(active_tid, Err(e));
+                }
+                Err(e) => return Err(e),
+                Ok(ActiveStepDone::QuantumExpired) => {
                     if let Some(sb) = &mut self.sandbox {
                         sb.sched.make_runnable(active_tid);
                     }
                 }
-                ActiveStepDone::YieldedToChild(child_tid) => {
-                    self.save_active_thread_slices();
+                Ok(ActiveStepDone::YieldedToChild(child_tid)) => {
                     if let Some(sb) = &mut self.sandbox {
                         sb.sched.make_runnable(active_tid);
                         sb.sched.make_runnable_front(child_tid);
                     }
                 }
-                ActiveStepDone::ParkedOrExited => {
-                    self.save_active_thread_slices();
-                }
+                Ok(ActiveStepDone::ParkedOrExited) => {}
             }
+            self.save_active_thread_slices();
 
             // Pick next runnable Java thread or interleave native worker quantum.
             loop {
@@ -1325,6 +1469,15 @@ impl Evaluator<'_, '_> {
                     last_native_outcome = self.step_bridge_quantum()?;
                 }
 
+                if let Some(done) = self
+                    .sandbox
+                    .as_mut()
+                    .and_then(|sb| sb.sched.threads.get_mut(&root))
+                    .and_then(|t| t.finished.take())
+                {
+                    self.restore_active_thread_slices(root);
+                    return done;
+                }
                 if let Some(next_tid) = self
                     .sandbox
                     .as_mut()
@@ -1383,25 +1536,82 @@ impl Evaluator<'_, '_> {
                     continue;
                 }
 
-                // True cross-VM deadlock: dump every Java thread and any blocked native threads.
-                let java_dump = self
-                    .sandbox
-                    .as_ref()
-                    .map_or_else(String::new, |sb| sb.sched.dump_threads(self.cx.program));
-                let native_dump = match &last_native_outcome {
-                    NativeStepOutcome::Idle {
-                        deadlock_report: Some(rep),
-                        ..
-                    } => format!("\nNative threads:\n{rep}"),
-                    _ => String::new(),
-                };
-                return Err(
-                    Refusal::new(Reason::Unmodelled, "deadlock").with_message(format!(
-                        "cooperative thread deadlock:\nJava threads:\n{java_dump}{native_dump}"
-                    )),
-                );
+                return Err(self.scheduler_stall(&last_native_outcome));
             }
         }
+    }
+
+    fn defer_root_result(&mut self, tid: u64, result: EvalResult<Option<EvalValue>>) {
+        if let Some(t) = self
+            .sandbox
+            .as_mut()
+            .and_then(|sb| sb.sched.threads.get_mut(&tid))
+        {
+            t.finished = Some(result);
+        }
+    }
+
+    /// A native callback can block Java progress while the native side is
+    /// waiting for its reply. Never poll `step_native` recursively to diagnose it.
+    fn scheduler_stall(&mut self, last: &NativeStepOutcome) -> Refusal {
+        let native = match last {
+            NativeStepOutcome::Idle {
+                deadlock_report: Some(rep),
+                ..
+            } => Some(rep.clone()),
+            _ => self
+                .jni_bridge
+                .and_then(crate::policy::JniBridgeHost::native_thread_dump),
+        };
+        let detail = if self.jni_bridge_depth > 0 {
+            "JNI callback stalled"
+        } else {
+            "deadlock"
+        };
+        self.thread_stall(detail, native.as_deref())
+    }
+
+    pub(crate) fn thread_stall(&mut self, detail: &'static str, native: Option<&str>) -> Refusal {
+        let java = self.sandbox.as_ref().map_or_else(String::new, |sb| {
+            sb.sched
+                .dump_threads(self.cx.program, self.call_stack.last())
+        });
+        let native = native.map_or_else(String::new, |rep| format!("\nNative threads:\n{rep}"));
+        let failure = Refusal::new(Reason::Unmodelled, detail).with_message(format!(
+            "cooperative thread {detail} at {} ms (JNI depth {})\nJava threads:\n{java}{native}",
+            self.sandbox_now_ms(),
+            self.jni_bridge_depth
+        ));
+        if self.jni_bridge_depth > 0 {
+            if let Some(sb) = &mut self.sandbox {
+                sb.sched.bridge_stall.get_or_insert(failure);
+            }
+        }
+        failure
+    }
+
+    /// The bridge normally falls back to native models for unmodelled JNI calls.
+    /// A stalled callback is conclusive and must survive the round trip, even
+    /// when a nested native call would otherwise return a default value.
+    pub(crate) fn check_bridge_stall(&mut self) -> EvalResult<()> {
+        if let Some(sb) = &mut self.sandbox {
+            if let Some(failure) = sb.sched.bridge_stall {
+                if self.jni_bridge_depth == 0 {
+                    sb.sched.bridge_stall = None;
+                }
+                return Err(failure);
+            }
+        }
+        Ok(())
+    }
+
+    fn is_scheduler_root(&self, tid: u64) -> bool {
+        tid == 1
+            || self
+                .sandbox
+                .as_ref()
+                .and_then(|sb| sb.sched.threads.get(&tid))
+                .is_some_and(|t| t.callback_tid.is_some())
     }
 
     /// Executes the currently active `JavaThread` for up to one quantum until it returns,
@@ -1437,10 +1647,20 @@ impl Evaluator<'_, '_> {
             .as_mut()
             .and_then(|sb| sb.sched.threads.get_mut(&active_tid))
             .and_then(|t| t.resume_outcome.take().map(|o| (o, t.resume_dst.take())));
+        // A direct JNI call to a framework wait has no invoke instruction or
+        // destination register. Return its outcome straight to the native caller.
+        let direct = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.sched.threads.get(&active_tid))
+            .is_some_and(|t| t.callback_tid.is_some() && t.frames.is_empty());
         if let Some((outcome, dst)) = resume {
             match outcome {
                 ResumeOutcome::Continue => {}
                 ResumeOutcome::Value(val) => {
+                    if direct {
+                        return Ok(ActiveStepDone::RootReturned(Some(val)));
+                    }
                     if let Some(dst_v) = dst {
                         if let Some(sb) = &mut self.sandbox {
                             if let Some(frame) = sb
@@ -1493,6 +1713,10 @@ impl Evaluator<'_, '_> {
             }
         }
 
+        if direct {
+            return Ok(ActiveStepDone::RootReturned(None));
+        }
+
         // 3. If thread has no frames left and is in a Looper.loop(), pull next due message.
         if self.active_frame_count(active_tid) == 0 {
             match self.try_pump_active_looper(active_tid)? {
@@ -1536,8 +1760,8 @@ impl Evaluator<'_, '_> {
                     .and_then(|t| t.frames.pop())
                 else {
                     // Frame stack emptied!
-                    if active_tid == 1 {
-                        return Ok(ActiveStepDone::MainReturned(None));
+                    if self.is_scheduler_root(active_tid) {
+                        return Ok(ActiveStepDone::RootReturned(None));
                     }
                     match self.try_pump_active_looper(active_tid)? {
                         LooperPumpOutcome::Pushed => continue,
@@ -1583,8 +1807,8 @@ impl Evaluator<'_, '_> {
                         }
                     }
                     // Bottom frame of this thread returned!
-                    if active_tid == 1 {
-                        return Ok(ActiveStepDone::MainReturned(out.value));
+                    if self.is_scheduler_root(active_tid) {
+                        return Ok(ActiveStepDone::RootReturned(out.value));
                     }
                     // If this thread is in a Looper.loop(), continue pumping messages!
                     if self.active_has_looper(active_tid) {
@@ -1643,7 +1867,7 @@ impl Evaluator<'_, '_> {
                         if !self.unwind_active_exception(active_tid, r)? {
                             return Ok(ActiveStepDone::ParkedOrExited);
                         }
-                    } else if active_tid == 1 {
+                    } else if self.is_scheduler_root(active_tid) {
                         return Err(self.annotate_active_refusal(r));
                     } else {
                         // Non-throw refusal on a worker thread terminates the worker cleanly.
@@ -2112,7 +2336,7 @@ impl Evaluator<'_, '_> {
 
         // Uncaught at the bottom of the thread stack.
         self.pending_exception = Some(exc_id);
-        if active_tid == 1 {
+        if self.is_scheduler_root(active_tid) {
             return Err(refusal);
         }
         self.complete_worker_exit(active_tid, Err(refusal))?;
@@ -2464,7 +2688,7 @@ impl Evaluator<'_, '_> {
 }
 
 enum ActiveStepDone {
-    MainReturned(Option<EvalValue>),
+    RootReturned(Option<EvalValue>),
     QuantumExpired,
     YieldedToChild(u64),
     ParkedOrExited,

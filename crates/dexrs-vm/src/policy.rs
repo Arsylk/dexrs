@@ -487,6 +487,9 @@ pub struct NativeCall {
 /// so an ARM64 emulator (e.g. `runidbg`) can invoke Java methods and read/write fields
 /// directly on the live DEX heap and statics during native execution.
 pub trait JniVmView {
+    /// Preserve a native scheduler deadlock together with the calling Java stacks.
+    fn report_native_deadlock(&mut self, _dump: &str) {}
+
     /// Synchronously invokes a Java method on the live VM heap and statics.
     fn call_method(
         &mut self,
@@ -716,6 +719,12 @@ pub trait JniBridgeHost {
     /// Closes a descriptor [`native_open`](Self::native_open) returned.
     fn native_close(&self, _fd: i32) {}
 
+    /// Snapshot native threads without advancing a worker or dispatching a callback.
+    /// Used when a Java callback is blocked and the bridge is waiting for its reply.
+    fn native_thread_dump(&self) -> Option<String> {
+        None
+    }
+
     /// Steps runnable background native worker threads for up to `quantum_insns` instructions,
     /// servicing any `jni_callback`s raised against `vm`.
     fn step_native_quantum(
@@ -785,6 +794,10 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &T {
         (**self).native_close(fd);
     }
 
+    fn native_thread_dump(&self) -> Option<String> {
+        (**self).native_thread_dump()
+    }
+
     fn step_native_quantum(
         &self,
         quantum_insns: usize,
@@ -850,6 +863,10 @@ impl<T: JniBridgeHost + ?Sized> JniBridgeHost for &mut T {
 
     fn native_close(&self, fd: i32) {
         (**self).native_close(fd);
+    }
+
+    fn native_thread_dump(&self) -> Option<String> {
+        (**self).native_thread_dump()
     }
 
     fn step_native_quantum(

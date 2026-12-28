@@ -1,5 +1,5 @@
 //! `Thread`, `Looper`, `Handler` and `HandlerThread`. In sandbox mode these run on the
-//! deterministic M:1 cooperative scheduler in [`crate::sched`], with child-first scheduling on
+//! deterministic M:1 cooperative scheduler in `crate::sched`, with child-first scheduling on
 //! `start()` and `post()` so fire-and-forget tasks finish immediately while blocking or looping
 //! threads park and interleave deterministically with other Java and native threads.
 

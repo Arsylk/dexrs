@@ -1459,6 +1459,17 @@ function handleHostOp(msg) {
     return true;
   }
 
+  if (msg.op === "thread_dump") {
+    let threads;
+    try {
+      threads = emu.threads.dump();
+    } catch (e) {
+      threads = "Native snapshot unavailable: " + String(e);
+    }
+    sendResp({ op: "thread_dump_result", threads });
+    return true;
+  }
+
   if (msg.op === "step_native") {
     try {
       const step = emu.threads.step(msg.quantum);
