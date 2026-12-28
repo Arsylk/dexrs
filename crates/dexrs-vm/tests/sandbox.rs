@@ -13067,3 +13067,87 @@ fn coop_scheduler_preemption_deadlock_and_native_quantum_handoff() {
     )
     .expect("smali test ran");
 }
+
+const INHERITED_STATIC_SMALI: &str = r#".class public Ltest/InheritedStaticApp;
+.super Landroid/app/Application;
+
+.method public static run()Ljava/lang/String;
+    .registers 1
+    invoke-static {}, Ltest/InheritedStaticApp;->getProcessName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static named()Ljava/lang/String;
+    .registers 1
+    const-string v0, "hello"
+    invoke-virtual {v0}, Ljava/lang/String;->getBytes()[B
+    move-result-object v0
+    invoke-static {v0}, Ljava/util/UUID;->nameUUIDFromBytes([B)Ljava/util/UUID;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/util/UUID;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static admins()Ljava/util/List;
+    .registers 2
+    invoke-static {}, Landroid/app/AppGlobals;->getInitialApplication()Landroid/app/Application;
+    move-result-object v0
+    sget-object v1, Landroid/content/Context;->DEVICE_POLICY_SERVICE:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v0
+    check-cast v0, Landroid/app/admin/DevicePolicyManager;
+    invoke-virtual {v0}, Landroid/app/admin/DevicePolicyManager;->getActiveAdmins()Ljava/util/List;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn inherited_statics_device_policy_and_named_uuids_answer() {
+    with_smali(
+        &[("InheritedStaticApp.smali", INHERITED_STATIC_SMALI)],
+        |p| {
+            let lift = lift_fn(p);
+            let run = find_method(
+                p,
+                "Ltest/InheritedStaticApp;",
+                "run",
+                "()Ljava/lang/String;",
+            );
+            let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+            sess.set_package_name("org.example.inherited");
+
+            let admins = find_method(
+                p,
+                "Ltest/InheritedStaticApp;",
+                "admins",
+                "()Ljava/util/List;",
+            );
+            let rep = sess.call(&base_req(admins, vec![]));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert!(matches!(rep.response.value, Some(WireValue::Null(_))));
+
+            let named = find_method(
+                p,
+                "Ltest/InheritedStaticApp;",
+                "named",
+                "()Ljava/lang/String;",
+            );
+            let rep = sess.call(&base_req(named, vec![]));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(
+                wire_text(rep.response.value.as_ref().unwrap()),
+                "5d41402a-bc4b-3a76-b971-9d911017c592"
+            );
+            let rep = sess.call(&base_req(run, vec![]));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(
+                wire_text(rep.response.value.as_ref().unwrap()),
+                "org.example.inherited"
+            );
+        },
+    )
+    .expect("smali test ran");
+}

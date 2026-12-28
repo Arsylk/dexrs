@@ -329,7 +329,8 @@ pub(crate) fn packer_builtin_method_sig(
             ("Ljava/lang/String;", true)
         }
         ("Ljava/util/UUID;", "randomUUID", "()") => ("Ljava/util/UUID;", true),
-        ("Ljava/util/UUID;", "fromString", "(Ljava/lang/String;)") => ("Ljava/util/UUID;", true),
+        ("Ljava/util/UUID;", "fromString", "(Ljava/lang/String;)")
+        | ("Ljava/util/UUID;", "nameUUIDFromBytes", "([B)") => ("Ljava/util/UUID;", true),
         ("Ljava/util/UUID;", "toString", "()") => ("Ljava/lang/String;", false),
         ("Ljava/util/UUID;", "getMostSignificantBits" | "getLeastSignificantBits", "()") => {
             ("J", false)
@@ -823,6 +824,10 @@ impl Evaluator<'_, '_> {
             ("Landroid/content/Context;", "WINDOW_SERVICE", "Ljava/lang/String;") => {
                 Some(self.charge(1).and_then(|()| self.alloc_str("window")))
             }
+            ("Landroid/content/Context;", "DEVICE_POLICY_SERVICE", "Ljava/lang/String;") => Some(
+                self.charge(1)
+                    .and_then(|()| self.alloc_str("device_policy")),
+            ),
             ("Landroid/content/Context;", "POWER_SERVICE", "Ljava/lang/String;") => {
                 Some(self.charge(1).and_then(|()| self.alloc_str("power")))
             }
@@ -2353,6 +2358,10 @@ impl Evaluator<'_, '_> {
                 let s_arg = args.first()?.clone();
                 Some(self.handle_uuid_from_string(&s_arg))
             }
+            ("Ljava/util/UUID;", "nameUUIDFromBytes", "([B)Ljava/util/UUID;") => {
+                let bytes = args.first()?.clone();
+                Some(self.handle_uuid_from_name(&bytes))
+            }
             // SecureRandom.getInstance
             (
                 "Ljava/security/SecureRandom;",
@@ -3003,6 +3012,7 @@ impl Evaluator<'_, '_> {
             | "Landroid/telephony/TelephonyManager;"
             | "Landroid/os/PowerManager;"
             | "Landroid/app/NotificationManager;"
+            | "Landroid/app/admin/DevicePolicyManager;"
             | "Landroid/view/accessibility/AccessibilityManager;" => class,
             _ => runtime_cls.as_deref().unwrap_or(class),
         };
@@ -3041,6 +3051,24 @@ impl Evaluator<'_, '_> {
                     _ => return None,
                 };
                 Some(self.charge(1).map(|()| Some(EvalValue::boolean(on))))
+            }
+            // A personal phone: no device admin and no owner, and an encrypted `/data`.
+            "Landroid/app/admin/DevicePolicyManager;" => {
+                let value = match (name, desc) {
+                    ("getActiveAdmins", "()Ljava/util/List;") => EvalValue::Null,
+                    (
+                        "isAdminActive" | "getCameraDisabled",
+                        "(Landroid/content/ComponentName;)Z",
+                    )
+                    | (
+                        "isDeviceOwnerApp" | "isProfileOwnerApp" | "isLockTaskPermitted",
+                        "(Ljava/lang/String;)Z",
+                    ) => EvalValue::boolean(false),
+                    // ENCRYPTION_STATUS_ACTIVE_PER_USER
+                    ("getStorageEncryptionStatus", "()I") => EvalValue::I32(5),
+                    _ => return None,
+                };
+                Some(self.charge(1).map(|()| Some(value)))
             }
             "Landroid/view/accessibility/AccessibilityManager;" => {
                 self.try_accessibility_manager_call(name, desc)
@@ -4487,6 +4515,35 @@ impl Evaluator<'_, '_> {
                 "UUID.fromString invalid",
             );
         };
+        self.alloc_android_obj(
+            "Ljava/util/UUID;",
+            AndroidObj::Packer(PackerObj::Uuid { msb, lsb }),
+        )
+        .map(Some)
+    }
+
+    /// A version 3 UUID: the MD5 of the name, with the version and the variant in it.
+    fn handle_uuid_from_name(&mut self, name: &EvalValue) -> EvalResult<Option<EvalValue>> {
+        let digest = match self.heap.array_of(name)? {
+            Some(arr) => match &arr.data {
+                ArrData::B(bytes) => {
+                    let name: Vec<u8> = bytes.iter().map(|b| *b as u8).collect();
+                    self.charge(1 + name.len() as u64)?;
+                    crate::jdk::digest::md5(&name)
+                }
+                _ => return refuse(Reason::Unmodelled, "UUID.nameUUIDFromBytes expected byte[]"),
+            },
+            None => {
+                return self.throw_runtime(
+                    "Ljava/lang/NullPointerException;",
+                    None,
+                    "UUID.nameUUIDFromBytes(null)",
+                );
+            }
+        };
+        let bits = u128::from_be_bytes(digest);
+        let msb = ((bits >> 64) as u64 & !0xF000 | 0x3000) as i64;
+        let lsb = (bits as u64 & 0x3FFF_FFFF_FFFF_FFFF | 0x8000_0000_0000_0000) as i64;
         self.alloc_android_obj(
             "Ljava/util/UUID;",
             AndroidObj::Packer(PackerObj::Uuid { msb, lsb }),

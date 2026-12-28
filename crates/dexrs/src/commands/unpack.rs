@@ -21,7 +21,7 @@ use dexrs_plugin::{
 #[cfg(feature = "vm")]
 use dexrs_vm::JniBridgeHost as _;
 
-use crate::commands::eval::DEFAULT_DEPTH;
+use crate::commands::eval::MAX_DEPTH;
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
 
@@ -44,7 +44,7 @@ pub struct UnpackArgs {
     pub run_on_create: bool,
     /// Fuel budget per lifecycle call (default [`DEFAULT_UNPACK_FUEL`]; no upper limit).
     pub fuel: u64,
-    /// Call-stack depth limit (default [`DEFAULT_DEPTH`], capped at [`crate::commands::eval::MAX_DEPTH`]).
+    /// Call-stack depth limit (default and most: [`MAX_DEPTH`]).
     pub depth: usize,
     /// JVM helper selection (`--jdk <path>` or `--no-jdk-helper`).
     pub jdk: JdkChoice,
@@ -109,7 +109,7 @@ impl UnpackArgs {
             app_class: None,
             run_on_create: false,
             fuel: DEFAULT_UNPACK_FUEL,
-            depth: DEFAULT_DEPTH,
+            depth: MAX_DEPTH,
             jdk: JdkChoice::Auto,
             min_sdk: None,
             device: None,
@@ -212,11 +212,10 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
     use dexrs_plugin::{EvalApkContext, EvalOptions, EvalRequest, JdkSession, WireValue};
 
     use crate::commands::eval::{
-        ArtifactApkContext, DEFAULT_SANDBOX_MIN_SDK, LazyJdkSession, MAX_DEPTH,
-        atomic_write_in_dir, build_sandbox_policy, build_sandbox_program,
-        cached_embedded_framework, convert_missing_env, dump_artifacts_to_dir,
-        ensure_symlink_safe_dump_dir, load_overlays, merge_artifacts, merge_events,
-        merge_missing_env, normalize_class_descriptor,
+        ArtifactApkContext, DEFAULT_SANDBOX_MIN_SDK, LazyJdkSession, atomic_write_in_dir,
+        build_sandbox_policy, build_sandbox_program, cached_embedded_framework,
+        convert_missing_env, dump_artifacts_to_dir, ensure_symlink_safe_dump_dir, load_overlays,
+        merge_artifacts, merge_events, merge_missing_env, normalize_class_descriptor,
     };
     use crate::jdkhelper::{ApiRange, CLASS_SET_API};
 

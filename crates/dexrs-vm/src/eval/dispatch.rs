@@ -494,6 +494,20 @@ impl Evaluator<'_, '_> {
                         if let Some(t) = self.cx.program.symbols().lookup_type(&class) {
                             self.note_init(t);
                         }
+                        // A static method of a modelled framework class, called through a
+                        // subclass in the program.
+                        if let Some(parent) = self
+                            .framework_superclass_of(&names.class)
+                            .filter(|_| self.is_sandbox())
+                        {
+                            let inherited = Rc::new(MethodNames {
+                                class: parent.into(),
+                                ..names.clone()
+                            });
+                            if let Some(res) = self.env_pre_invoke(kind, &inherited, args) {
+                                return res;
+                            }
+                        }
                         // A device-range getter has no single value: inside an evaluation
                         // it stops it (§11.1; only a root call reports its range).
                         let ranged =

@@ -76,4 +76,27 @@ dexrs eval sample.apk \
   --trace --trace-program-only --trace-limit unlimited
 ```
 
+A framework class the sandbox does not model can come from an overlay too, and single calls from `--mock`. This gets an app past the registration of a network callback:
+
+```java
+// NetworkRequest.java
+package android.net;
+
+public class NetworkRequest {
+    public static class Builder {
+        public Builder addCapability(int capability) { return this; }
+        public Builder removeCapability(int capability) { return this; }
+        public Builder addTransportType(int type) { return this; }
+        public NetworkRequest build() { return new NetworkRequest(); }
+    }
+}
+```
+
+```bash
+dexrs unpack sample.apk -o ./unpacked --runidbg --run-on-create \
+  --overlay ./NetworkRequest.java \
+  --mock 'Landroid/net/ConnectivityManager$NetworkCallback;-><init>()V=void' \
+  --mock 'Landroid/net/ConnectivityManager;->registerNetworkCallback(Landroid/net/NetworkRequest;Landroid/net/ConnectivityManager$NetworkCallback;)V=void'
+```
+
 All C2 URLs, HTTP request headers/bodies, DNS lookups (`198.51.100.1`), `Socket` connects, and `Runtime.exec` / `ProcessBuilder` commands are recorded offline into `captured_events` without ever touching the host network or OS. For multi-step analysis from an AI client or editor, MCP exposes persistent sandbox sessions via `eval_session_open`, `eval_session_call`, and `eval_session_close`.

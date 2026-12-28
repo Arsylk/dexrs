@@ -62,7 +62,7 @@ const BRIDGE_API: u32 = 4;
 
 /// Where the matching runidbg comes from.
 #[cfg(unix)]
-const RUNIDBG_SOURCE: &str = "https://github.com/Arsylk/runidbg (tag bridge-v4)";
+const RUNIDBG_SOURCE: &str = "https://github.com/Arsylk/runidbg (tag bridge-v4.1)";
 
 /// Maximum captured stderr bytes from the `runidbg-cli` subprocess (32 KiB).
 #[cfg(unix)]

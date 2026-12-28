@@ -2,6 +2,27 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.11.1] - 2026-12-28
+
+Bug fixes for apps whose native code has several threads. **Use runidbg from [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg), tag `bridge-v4.1`.** Tag `bridge-v4` still works with this version, but has the first bug below.
+
+### Fixes
+
+- Native code with several threads could lose a library or system call on the JIT, at the end of a thread's turn. The fix is in runidbg.
+- `getProcessName` and other static methods of a framework class are found when an app calls them through its own subclass.
+- The default device, a Pixel 8 Pro with Android 14, gives API level 34 again instead of 37.
+- `dexrs unpack` allows calls 64 deep, the most there is, instead of 16. The start of a real app goes deeper than 16.
+
+### Added
+
+- `DevicePolicyManager`, of a phone without device admins and owners.
+- `UUID.nameUUIDFromBytes`.
+
+### Verification
+
+- Full `./scripts/check.sh --apk` green: 3,576 dev, 289 release and 63 real-APK tests passed, 0 failed. The code also compiles for Windows.
+- `dexrs unpack --runidbg` recovers the same DEX files as 0.11.0 from 197 local APKs with native code.
+
 ## [0.11.0] - 2026-12-28
 
 Threads and packers release: Java and native threads run side by side, and packers that check for an emulator or start the app they carry get much further. The decompiler prints far more code that `javac` accepts.

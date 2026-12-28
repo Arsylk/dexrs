@@ -428,7 +428,7 @@ options:
                            after `attachBaseContext(Context)`
   --fuel <N>               fuel budget per lifecycle call (default: 50000000;
                            no upper limit)
-  --depth <N>              maximum call-stack depth (default: 16, max: 64)
+  --depth <N>              maximum call-stack depth (default and most: 64)
   --jdk <path>             JDK 17+ home or java executable for stateful JVM calls
   --no-jdk-helper          run without the JVM helper
   --min-sdk <N>            API-availability floor (1..=1000) for VM/JVM helper API gating;
@@ -2050,7 +2050,7 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
         app_class,
         run_on_create,
         fuel: fuel.unwrap_or(DEFAULT_UNPACK_FUEL),
-        depth: depth.unwrap_or(DEFAULT_DEPTH),
+        depth: depth.unwrap_or(MAX_DEPTH),
         jdk: jdk.unwrap_or_default(),
         min_sdk,
         device,
@@ -4097,7 +4097,7 @@ mod tests {
         };
         assert_eq!(u, UnpackArgs::new("packed.apk", "out"));
         assert_eq!(u.fuel, DEFAULT_UNPACK_FUEL);
-        assert_eq!(u.depth, DEFAULT_DEPTH);
+        assert_eq!(u.depth, MAX_DEPTH);
         assert!(!u.run_on_create);
         assert!(u.silent_logging);
         assert!(!u.json);

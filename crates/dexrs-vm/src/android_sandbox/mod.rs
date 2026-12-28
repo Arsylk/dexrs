@@ -380,6 +380,7 @@ const SYSTEM_SERVICES: &[(&str, &str)] = &[
         "Landroid/view/accessibility/AccessibilityManager;",
     ),
     ("audio", "Landroid/media/AudioManager;"),
+    ("device_policy", "Landroid/app/admin/DevicePolicyManager;"),
     ("notification", "Landroid/app/NotificationManager;"),
     ("clipboard", "Landroid/content/ClipboardManager;"),
     (
