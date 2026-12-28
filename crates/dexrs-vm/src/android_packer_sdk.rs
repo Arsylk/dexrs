@@ -1506,6 +1506,9 @@ impl Evaluator<'_, '_> {
         };
         if writable {
             self.charge(1)?;
+            if name == "dexElements" {
+                self.adopt_dex_elements(obj_id, &stored)?;
+            }
             self.put_packer_obj_field(obj_id, name, stored)?;
             return Ok(true);
         }
@@ -2403,19 +2406,10 @@ impl Evaluator<'_, '_> {
                 })())
             }
             ("attach", "(Landroid/content/Context;)V") => {
+                // The app's own `attachBaseContext` runs here, on a device as well.
                 let base = args.get(1)?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    if let EvalValue::Ref(id) = recv {
-                        let stored = if base.is_null() {
-                            EvalValue::Null
-                        } else {
-                            base
-                        };
-                        self.put_packer_obj_field(id, "mBase", stored)?;
-                    }
-                    Ok(None)
-                })())
+                let desc = "(Landroid/content/Context;)V";
+                Some(self.java_call(&recv, "attachBaseContext", desc, &[base]))
             }
             ("getObbDir", "()Ljava/io/File;") => {
                 let path = format!(

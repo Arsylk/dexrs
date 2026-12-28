@@ -113,6 +113,13 @@ class! {
         => make_elements;
 }
 
+class! {
+    /// `android.content.BroadcastReceiver`, for what apps derive from it.
+    BROADCAST_RECEIVER = "Landroid/content/BroadcastReceiver;" extends "Ljava/lang/Object;"
+        implements [];
+    new "()V" => |ev, _, _, _| ev.charge(1);
+}
+
 /// One member of a resource, by its id: `getResourceName` and its parts.
 pub(crate) fn resource_name(ev: &mut Evaluator<'_, '_>, part: &str, args: &[EvalValue]) -> Handled {
     ev.charge(1)?;
@@ -174,4 +181,4 @@ pub(crate) fn resource_scalar(
 
 const NOT_FOUND: &str = "Landroid/content/res/Resources$NotFoundException;";
 
-pub static ALL_CLASSES: &[&ClassDef] = &[&FILE, &DEX_PATH_LIST];
+pub static ALL_CLASSES: &[&ClassDef] = &[&FILE, &DEX_PATH_LIST, &BROADCAST_RECEIVER];

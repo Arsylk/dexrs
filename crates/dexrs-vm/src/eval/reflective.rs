@@ -594,6 +594,9 @@ impl Evaluator<'_, '_> {
         let p = self.cx.program;
         match reflect::class_for_name(p, &name) {
             Ok(c) if c.ty.is_some_and(|ty| self.is_stage2_class(ty)) => {
+                if let Some(loader) = self.merged_app_loader()? {
+                    return self.for_name_in(args, &loader);
+                }
                 // Defined only by a dynamic loader: the caller's own loader cannot see it.
                 let binary = String::from_utf16_lossy(&name);
                 self.throw_runtime(
@@ -635,6 +638,9 @@ impl Evaluator<'_, '_> {
                 // A class only a captured stage-2 payload defines: the caller's loader (the app
                 // loader) cannot see it, as in ART.
                 if self.captured_payload_defines(&raw)? {
+                    if let Some(loader) = self.merged_app_loader()? {
+                        return self.for_name_in(args, &loader);
+                    }
                     return self.throw_runtime(
                         "Ljava/lang/ClassNotFoundException;",
                         Some(&raw),
@@ -683,6 +689,16 @@ impl Evaluator<'_, '_> {
             }
             Err(e) => Err(refusal(e)),
         }
+    }
+
+    /// `Class.forName(name)` through `loader`, which holds dynamic payloads.
+    fn for_name_in(
+        &mut self,
+        args: &[EvalValue],
+        loader: &EvalValue,
+    ) -> EvalResult<Option<EvalValue>> {
+        let name = args.first().cloned().unwrap_or(EvalValue::Null);
+        self.handle_class_for_name_3(&name, &EvalValue::boolean(true), Some(loader))
     }
 
     fn is_program_desc(&self, desc: &str) -> bool {

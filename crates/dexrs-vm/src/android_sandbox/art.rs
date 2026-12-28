@@ -380,6 +380,59 @@ impl Evaluator<'_, '_> {
         Ok(pl_val)
     }
 
+    /// `DexPathList.dexElements = elements`: the loader that owns the list now finds the classes
+    /// of these elements. Packers merge the elements of a dynamic loader into the app's own.
+    pub(crate) fn adopt_dex_elements(
+        &mut self,
+        pl_id: ObjId,
+        elements: &EvalValue,
+    ) -> EvalResult<()> {
+        let elements = match elements {
+            EvalValue::Ref(id) => match self.heap.get(*id) {
+                Some(Obj::Array(arr)) => match &arr.data {
+                    ArrData::L(items) => items.clone(),
+                    _ => return Ok(()),
+                },
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        self.charge(elements.len() as u64)?;
+        let paths: Vec<String> = elements
+            .iter()
+            .filter_map(|e| match self.android_obj(e) {
+                Some(AndroidObj::DexPathElement { path, .. }) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let apk = self.virtual_apk_path();
+        let dynamic = paths.iter().any(|p| *p != apk);
+        let owner = self.sandbox.as_ref().and_then(|sb| {
+            let mut lists = sb.android.classloader_path_lists.iter();
+            lists.find(|(_, v)| **v == pl_id).map(|(k, _)| *k)
+        });
+        let Some(owner) = owner else {
+            return Ok(());
+        };
+        if let Some(AndroidObj::ClassLoader { captured_dex }) = self.android_obj_by_id_mut(owner) {
+            *captured_dex = dynamic;
+        }
+        if let Some(sb) = &mut self.sandbox {
+            sb.android.classloader_dex_paths.insert(owner, paths);
+        }
+        Ok(())
+    }
+
+    /// The app's own loader if a packer merged dynamic payloads into it.
+    pub(crate) fn merged_app_loader(&mut self) -> EvalResult<Option<EvalValue>> {
+        let loader = self.current_app_class_loader()?;
+        let merged = matches!(
+            self.android_obj(&loader),
+            Some(AndroidObj::ClassLoader { captured_dex: true })
+        );
+        Ok(merged.then_some(loader))
+    }
+
     /// `DexPathList.nativeLibraryDirectories` / `systemNativeLibraryDirectories`: a cached
     /// mutable `ArrayList<File>` (app lib dir, or `/system/lib64` + `/system_ext/lib64`), so
     /// packers that prepend their own extraction directory see the change.
@@ -681,7 +734,7 @@ impl Evaluator<'_, '_> {
         Ok(self.captured_payloads_define(binary_name)? == Some(true))
     }
 
-    pub(super) fn handle_class_for_name_3(
+    pub(crate) fn handle_class_for_name_3(
         &mut self,
         name_arg: &EvalValue,
         init_arg: &EvalValue,

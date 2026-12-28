@@ -3967,6 +3967,7 @@ package pkg;
 import android.app.ActivityManager;
 import android.app.Application;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
@@ -3993,7 +3994,14 @@ public class Install extends Application {
     }
 
     public static String run(Context base) throws Exception {
-        new Install().attachBaseContext(base);
+        // As packers start the app they carry.
+        Method attach = Application.class.getDeclaredMethod("attach", Context.class);
+        attach.setAccessible(true);
+        attach.invoke(new Install(), base);
+        new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {}
+        };
 
         File stage = new File(base.getFilesDir(), "stage");
         File done = new File(base.getFilesDir(), "done");
@@ -7172,6 +7180,34 @@ public class Loader {
         String s = (String) c.getMethod("secret", String.class).invoke(null, "abc");
         return s + ":" + hiddenFromApp;
     }
+
+    // What packers do: the payload's elements join those of the app's own loader.
+    public static String merged(Context ctx) throws Exception {
+        InputStream in = ctx.getAssets().open("p.bin");
+        byte[] b = new byte[in.available()];
+        for (int at = 0; at < b.length; at += in.read(b, at, b.length - at)) {}
+        for (int i = 0; i < b.length; i++) b[i] ^= 0x5A;
+        ClassLoader app = Loader.class.getClassLoader();
+        Object ours = field(Class.forName("dalvik.system.BaseDexClassLoader"), "pathList").get(app);
+        Object theirs = field(Class.forName("dalvik.system.BaseDexClassLoader"), "pathList")
+            .get(new InMemoryDexClassLoader(ByteBuffer.wrap(b), app));
+        java.lang.reflect.Field elements = field(ours.getClass(), "dexElements");
+        Object[] first = (Object[]) elements.get(ours), second = (Object[]) elements.get(theirs);
+        Object[] all = (Object[]) java.lang.reflect.Array.newInstance(
+            first.getClass().getComponentType(), first.length + second.length);
+        System.arraycopy(first, 0, all, 0, first.length);
+        System.arraycopy(second, 0, all, first.length, second.length);
+        elements.set(ours, all);
+        Class<?> c = ctx.getClassLoader().loadClass("hidden.Hidden");
+        return c.getMethod("secret", String.class).invoke(null, "abc") + ":"
+            + (Class.forName("hidden.Hidden") == c);
+    }
+
+    private static java.lang.reflect.Field field(Class<?> c, String name) throws Exception {
+        java.lang.reflect.Field f = c.getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
 }
 "#,
     ) else {
@@ -7224,6 +7260,18 @@ public class Loader {
             .contains("cba-dalvik.system.InMemoryDexClassLoader:true"),
         "{}",
         run.stdout
+    );
+
+    let mut merged = common;
+    merged[3] = "Lpkg/Loader;->merged(Landroid/content/Context;)Ljava/lang/String;";
+    let run_merged = dexrs(merged);
+    assert!(
+        run_merged
+            .stdout
+            .contains("cba-dalvik.system.PathClassLoader:true"),
+        "{} {}",
+        run_merged.stdout,
+        run_merged.stderr
     );
 
     // `--no-stage2` keeps the old behaviour: a refusal naming the captured class.
