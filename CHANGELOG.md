@@ -2,6 +2,49 @@
 
 All notable changes to `dexrs` are documented in this file. Release versioning and schema compatibility follow [`docs/VERSIONING.md`](docs/VERSIONING.md).
 
+## [0.11.0] - 2026-12-28
+
+Threads and packers release: Java and native threads run side by side, and packers that check for an emulator or start the app they carry get much further. The decompiler prints far more code that `javac` accepts.
+
+**`--runidbg` needs runidbg from [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg), tag `bridge-v4`.** An older one is refused with an error.
+
+### Highlights
+
+- **Threads (`docs/VM.md` §8, §9)**
+  - Java threads take turns inside the sandbox. They wait on monitors, latches, queues, joins and timers, and wake each other. A `wait` that ran out at once, or a worker that had to finish before its starter went on, are gone.
+  - Native worker threads run between and during Java's turns on the same clock. A pthread can wake a Java thread through JNI, and Java that native code calls can wait for another Java thread.
+  - If nothing can go on, the error lists every Java and native thread with what it waits for.
+  - Every run takes the same turns. No host threads are involved.
+- **Packers**
+  - An app's class loader finds the classes a packer adds to its `DexPathList.dexElements`, also through `Class.forName`.
+  - `Application.attach`, by which packers start the app they carry, runs that app's `attachBaseContext`. It was skipped before.
+  - Children of `fork` run, and `waitpid` tells how they ended. Packers use a traced child to look for debuggers.
+  - Generated files in `/proc` cannot be mapped, and `ptrace(PTRACE_TRACEME)` works once, as on a device. Some packers check both and stop or destroy themselves otherwise.
+  - A native worker thread may run 1 billion instructions (was 2 million).
+- **Limits (`docs/VM.md` §10)**: the `[limits]` table of `~/.config/dexrs/default.toml` sets what an evaluation may use, for every command: instructions, time, memory, files, recovered DEX files, sessions.
+- **Java output**: over the test corpus, files with a compile error fell from 58,342 to 1,832, and methods that do not print as normal Java from 3,972 to 1,217.
+  - Headers, overrides, bridges, accessors and `throws` clauses are decided for a whole class hierarchy, so that the printed classes fit each other.
+  - Arguments and receivers get the casts and local types `javac` needs, captured type variables included.
+  - A `final` field that Java's definite assignment rejects prints without `final`. Constant bodies of an enum print once.
+- **Kotlin output**: methods that do not print as normal Kotlin fell from 20,373 to 6,998. Nullability is inferred without metadata, constructors that compute before their constructor call print, and value classes and composable lambdas read as written.
+- **Native code's framework calls** are seen by `--mock`, `--wire`, `dex.hook` and the trace. The `AssetManager.openFd` family works; a compressed asset throws `FileNotFoundException` as on Android.
+
+### Fixes
+
+- `DEXRS_RUNIDBG_TIMEOUT_MS` above 30 seconds had no effect.
+- A negative `int` a JNI callback returned could reach native code as 0.
+- The sign of `NaN` depended on the optimisation level of the build.
+- The build uses Rust 1.98.1. Rust 1.97.0 miscompiled dexrs.
+
+### Breaking changes
+
+- The public constants of limits that are now configurable, such as `dexrs_vm::MAX_VFS_FILES` and `dexrs_vm::MAX_ZIP_ENTRY_BYTES`, are gone. The values are in `dexrs_plugin::limits`.
+
+### Verification
+
+- Full `./scripts/check.sh --apk` green: 3,575 dev, 289 release and 63 real-APK tests passed, 0 failed. The code also compiles for Windows.
+- `dexrs unpack --runidbg` on 99 packed and plain APKs recovers the same app DEX files as before; one app gains a DEX with 150 classes.
+
 ## [0.10.1] - 2026-12-26
 
 Speed release: native code under `--runidbg` runs on a JIT, with the same results as before. It is also the first download with everything in [0.10.0](https://github.com/Arsylk/dexrs/blob/master/CHANGELOG.md#0100---2026-12-24), which has a tag but no binaries because its Windows build failed.

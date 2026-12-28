@@ -1269,7 +1269,7 @@ pub fn zip_entry_data(zip_bytes: &[u8], entry: &ZipEntryInfo) -> Option<std::ops
 }
 
 /// Extracts and decompresses a pre-parsed [`ZipEntryInfo`] from `zip_bytes`, supporting `STORED`
-/// (method `0`) and `DEFLATE` (method `8`) bounded to `max_bytes.min(MAX_ZIP_ENTRY_BYTES)`.
+/// (method `0`) and `DEFLATE` (method `8`) bounded to `max_bytes.min(limits.zip_entry_bytes)`.
 pub fn read_zip_entry_info(
     zip_bytes: &[u8],
     entry: &ZipEntryInfo,
@@ -1335,7 +1335,7 @@ pub fn read_zip_entry_info(
 }
 
 /// Extracts and decompresses `entry_name` from an in-memory ZIP buffer, supporting `STORED`
-/// (method `0`) and `DEFLATE` (method `8`) bounded to `max_bytes.min(MAX_ZIP_ENTRY_BYTES)`.
+/// (method `0`) and `DEFLATE` (method `8`) bounded to `max_bytes.min(limits.zip_entry_bytes)`.
 pub fn read_zip_entry(
     zip_bytes: &[u8],
     entry_name: &str,
