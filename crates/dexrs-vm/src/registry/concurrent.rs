@@ -1,6 +1,5 @@
-//! `java.util.concurrent` executors, futures, latches and locks. The sandbox runs one thread at
-//! a time: a task runs to its end inside the call that submits it, as `Thread.start()` and
-//! `Handler.post()` do, so a future is always done and a lock is always free.
+//! Cooperative executors, futures, queues, latches and locks. Contended
+//! operations suspend the calling guest thread until a wakeup or deadline.
 
 use super::builtins::make_native;
 use super::support::{
@@ -858,7 +857,7 @@ class! {
         ev.charge(1)?;
         ev.init_native_obj(recv, make_native(Lock { owner: None, held: 0 }))
     };
-    fn "lock" | "lockInterruptibly" "()V" => |ev, id, h, _, _, _| {
+    fn "lock" | "lockInterruptibly" "()V" => |ev, id, h, name, _, _| {
         ev.charge(1)?;
         let tid = ev.current_java_tid();
         let acquired = with::<Lock, _>(h, |l| {
@@ -875,6 +874,7 @@ class! {
                 ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
                     reason: crate::sched::WaitReason::Lock {
                         lock: id,
+                        interruptible: name == "lockInterruptibly",
                         timed: false,
                         deadline_ms: None,
                     },
@@ -925,6 +925,7 @@ class! {
             ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
                 reason: crate::sched::WaitReason::Lock {
                     lock: id,
+                    interruptible: true,
                     timed: true,
                     deadline_ms: Some(dl),
                 },

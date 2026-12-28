@@ -96,6 +96,7 @@ pub(crate) enum WaitReason {
     },
     Lock {
         lock: ObjId,
+        interruptible: bool,
         timed: bool,
         deadline_ms: Option<i64>,
     },
@@ -147,7 +148,10 @@ impl WaitReason {
             self,
             Self::ObjectWait { .. }
                 | Self::Latch { .. }
-                | Self::Lock { .. }
+                | Self::Lock {
+                    interruptible: true,
+                    ..
+                }
                 | Self::QueueTake { .. }
                 | Self::QueuePut { .. }
                 | Self::FutureGet { .. }
@@ -530,13 +534,9 @@ impl JavaScheduler {
     /// Releases one hold of monitor `key` by `tid`. Returns `Err(())` if owned by another thread.
     pub(crate) fn monitor_exit(&mut self, key: MonitorKey, tid: u64) -> Result<(), ()> {
         let next = {
-            let Some(m) = self.monitors.get_mut(&key) else {
-                return Ok(());
-            };
-            match m.owner {
-                None => return Ok(()),
-                Some(owner) if owner != tid => return Err(()),
-                Some(_) => {}
+            let m = self.monitors.get_mut(&key).ok_or(())?;
+            if m.owner != Some(tid) {
+                return Err(());
             }
             if m.count > 1 {
                 m.count -= 1;
@@ -813,28 +813,44 @@ impl JavaScheduler {
         }
     }
 
-    /// Interrupts `target_tid`, immediately waking it with `InterruptedException` if parked in an
-    /// interruptible wait.
+    /// A timeout or interrupt ends the wait, but Java must own the monitor
+    /// again at the original depth before it can return or throw.
+    fn reacquire_after_wait(&mut self, tid: u64, key: MonitorKey, saved_count: u32) {
+        if let Some(m) = self.monitors.get_mut(&key) {
+            m.cond_waiters.retain(|w| w.thread_id != tid);
+        }
+        let kind = MonitorWaitKind::ObjectWaitReacquire { saved_count };
+        if self.monitor_enter(key, tid, kind) {
+            if let Some(m) = self.monitors.get_mut(&key) {
+                m.count = saved_count.max(1);
+            }
+            self.make_runnable(tid);
+        } else if let Some(t) = self.threads.get_mut(&tid) {
+            t.state = JavaThreadState::Blocked(WaitReason::Monitor { key, kind });
+        }
+    }
+
+    /// Interrupt an interruptible wait. The thread clears its interrupted
+    /// status when it actually receives the exception.
     pub(crate) fn interrupt_thread(&mut self, target_tid: u64) -> bool {
-        let interruptible = self
-            .threads
-            .get(&target_tid)
-            .is_some_and(|t| match &t.state {
-                JavaThreadState::Blocked(reason) => reason.is_interruptible(),
-                _ => false,
-            });
-        if !interruptible {
+        let Some(t) = self.threads.get_mut(&target_tid) else {
+            return false;
+        };
+        let JavaThreadState::Blocked(reason) = &t.state else {
+            return false;
+        };
+        if !reason.is_interruptible() {
             return false;
         }
-        if let Some(t) = self.threads.get_mut(&target_tid) {
-            if let JavaThreadState::Blocked(WaitReason::ObjectWait { key, .. }) = t.state {
-                if let Some(m) = self.monitors.get_mut(&key) {
-                    m.cond_waiters.retain(|w| w.thread_id != target_tid);
-                }
-            }
-            t.resume_outcome = Some(ResumeOutcome::ThrowInterrupted);
+        t.resume_outcome = Some(ResumeOutcome::ThrowInterrupted);
+        if let WaitReason::ObjectWait {
+            key, saved_count, ..
+        } = *reason
+        {
+            self.reacquire_after_wait(target_tid, key, saved_count);
+        } else {
+            self.make_runnable(target_tid);
         }
-        self.make_runnable(target_tid);
         true
     }
 
@@ -895,21 +911,7 @@ impl JavaScheduler {
                 WaitReason::ObjectWait {
                     key, saved_count, ..
                 } => {
-                    if let Some(m) = self.monitors.get_mut(&key) {
-                        m.cond_waiters.retain(|w| w.thread_id != tid);
-                    }
-                    let kind = MonitorWaitKind::ObjectWaitReacquire { saved_count };
-                    if self.monitor_enter(key, tid, kind) {
-                        if let Some(m) = self.monitors.get_mut(&key) {
-                            m.count = saved_count.max(1);
-                        }
-                        if let Some(t) = self.threads.get_mut(&tid) {
-                            t.resume_outcome = Some(ResumeOutcome::Continue);
-                        }
-                        self.make_runnable(tid);
-                    } else if let Some(t) = self.threads.get_mut(&tid) {
-                        t.state = JavaThreadState::Blocked(WaitReason::Monitor { key, kind });
-                    }
+                    self.reacquire_after_wait(tid, key, saved_count);
                     woken += 1;
                 }
                 WaitReason::Latch { timed: true, .. }
@@ -2417,7 +2419,7 @@ impl Evaluator<'_, '_> {
                         Some("nanosecond timeout value out of range"),
                     ));
                 }
-                if nanos > 0 && ms < i64::MAX {
+                if nanos > 0 && (0..i64::MAX).contains(&ms) {
                     ms + 1
                 } else {
                     ms
@@ -2503,4 +2505,38 @@ enum FrameStep {
 struct FinalizedReturn {
     caller_ret_dst: Option<ValueId>,
     value: Option<EvalValue>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_wait_reacquires_every_hold_before_throwing() {
+        let mut sched = JavaScheduler::default();
+        sched.ensure_main(EvalValue::Null);
+        let key = MonitorKey::Object(ObjId(1));
+        for _ in 0..2 {
+            assert!(sched.monitor_enter(key, 1, MonitorWaitKind::Inst));
+        }
+        let saved_count = sched.object_wait_release(key, 1, None).unwrap();
+        let main = sched.threads.get_mut(&1).unwrap();
+        main.state = JavaThreadState::Blocked(WaitReason::ObjectWait {
+            key,
+            saved_count,
+            deadline_ms: None,
+        });
+        assert!(sched.monitor_enter(key, 2, MonitorWaitKind::Inst));
+        assert!(sched.interrupt_thread(1));
+        assert_eq!(sched.pop_next_runnable(), None);
+        sched.monitor_exit(key, 2).unwrap();
+        assert_eq!(sched.pop_next_runnable(), Some(1));
+        assert!(matches!(
+            sched.threads.get(&1).unwrap().resume_outcome,
+            Some(ResumeOutcome::ThrowInterrupted)
+        ));
+        sched.monitor_exit(key, 1).unwrap();
+        sched.monitor_exit(key, 1).unwrap();
+        assert!(sched.monitor_exit(key, 1).is_err());
+    }
 }

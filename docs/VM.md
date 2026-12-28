@@ -123,6 +123,8 @@ Rules every model follows:
 
 The sandbox runs one guest thread at a time. Each Java thread has a stack of bytecode frames and its own `ThreadLocal` values. A newly started worker gets a turn immediately and can park on a monitor, latch, queue, join or timer. When another thread can run, the interpreter yields after 2,000 instructions. An idle scheduler advances the virtual clock to the next deadline. If no thread or timer can make progress, the refusal lists blocked threads and their wait reasons.
 
+A thread interrupted during `Object.wait()` reacquires its monitor at the original hold count before receiving `InterruptedException`. Contended `ReentrantLock.lock()` keeps waiting on interrupt, while `lockInterruptibly()` can wake and throw.
+
 Returning from the root method ends that evaluation. A persistent session can resume pending workers on a later call. Nested Rust framework callbacks and synchronous JNI callbacks cannot suspend an arbitrary Java stack. File locks still assume a single process.
 
 An app's `Application` is bound as `LoadedApk.makeApplication` does: `attachBaseContext` gets a `ContextImpl`, which is no `ContextWrapper`, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance.

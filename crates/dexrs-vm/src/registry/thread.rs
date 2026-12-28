@@ -396,7 +396,7 @@ fn thread_call(
                 .sandbox
                 .as_ref()
                 .is_some_and(|sb| sb.sched.is_thread_alive(target_tid));
-            if alive && target_tid != ev.current_java_tid() {
+            if alive {
                 if !ev.allow_trampoline {
                     return refuse(Reason::Unmodelled, "Thread.join inside native callback");
                 }
