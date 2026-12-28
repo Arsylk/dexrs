@@ -77,6 +77,11 @@ flags = ["--preset", "dexguard", "--runidbg", "--run-on-create"]
 
 [vm.classes]
 json = true
+
+# What one evaluation may use, for every command. All keys: docs/VM.md, section 10.
+[limits]
+native_timeout_ms = 60_000
+memory_dex_files = 128
 ```
 
 ## What it does

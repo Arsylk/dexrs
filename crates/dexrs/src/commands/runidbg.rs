@@ -7,6 +7,7 @@
 //! re-entrant JNI callbacks (`Call*Method`, `Get*Field`, `Set*Field`,
 //! `NewObject`, `FindClass`) directly against the live DEX VM heap and statics.
 
+use dexrs_plugin::limits::limits;
 use std::cell::RefCell;
 #[cfg(unix)]
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -71,61 +72,36 @@ const MAX_STDERR_BYTES: usize = 32 * 1024;
 #[cfg(unix)]
 const MAX_RPC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
-/// Instructions one native call may run; 0 is no limit. Its 20 s stop a runaway one. Unicorn counts
-/// with a hook on every instruction, which makes native code 2.4 times slower.
+/// Milliseconds one native call may take.
 #[cfg(unix)]
-const MAX_NATIVE_INSTRUCTIONS: u64 = 0;
+fn native_timeout_ms() -> u64 {
+    let set = std::env::var("DEXRS_RUNIDBG_TIMEOUT_MS").ok();
+    set.and_then(|v| v.trim().parse().ok())
+        .unwrap_or(limits().native_timeout_ms)
+}
 
-/// Most bytes of APK assets extracted for native code (128 MiB).
+/// How long to wait for a frame of `runidbg-cli`: longer than it may take for one native call.
 #[cfg(unix)]
-const MAX_STAGED_ASSET_BYTES: u64 = 128 * 1024 * 1024;
+fn rpc_timeout() -> Duration {
+    let call = Duration::from_millis(native_timeout_ms().min(dexrs_plugin::limits::UNLIMITED));
+    (call + Duration::from_secs(10)).max(Duration::from_secs(30))
+}
 
-/// Maximum per-round wall-clock timeout waiting for a FIFO RPC message from `runidbg-cli`.
+/// A limit as the bridge script takes it.
 #[cfg(unix)]
-const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+fn limit(value: u64) -> JsonValue {
+    JsonValue::int(i64::try_from(value).unwrap_or(i64::MAX))
+}
 
 /// Best-effort shutdown timeout for `{"op":"quit"}` during [`Drop`].
 #[cfg(unix)]
 const QUIT_TIMEOUT: Duration = Duration::from_millis(400);
-
-/// Safety bound on nested JNI callbacks serviced during a single `load_library` or `call_native`.
-#[cfg(unix)]
-const MAX_JNI_CALLBACKS_PER_CALL: usize = 1 << 18;
-
-/// Cumulative byte cap across all `lib/arm64-v8a/*.so` libraries staged to `/tmp` for one bridge
-/// session (256 MiB), preventing a multi-library APK from exhausting temporary disk space.
-#[cfg(unix)]
-const MAX_TOTAL_STAGED_NATIVE_BYTES: usize = 256 * 1024 * 1024;
-
-/// Maximum number of Java-dropped VFS files mirrored into `runidbg`'s virtual filesystem.
-#[cfg(unix)]
-const MAX_VFS_SYNC_FILES: usize = 512;
-
-/// Maximum cumulative byte length of Java-dropped VFS files mirrored into `runidbg` (256 MiB).
-#[cfg(unix)]
-const MAX_VFS_SYNC_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 /// Maximum raw byte length of a single Java-dropped VFS file transmitted inline via Base64 over
 /// the JSON FIFO (`4 MiB`, keeping the JSON frame well under [`MAX_RPC_FRAME_BYTES`] = `8 MiB`).
 /// Larger files are staged atomically on disk and transferred via `{"op":"vfs_write_host"}`.
 #[cfg(unix)]
 const MAX_INLINE_VFS_SYNC_BYTES: usize = 4 * 1024 * 1024;
-
-/// Maximum raw APK byte length staged and mounted into `runidbg`'s VFS (256 MiB).
-#[cfg(unix)]
-const MAX_MOUNTED_APK_BYTES: usize = 256 * 1024 * 1024;
-
-/// Maximum number of guest-memory DEX artifacts recovered per bridge session.
-#[cfg(unix)]
-const MAX_GUEST_DEX_ARTIFACTS: usize = 64;
-
-/// Maximum byte length of a single guest-memory DEX payload (128 MiB).
-#[cfg(any(unix, test))]
-const MAX_GUEST_DEX_SINGLE_BYTES: usize = 128 * 1024 * 1024;
-
-/// Cumulative byte cap across all guest-memory DEX artifacts retained by one bridge session (512 MiB).
-#[cfg(unix)]
-const MAX_GUEST_DEX_TOTAL_BYTES: usize = 512 * 1024 * 1024;
 
 /// Standard DEX header length (`0x70` bytes).
 #[cfg(any(unix, test))]
@@ -134,10 +110,6 @@ const DEX_HEADER_SIZE: usize = 0x70;
 /// Standard little-endian DEX `endian_tag` (`0x12345678`).
 #[cfg(any(unix, test))]
 const DEX_ENDIAN_CONSTANT: u32 = 0x1234_5678;
-
-/// Maximum wall-clock timeout waiting for a post-call `scan_dex` RPC reply.
-#[cfg(unix)]
-const SCAN_DEX_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum wall-clock wait while unblocking and joining a timed-out FIFO worker thread.
 #[cfg(unix)]
@@ -868,7 +840,7 @@ impl RunidbgBridge {
         let mut assets_staged = false;
         let staged_libs = if let Some(ctx) = apk_ctx {
             let (libs, reads_assets) =
-                stage_native_libs(&libs_dir, ctx, MAX_TOTAL_STAGED_NATIVE_BYTES)?;
+                stage_native_libs(&libs_dir, ctx, limits().native_libs_bytes)?;
             if reads_assets {
                 stage_assets(&assets_dir, ctx)?;
                 assets_staged = true;
@@ -894,7 +866,7 @@ impl RunidbgBridge {
         );
         let apk = apk_ctx
             .and_then(EvalApkContext::apk_bytes)
-            .filter(|bytes| bytes.len() <= MAX_MOUNTED_APK_BYTES);
+            .filter(|bytes| bytes.len() <= limits().native_apk_bytes);
         let mounted_paths = install.place(temp_dir.rootfs_dir(), &libs_dir, apk)?;
         let script_src = build_bridge_js(
             &libs_dir,
@@ -1016,7 +988,7 @@ impl RunidbgBridge {
     /// another [`BRIDGE_API`]. Without this an older one runs, misses files and calls the bridge
     /// relies on, and the unpack ends with nothing found instead of an error.
     fn handshake(&mut self, cli_path: &Path) -> std::result::Result<(), String> {
-        let hello = self.read_frame(RPC_TIMEOUT)?;
+        let hello = self.read_frame(rpc_timeout())?;
         let got = hello.get("bridgeApi").and_then(JsonValue::as_u64);
         if got == Some(u64::from(BRIDGE_API)) {
             return Ok(());
@@ -1084,11 +1056,11 @@ impl RunidbgBridge {
     fn send_frame(&mut self, msg: &JsonValue) -> std::result::Result<(), String> {
         let json = with_clock(msg, &self.clock);
         rpc_debug_log(">>", &json);
-        self.write_fifo_timeout(json, RPC_TIMEOUT)
+        self.write_fifo_timeout(json, rpc_timeout())
     }
 
     pub(crate) fn read_script_msg(&mut self) -> std::result::Result<JsonValue, String> {
-        self.read_frame(Duration::from_secs(120))
+        self.read_frame(rpc_timeout().max(Duration::from_secs(120)))
     }
 
     pub(crate) fn send_script_reply(&mut self, msg: &JsonValue) -> std::result::Result<(), String> {
@@ -2192,7 +2164,7 @@ impl RunidbgBridge {
                     .with_message(self.last_diag_summary()),
             );
         }
-        let raw = match self.read_fifo_timeout(RPC_TIMEOUT) {
+        let raw = match self.read_fifo_timeout(rpc_timeout()) {
             Ok(v) => v,
             Err(err) => {
                 self.bridge_diagnostics.push(MissingEnv {
@@ -2244,7 +2216,7 @@ impl RunidbgBridge {
     /// `runidbg`'s VFS, skipping cloning in O(1) when [`JniVmView::vfs_generation`] is unchanged,
     /// staging payloads larger than [`MAX_INLINE_VFS_SYNC_BYTES`] via host files so JSON-RPC
     /// frames never approach [`MAX_RPC_FRAME_BYTES`], and recording [`MissingEnv`] diagnostics
-    /// whenever [`MAX_VFS_SYNC_FILES`] or [`MAX_VFS_SYNC_TOTAL_BYTES`] caps drop a file.
+    /// whenever `limits.vfs_sync_files` or `limits.vfs_sync_bytes` caps drop a file.
     fn sync_vfs(&mut self, vm: &dyn JniVmView) -> Result<(), Refusal> {
         // Unified tmpfs rootfs fast path: regular files & directories are already shared in real
         // time on `rootfs/` with zero IPC and zero caps. Only sync whiteouts and unlinked FD
@@ -2309,7 +2281,7 @@ impl RunidbgBridge {
         let mut count: usize = 0;
         let mut total_bytes: usize = 0;
         for (idx, (path, bytes)) in files.into_iter().enumerate() {
-            if count >= MAX_VFS_SYNC_FILES {
+            if count >= limits().vfs_sync_files {
                 let omitted = total_files.saturating_sub(idx);
                 if self.bridge_diagnostics.len() < dexrs_vm::MAX_MISSING_ENV {
                     self.bridge_diagnostics.push(MissingEnv {
@@ -2318,8 +2290,7 @@ impl RunidbgBridge {
                         name: path,
                         descriptor: "()V".to_owned(),
                         reason: format!(
-                            "Java VFS file skipped during runidbg sync: exceeded {MAX_VFS_SYNC_FILES} file cap ({omitted} file(s) omitted)"
-                        ),
+                            "Java VFS file skipped during runidbg sync: exceeded {limit} file cap ({omitted} file(s) omitted)", limit = limits().vfs_sync_files),
                         caller: None,
                         suggested_mock:
                             "reduce Java-dropped VFS file count or inspect captured_artifacts directly"
@@ -2329,7 +2300,7 @@ impl RunidbgBridge {
                 break;
             }
             let next_total = total_bytes.checked_add(bytes.len());
-            if next_total.is_none_or(|n| n > MAX_VFS_SYNC_TOTAL_BYTES) {
+            if next_total.is_none_or(|n| n > limits().vfs_sync_bytes) {
                 if self.bridge_diagnostics.len() < dexrs_vm::MAX_MISSING_ENV {
                     self.bridge_diagnostics.push(MissingEnv {
                         kind: MissingEnvKind::NativeMethod,
@@ -2337,9 +2308,8 @@ impl RunidbgBridge {
                         name: path,
                         descriptor: "()V".to_owned(),
                         reason: format!(
-                            "Java VFS file ({} bytes) skipped during runidbg sync: cumulative size exceeds {MAX_VFS_SYNC_TOTAL_BYTES} byte cap",
-                            bytes.len()
-                        ),
+                            "Java VFS file ({} bytes) skipped during runidbg sync: cumulative size exceeds {limit} byte cap",
+                            bytes.len(), limit = limits().vfs_sync_bytes),
                         caller: None,
                         suggested_mock:
                             "reduce Java-dropped VFS payload size or inspect captured_artifacts directly"
@@ -2349,7 +2319,7 @@ impl RunidbgBridge {
                 continue;
             }
             count += 1;
-            total_bytes = next_total.unwrap_or(MAX_VFS_SYNC_TOTAL_BYTES);
+            total_bytes = next_total.unwrap_or(limits().vfs_sync_bytes);
 
             if self
                 .synced_vfs
@@ -2411,19 +2381,22 @@ impl RunidbgBridge {
     /// [`EvalArtifactKind::DynamicDex`] entries to [`Self::captured_artifacts`].
     fn scan_guest_dexes(&mut self) {
         if !self.alive
-            || self.captured_artifacts.len() >= MAX_GUEST_DEX_ARTIFACTS
-            || self.captured_artifact_bytes >= MAX_GUEST_DEX_TOTAL_BYTES
+            || self.captured_artifacts.len() >= limits().memory_dex_files
+            || self.captured_artifact_bytes >= limits().memory_dex_total_bytes
         {
             return;
         }
         let req = JsonValue::object([("op", JsonValue::str("scan_dex"))]);
         if self
-            .write_fifo_timeout(req.to_json(), SCAN_DEX_TIMEOUT)
+            .write_fifo_timeout(
+                req.to_json(),
+                Duration::from_millis(limits().memory_scan_ms),
+            )
             .is_err()
         {
             return;
         }
-        let Ok(raw) = self.read_fifo_timeout(SCAN_DEX_TIMEOUT) else {
+        let Ok(raw) = self.read_fifo_timeout(Duration::from_millis(limits().memory_scan_ms)) else {
             return;
         };
         let Ok(parsed) = JsonValue::parse_compact(raw.trim()) else {
@@ -2459,13 +2432,13 @@ impl RunidbgBridge {
             else {
                 continue;
             };
-            if self.captured_artifacts.len() >= MAX_GUEST_DEX_ARTIFACTS {
+            if self.captured_artifacts.len() >= limits().memory_dex_files {
                 continue;
             }
             let Some(next_total) = self.captured_artifact_bytes.checked_add(bytes.len()) else {
                 continue;
             };
-            if next_total > MAX_GUEST_DEX_TOTAL_BYTES {
+            if next_total > limits().memory_dex_total_bytes {
                 continue;
             }
             if verify_dex_adler32(&bytes).is_none() {
@@ -2610,7 +2583,7 @@ impl JniBridgeHost for RunidbgHost {
         let mut bridge = self.0.try_borrow_mut().ok()?;
         let req = JsonValue::object([("op", JsonValue::str("thread_dump"))]);
         bridge.send_frame(&req).ok()?;
-        let reply = bridge.read_frame(RPC_TIMEOUT).ok()?;
+        let reply = bridge.read_frame(rpc_timeout()).ok()?;
         reply.get("threads").and_then(JsonValue::as_string)
     }
 
@@ -2774,7 +2747,7 @@ impl RunidbgHost {
             argument,
         ]);
         bridge.send_frame(&request).ok()?;
-        let reply = bridge.read_frame(RPC_TIMEOUT).ok()?;
+        let reply = bridge.read_frame(rpc_timeout()).ok()?;
         if reply.get("ok").and_then(JsonValue::as_bool) != Some(true) {
             return None;
         }
@@ -2793,8 +2766,8 @@ impl RunidbgHost {
         vm: &mut dyn JniVmView,
     ) -> std::result::Result<JsonValue, String> {
         self.bridge().send_frame(request)?;
-        for _ in 0..=MAX_JNI_CALLBACKS_PER_CALL {
-            let frame = self.bridge().read_frame(RPC_TIMEOUT)?;
+        for _ in 0..=limits().native_callbacks {
+            let frame = self.bridge().read_frame(rpc_timeout())?;
             let op = frame
                 .get("op")
                 .and_then(JsonValue::as_string)
@@ -2821,10 +2794,11 @@ impl RunidbgHost {
             self.bridge().send_frame(&reply)?;
         }
         // The child is still blocked mid-call on the FIFO; tear it down so later RPCs cannot
-        // desynchronize or hang for `RPC_TIMEOUT`.
+        // desynchronize or hang for `rpc_timeout`.
         self.bridge().kill_child();
         Err(format!(
-            "exceeded maximum {MAX_JNI_CALLBACKS_PER_CALL} JNI callbacks in a single native call"
+            "exceeded maximum {limit} JNI callbacks in a single native call",
+            limit = limits().native_callbacks
         ))
     }
 
@@ -3234,12 +3208,12 @@ fn sweep_rootfs_dir_into(
     total_bytes: &mut usize,
 ) {
     const MAX_SWEEP_DEPTH: usize = 16;
-    const MAX_SWEEP_FILES: usize = MAX_VFS_SYNC_FILES;
+    let max_files = limits().vfs_sync_files;
 
     let mut stack: Vec<(PathBuf, String, usize)> = vec![(rootfs.to_path_buf(), String::new(), 0)];
     let mut visited = 0usize;
     while let Some((dir, rel_prefix, depth)) = stack.pop() {
-        if depth > MAX_SWEEP_DEPTH || visited >= MAX_SWEEP_FILES {
+        if depth > MAX_SWEEP_DEPTH || visited >= max_files {
             continue;
         }
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -3248,7 +3222,7 @@ fn sweep_rootfs_dir_into(
         let mut entries: Vec<std::fs::DirEntry> = rd.flatten().collect();
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
-            if visited >= MAX_SWEEP_FILES {
+            if visited >= max_files {
                 break;
             }
             let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
@@ -3281,8 +3255,8 @@ fn sweep_rootfs_dir_into(
             }
             let file_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
             if file_len == 0
-                || file_len > MAX_GUEST_DEX_SINGLE_BYTES
-                || total_bytes.saturating_add(file_len) > MAX_GUEST_DEX_TOTAL_BYTES
+                || file_len > limits().memory_dex_bytes
+                || total_bytes.saturating_add(file_len) > limits().memory_dex_total_bytes
             {
                 continue;
             }
@@ -3359,13 +3333,13 @@ fn stage_native_libs(
 }
 
 /// Extracts the APK's assets under `dir`, which the guest sees as `/assets`, where `runidbg`
-/// looks for what `AAssetManager_open` names. Assets past [`MAX_STAGED_ASSET_BYTES`] in all are
+/// looks for what `AAssetManager_open` names. Assets past `limits.native_asset_bytes` in all are
 /// left out, and native code finds them missing.
 #[cfg(unix)]
 fn stage_assets(dir: &Path, ctx: &dyn EvalApkContext) -> std::result::Result<(), String> {
     let fail = |e: std::io::Error| format!("failed to stage APK assets for runidbg: {e}");
     std::fs::create_dir_all(dir).map_err(fail)?;
-    let mut left = MAX_STAGED_ASSET_BYTES;
+    let mut left = limits().native_asset_bytes;
     for entry in ctx.list_apk_entries() {
         let Some(rel) = entry.strip_prefix("assets/") else {
             continue;
@@ -3559,7 +3533,7 @@ fn collect_registered_natives(
         return;
     };
     for item in items {
-        if events.len() >= dexrs_vm::MAX_CAPTURED_EVENTS {
+        if events.len() >= limits().events {
             break;
         }
         let Some(cls_raw) = item.get("className").and_then(JsonValue::as_string) else {
@@ -3701,7 +3675,7 @@ impl InstalledApp {
 fn verify_dex_adler32(bytes: &[u8]) -> Option<u32> {
     const MOD_ADLER: u32 = 65_521;
 
-    if bytes.len() < DEX_HEADER_SIZE || bytes.len() > MAX_GUEST_DEX_SINGLE_BYTES {
+    if bytes.len() < DEX_HEADER_SIZE || bytes.len() > limits().memory_dex_bytes {
         return None;
     }
     if bytes.get(0..5)? != b"dex\n0" || *bytes.get(7)? != 0 {
@@ -3803,19 +3777,19 @@ fn read_and_unlink_dex_dump(
     {
         return None;
     }
-    if meta.len() > MAX_GUEST_DEX_SINGLE_BYTES as u64 {
+    if meta.len() > limits().memory_dex_bytes as u64 {
         let _ = std::fs::remove_file(&canonical);
         return None;
     }
     let read_res = std::fs::File::open(&canonical).and_then(|f| {
         let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-        f.take((MAX_GUEST_DEX_SINGLE_BYTES as u64).saturating_add(1))
+        f.take((limits().memory_dex_bytes as u64).saturating_add(1))
             .read_to_end(&mut buf)?;
         Ok(buf)
     });
     let _ = std::fs::remove_file(&canonical);
     let buf = read_res.ok()?;
-    (buf.len() <= MAX_GUEST_DEX_SINGLE_BYTES).then_some(buf)
+    (buf.len() <= limits().memory_dex_bytes).then_some(buf)
 }
 
 /// The phone and the app process `package_name` as the object `emu.vfs.setDevice` takes, so that
@@ -3981,21 +3955,18 @@ fn build_bridge_js(
         ("bridgeApi", JsonValue::int(i64::from(BRIDGE_API))),
         (
             "timeoutMs",
-            JsonValue::str(
-                &std::env::var("DEXRS_RUNIDBG_TIMEOUT_MS")
-                    .ok()
-                    .and_then(|v| v.trim().parse::<u64>().ok())
-                    .unwrap_or(20_000)
-                    .to_string(),
-            ),
+            JsonValue::str(&native_timeout_ms().to_string()),
         ),
+        ("workerInstructions", limit(limits().worker_instructions)),
+        ("workerYields", limit(limits().worker_yields)),
+        ("childInstructions", limit(limits().child_instructions)),
         (
             "maxInstructions",
             JsonValue::str(
                 &std::env::var("DEXRS_RUNIDBG_MAX_INSNS")
                     .ok()
                     .and_then(|v| v.trim().parse::<u64>().ok())
-                    .unwrap_or(MAX_NATIVE_INSTRUCTIONS)
+                    .unwrap_or(limits().native_instructions)
                     .to_string(),
             ),
         ),
@@ -4671,13 +4642,13 @@ mod tests {
         // 5a. Oversized single file exceeding `MAX_VFS_SYNC_TOTAL_BYTES` (32 MiB)
         vm.files.push((
             "/data/app/oversized.bin".to_owned(),
-            vec![0u8; MAX_VFS_SYNC_TOTAL_BYTES + 1],
+            vec![0u8; limits().vfs_sync_bytes + 1],
         ));
         vm.generation = 4;
         bridge.sync_vfs(&vm).unwrap();
         // 5b. Over-count files exceeding `MAX_VFS_SYNC_FILES` (128)
-        let mut many_files = Vec::with_capacity(MAX_VFS_SYNC_FILES + 2);
-        for i in 0..MAX_VFS_SYNC_FILES {
+        let mut many_files = Vec::with_capacity(limits().vfs_sync_files + 2);
+        for i in 0..limits().vfs_sync_files {
             let p = format!("/data/app/cached_{i:03}.bin");
             bridge.synced_vfs.insert(p.clone(), vec![1u8]);
             many_files.push((p, vec![1u8]));

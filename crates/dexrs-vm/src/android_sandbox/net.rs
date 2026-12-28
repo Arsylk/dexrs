@@ -3,11 +3,11 @@
 
 use super::{
     AndroidObj, ArrData, BTreeMap, EvalEventKind, EvalResult, EvalValue, Evaluator,
-    MAX_CAPTURED_EVENT_BODY_BYTES, MAX_CAPTURED_EVENTS, MAX_HTTP_HEADER_VALUE_BYTES,
-    MAX_HTTP_TOTAL_HEADER_BYTES, ObjId, ParsedUri, Reason, refuse, resolve_relative_url,
-    truncate_utf8_bytes,
+    MAX_HTTP_HEADER_VALUE_BYTES, MAX_HTTP_TOTAL_HEADER_BYTES, ObjId, ParsedUri, Reason, refuse,
+    resolve_relative_url, truncate_utf8_bytes,
 };
 use crate::registry::maps::JMap;
+use dexrs_plugin::limits::limits;
 
 impl Evaluator<'_, '_> {
     // -----------------------------------------------------------------------
@@ -52,7 +52,7 @@ impl Evaluator<'_, '_> {
         };
         if let Some(idx) = event_idx {
             sb.update_event(idx, None, Some(&detail));
-        } else if sb.events.len() < MAX_CAPTURED_EVENTS {
+        } else if sb.events.len() < limits().events {
             let body_opt = match sb.android.objects.get(&conn_id) {
                 Some(AndroidObj::HttpConn { req_body, .. }) if !req_body.is_empty() => {
                     Some(req_body.clone())
@@ -705,10 +705,10 @@ impl Evaluator<'_, '_> {
                     event_idx,
                     ..
                 }) => {
-                    if req_body.len() >= MAX_CAPTURED_EVENT_BODY_BYTES {
+                    if req_body.len() >= limits().event_body_bytes {
                         return Ok(None);
                     }
-                    let rem = MAX_CAPTURED_EVENT_BODY_BYTES.saturating_sub(req_body.len());
+                    let rem = limits().event_body_bytes.saturating_sub(req_body.len());
                     let take = data.len().min(rem);
                     if let Some(slice) = data.get(..take) {
                         req_body.extend_from_slice(slice);
@@ -935,7 +935,7 @@ impl Evaluator<'_, '_> {
         }
         if let Some(idx) = event_idx {
             sb.update_event(idx, Some(&target), Some(&detail));
-        } else if sb.events.len() < MAX_CAPTURED_EVENTS {
+        } else if sb.events.len() < limits().events {
             let body_opt = match sb.android.objects.get(&socket_id) {
                 Some(AndroidObj::Socket { out_buf, .. }) if !out_buf.is_empty() => {
                     Some(out_buf.clone())
@@ -1213,10 +1213,10 @@ impl Evaluator<'_, '_> {
                 Some(AndroidObj::Socket {
                     out_buf, event_idx, ..
                 }) => {
-                    if out_buf.len() >= MAX_CAPTURED_EVENT_BODY_BYTES {
+                    if out_buf.len() >= limits().event_body_bytes {
                         return Ok(None);
                     }
-                    let rem = MAX_CAPTURED_EVENT_BODY_BYTES.saturating_sub(out_buf.len());
+                    let rem = limits().event_body_bytes.saturating_sub(out_buf.len());
                     let take = data.len().min(rem);
                     if let Some(slice) = data.get(..take) {
                         out_buf.extend_from_slice(slice);

@@ -762,11 +762,6 @@ pub struct Heap {
 /// elements).
 pub const HEAP_LIMIT: usize = 1 << 24;
 
-/// The heap bound of an `EvalMode::Sandbox` session (`dexrs eval` / `unpack`): whole-app
-/// packer runs decrypt multi-megabyte payloads through many intermediate arrays, which the
-/// fold bound [`HEAP_LIMIT`] (sized for one string decryptor) cannot hold.
-pub const SANDBOX_HEAP_LIMIT: usize = 1 << 28;
-
 /// The most array elements and string code units one [`Heap::export`] produces. An array
 /// is exported at most once (a second path to it refuses, see [`Heap::export`]), so only a
 /// string shared by many arrays can make an export larger than the heap; this bounds it.

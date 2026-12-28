@@ -6234,7 +6234,7 @@ const W13A_VFS_SMALI: &str = r#".class public Ltest/W13Vfs;
 
 .method public static vfsBudgetOverflow()V
     .registers 5
-    # Write 1 MiB chunk 40 times -> exceeds 32 MiB MAX_VFS_TOTAL_BYTES cap!
+    # Write 1 MiB chunk 40 times -> exceeds 32 MiB limits().vfs_bytes cap!
     const/high16 v0, 0x100000
     new-array v0, v0, [B
     new-instance v1, Ljava/io/FileOutputStream;

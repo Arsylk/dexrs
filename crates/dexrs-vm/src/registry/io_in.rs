@@ -4,6 +4,7 @@
 //! and archive streams are in [`super::zip`], the cipher stream's transform in
 //! [`super::crypto`].
 
+use dexrs_plugin::limits::limits;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -267,7 +268,7 @@ impl Evaluator<'_, '_> {
     pub(crate) fn in_drain(&mut self, s: &EvalValue) -> EvalResult<Vec<u8>> {
         let mut out = Vec::new();
         while let Some(b) = self.in_read(s, 8192)? {
-            if out.len().saturating_add(b.len()) > crate::vfs::MAX_ZIP_ENTRY_BYTES {
+            if out.len().saturating_add(b.len()) > limits().zip_entry_bytes {
                 return refuse(Reason::Size, "InputStream exceeds budget");
             }
             out.extend(b);
@@ -283,7 +284,7 @@ impl Evaluator<'_, '_> {
                 Some(b) => out.extend(b),
                 None => break,
             }
-            if out.len() > crate::vfs::MAX_ZIP_ENTRY_BYTES {
+            if out.len() > limits().zip_entry_bytes {
                 return refuse(Reason::Size, "InputStream exceeds budget");
             }
         }

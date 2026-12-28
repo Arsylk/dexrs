@@ -7,6 +7,7 @@
 
 #![cfg(all(feature = "vm", unix))]
 
+use dexrs_plugin::limits::limits;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -27,8 +28,8 @@ use dexrs_vm::{
 };
 
 use crate::commands::eval::{
-    EvalArgs, LazyJdkSession, MAX_DEPTH, MAX_OVERLAY_DEX_BYTES, build_sandbox_policy,
-    build_sandbox_program, convert_missing_env, merge_artifacts, merge_events, merge_missing_env,
+    EvalArgs, LazyJdkSession, MAX_DEPTH, build_sandbox_policy, build_sandbox_program,
+    convert_missing_env, merge_artifacts, merge_events, merge_missing_env,
     normalize_class_descriptor, parse_wire_spec,
 };
 use crate::commands::runidbg::{RunidbgBridge, RunidbgHost, device_profile_to_json};
@@ -38,8 +39,6 @@ use crate::commands::unpack::{
 use crate::commands::vm_config::{ParsedMock, expand_presets, parse_mock_or_wildcard};
 use crate::jdkhelper::{ApiRange, CLASS_SET_API, JdkChoice};
 use crate::{Error, Result};
-
-const HOOK_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// One registered `dex.hook(...)` matcher shared between the session loop and `ScriptHookHost`.
 #[derive(Debug, Clone)]
@@ -178,7 +177,7 @@ impl ScriptHookHost {
             &self.resp_fifo,
             &req,
             &self.clock,
-            HOOK_RPC_TIMEOUT,
+            Duration::from_millis(limits().hook_timeout_ms),
         )
         .map_err(|e| Refusal::new(Reason::Unmodelled, "dex.hook RPC failed").with_message(e))
     }
@@ -363,7 +362,7 @@ fn safe_read_rootfs_file(rootfs: &Path, guest_path: &str) -> Option<Vec<u8>> {
         return None;
     }
     let meta = std::fs::symlink_metadata(&host).ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_OVERLAY_DEX_BYTES as u64 {
+    if !meta.file_type().is_file() || meta.len() > limits().overlay_bytes as u64 {
         return None;
     }
     std::fs::read(&host).ok()
@@ -1231,7 +1230,7 @@ fn run_script_core(
             for hp in &host_paths {
                 let p = Path::new(hp);
                 if let Ok(meta) = std::fs::metadata(p) {
-                    if meta.is_file() && meta.len() <= MAX_OVERLAY_DEX_BYTES as u64 {
+                    if meta.is_file() && meta.len() <= limits().overlay_bytes as u64 {
                         if let Ok(raw) = std::fs::read(p) {
                             extract_dexes_from_bytes(hp, &raw, &mut candidates);
                         }

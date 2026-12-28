@@ -1,6 +1,7 @@
 //! `java.util` lists, sets, deques and their views and iterators, `Collections` and `Arrays`
 //! members that work on them. The maps, which the sets are built on, are in [`super::maps`].
 
+use dexrs_plugin::limits::limits;
 use std::collections::VecDeque;
 
 use super::builtins::make_native;
@@ -13,8 +14,6 @@ use crate::eval::Evaluator;
 use crate::refusal::{EvalResult, Reason, refuse};
 use crate::value::{ArrData, EvalValue, Obj, ObjId};
 
-/// The most elements one collection may hold.
-const MAX_ITEMS: usize = 1 << 20;
 const UNSUPPORTED: &str = "Ljava/lang/UnsupportedOperationException;";
 const CONCURRENT: &str = "Ljava/util/ConcurrentModificationException;";
 
@@ -179,7 +178,7 @@ impl Evaluator<'_, '_> {
             .unwrap_or(EvalValue::Null);
         let mut out = Vec::new();
         while self.java_call_int(&it, "hasNext", "()Z", &[])? != 0 {
-            if out.len() >= MAX_ITEMS {
+            if out.len() >= limits().collection_items {
                 return refuse(Reason::Budget, "collection item limit exceeded");
             }
             let next = self.java_call(&it, "next", "()Ljava/lang/Object;", &[])?;
@@ -309,7 +308,7 @@ impl Evaluator<'_, '_> {
             }
             Kind::List(_) => {
                 let n = change(&h, |v| {
-                    if v.len() < MAX_ITEMS {
+                    if v.len() < limits().collection_items {
                         v.insert(i.min(v.len()), x);
                         Some(v.len())
                     } else {
@@ -508,7 +507,7 @@ impl Evaluator<'_, '_> {
             return self.throw_java(NPE, None);
         }
         let (mut v, cmp) = heap_take(h)?;
-        if v.len() >= MAX_ITEMS {
+        if v.len() >= limits().collection_items {
             return refuse(Reason::Budget, "collection item limit exceeded");
         }
         let at = v.len();
@@ -1873,7 +1872,7 @@ fn constant(
                 let msg = format!("List length = {n}");
                 return ev.throw_java(IAE, Some(&msg));
             }
-            if n as usize > MAX_ITEMS {
+            if n as usize > limits().collection_items {
                 return refuse(Reason::Budget, "collection item limit exceeded");
             }
             ev.charge(n as u64)?;

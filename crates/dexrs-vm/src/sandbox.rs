@@ -11,6 +11,7 @@
 //! - Bounded call tracing (`EvalTraceEntry`, capped at [`MAX_TRACE_ENTRIES`]).
 //! - Strict fuel and call-depth caps.
 
+use dexrs_plugin::limits::limits;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -34,7 +35,7 @@ use crate::statics::{ClinitState, StaticStore};
 use crate::value::{
     ArrData, EvalValue, Exported, Obj, ObjId, Origin, ScratchObj, is_reference, wire_units,
 };
-use crate::vfs::{MAX_ZIP_ENTRY_BYTES, SandboxVfs};
+use crate::vfs::SandboxVfs;
 
 /// Upper bound on sandbox fuel budget (`req.max_fuel` is clamped to this).
 pub const MAX_SANDBOX_FUEL: u64 = 2_000_000_000;
@@ -48,16 +49,6 @@ pub const MAX_TRACE_ENTRIES: usize = DEFAULT_TRACE_LIMIT;
 
 /// Upper bound on recorded [`MissingEnv`] diagnostics per sandbox evaluation.
 pub const MAX_MISSING_ENV: usize = 64;
-
-/// Upper bound on recorded [`EvalCapturedEvent`] entries per sandbox session.
-pub const MAX_CAPTURED_EVENTS: usize = 256;
-
-/// Upper bound on raw `body` bytes retained for any single [`EvalCapturedEvent`] (256 KiB).
-pub const MAX_CAPTURED_EVENT_BODY_BYTES: usize = 256 * 1024;
-
-/// Upper bound on cumulative raw `body` bytes retained across all [`EvalCapturedEvent`]s in one
-/// sandbox session (4 MiB).
-pub const MAX_TOTAL_EVENT_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Upper bound on UTF-8 byte length retained for [`EvalCapturedEvent::target`] (4 KiB).
 pub const MAX_EVENT_TARGET_BYTES: usize = 4 * 1024;
@@ -346,9 +337,9 @@ pub(crate) struct SandboxState<'a> {
     pub vfs: SandboxVfs,
     /// The process clock, shared with an attached native bridge.
     pub clock: VmClock,
-    /// Session-wide captured runtime events (bounded by [`MAX_CAPTURED_EVENTS`]).
+    /// Session-wide captured runtime events (bounded by `limits.events`).
     pub events: Vec<EvalCapturedEvent>,
-    /// Cumulative raw `body` bytes retained across `events` (bounded by [`MAX_TOTAL_EVENT_BODY_BYTES`]).
+    /// Cumulative raw `body` bytes retained across `events` (bounded by `limits.event_total_bytes`).
     /// The most recent exceptions raised in the sandbox (bounded ring, see
     /// [`MAX_THROWN_LOG`]), keyed by exception object; appended to the report's events.
     pub thrown_log: std::collections::VecDeque<(crate::value::ObjId, EvalCapturedEvent)>,
@@ -392,9 +383,9 @@ impl<'a> SandboxState<'a> {
         }
     }
 
-    /// Records a bounded runtime event into `self.events`, enforcing [`MAX_CAPTURED_EVENTS`],
-    /// [`MAX_EVENT_TARGET_BYTES`], [`MAX_EVENT_DETAIL_BYTES`], [`MAX_CAPTURED_EVENT_BODY_BYTES`],
-    /// and [`MAX_TOTAL_EVENT_BODY_BYTES`].
+    /// Records a bounded runtime event into `self.events`, enforcing `limits.events`,
+    /// [`MAX_EVENT_TARGET_BYTES`], [`MAX_EVENT_DETAIL_BYTES`], `limits.event_body_bytes`,
+    /// and `limits.event_total_bytes`.
     ///
     /// Returns the index of the recorded event in `self.events`, or `None` when the event cap
     /// has already been reached.
@@ -405,17 +396,19 @@ impl<'a> SandboxState<'a> {
         detail: impl Into<Box<str>>,
         body: Option<Vec<u8>>,
     ) -> Option<usize> {
-        if self.events.len() >= MAX_CAPTURED_EVENTS {
+        if self.events.len() >= limits().events {
             return None;
         }
         let bounded_body = body.and_then(|mut b| {
-            if b.len() > MAX_CAPTURED_EVENT_BODY_BYTES {
-                b.truncate(MAX_CAPTURED_EVENT_BODY_BYTES);
+            if b.len() > limits().event_body_bytes {
+                b.truncate(limits().event_body_bytes);
             }
             if b.is_empty() {
                 return Some(b);
             }
-            let rem = MAX_TOTAL_EVENT_BODY_BYTES.saturating_sub(self.event_body_bytes);
+            let rem = limits()
+                .event_total_bytes
+                .saturating_sub(self.event_body_bytes);
             if rem == 0 {
                 return None;
             }
@@ -451,8 +444,8 @@ impl<'a> SandboxState<'a> {
     }
 
     /// Appends `slice` incrementally to the `body` of an already-recorded event at `idx` in
-    /// `O(slice.len())` time, enforcing [`MAX_CAPTURED_EVENT_BODY_BYTES`] and
-    /// [`MAX_TOTAL_EVENT_BODY_BYTES`].
+    /// `O(slice.len())` time, enforcing `limits.event_body_bytes` and
+    /// `limits.event_total_bytes`.
     pub(crate) fn append_event_body(&mut self, idx: usize, slice: &[u8]) {
         if slice.is_empty() {
             return;
@@ -461,8 +454,10 @@ impl<'a> SandboxState<'a> {
             return;
         };
         let cur_len = ev.body.as_ref().map_or(0, Vec::len);
-        let rem_event = MAX_CAPTURED_EVENT_BODY_BYTES.saturating_sub(cur_len);
-        let rem_total = MAX_TOTAL_EVENT_BODY_BYTES.saturating_sub(self.event_body_bytes);
+        let rem_event = limits().event_body_bytes.saturating_sub(cur_len);
+        let rem_total = limits()
+            .event_total_bytes
+            .saturating_sub(self.event_body_bytes);
         let take = slice.len().min(rem_event).min(rem_total);
         if take == 0 {
             return;
@@ -825,17 +820,17 @@ fn extract_capture_body(heap: &crate::value::Heap, v: &EvalValue) -> Option<Vec<
             Some(
                 bytes
                     .iter()
-                    .take(MAX_CAPTURED_EVENT_BODY_BYTES)
+                    .take(limits().event_body_bytes)
                     .map(|&b| b as u8)
                     .collect(),
             )
         }
         Obj::Str(units) => {
             let prefix = units
-                .get(..units.len().min(MAX_CAPTURED_EVENT_BODY_BYTES))
+                .get(..units.len().min(limits().event_body_bytes))
                 .unwrap_or(&[]);
             let text = String::from_utf16_lossy(prefix);
-            let keep_len = truncate_utf8_bytes(&text, MAX_CAPTURED_EVENT_BODY_BYTES).len();
+            let keep_len = truncate_utf8_bytes(&text, limits().event_body_bytes).len();
             let mut bytes = text.into_bytes();
             bytes.truncate(keep_len);
             Some(bytes)
@@ -961,7 +956,7 @@ impl Evaluator<'_, '_> {
         if self
             .sandbox
             .as_ref()
-            .is_some_and(|sb| sb.events.len() >= MAX_CAPTURED_EVENTS)
+            .is_some_and(|sb| sb.events.len() >= limits().events)
         {
             return;
         }
@@ -1602,13 +1597,14 @@ impl Evaluator<'_, '_> {
         let Some(bytes) = ctx.and_then(|ctx| ctx.read_asset(path)) else {
             return Ok(None);
         };
-        if bytes.len() > MAX_ZIP_ENTRY_BYTES {
+        if bytes.len() > limits().zip_entry_bytes {
             let charge_amt = (bytes.len() as u64).min(self.fuel.remaining());
             let _ = self.fuel.consume(charge_amt);
             return Err(
                 Refusal::new(Reason::Budget, "APK asset exceeds budget").with_message(format!(
-                    "{asset_entry}: {} bytes; entry cap is {MAX_ZIP_ENTRY_BYTES} bytes",
-                    bytes.len()
+                    "{asset_entry}: {} bytes; entry cap is {limit} bytes",
+                    bytes.len(),
+                    limit = limits().zip_entry_bytes
                 )),
             );
         }
@@ -1617,7 +1613,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Checks `EvalApkContext::apk_entry_size` BEFORE decompressing an APK entry, charging fuel
-    /// and refusing with [`Reason::Budget`] if the entry exceeds [`MAX_ZIP_ENTRY_BYTES`] or the
+    /// and refusing with [`Reason::Budget`] if the entry exceeds `limits.zip_entry_bytes` or the
     /// remaining VM fuel budget.
     pub(crate) fn check_apk_entry_budget(&mut self, entry_path: &str) -> EvalResult<()> {
         let size = self
@@ -1626,12 +1622,15 @@ impl Evaluator<'_, '_> {
             .and_then(|sb| sb.apk_ctx)
             .and_then(|ctx| ctx.apk_entry_size(entry_path));
         if let Some(sz) = size {
-            if sz > MAX_ZIP_ENTRY_BYTES as u64 || sz > self.fuel.remaining() {
+            if sz > limits().zip_entry_bytes as u64 || sz > self.fuel.remaining() {
                 let remaining = self.fuel.remaining();
                 let charge_amt = sz.max(1).min(remaining);
                 let _ = self.fuel.consume(charge_amt);
-                let why = if sz > MAX_ZIP_ENTRY_BYTES as u64 {
-                    format!("entry cap is {MAX_ZIP_ENTRY_BYTES} bytes")
+                let why = if sz > limits().zip_entry_bytes as u64 {
+                    format!(
+                        "entry cap is {limit} bytes",
+                        limit = limits().zip_entry_bytes
+                    )
                 } else {
                     format!("only {remaining} fuel left (raise --fuel)")
                 };
@@ -1643,7 +1642,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Reads an APK archive entry while checking `apk_entry_size` before decompression and
-    /// enforcing [`MAX_ZIP_ENTRY_BYTES`] and VM fuel afterward.
+    /// enforcing `limits.zip_entry_bytes` and VM fuel afterward.
     pub(crate) fn read_apk_entry_bounded(
         &mut self,
         entry_path: &str,
@@ -1655,13 +1654,14 @@ impl Evaluator<'_, '_> {
             .and_then(|sb| sb.apk_ctx)
             .and_then(|ctx| ctx.read_apk_entry(entry_path));
         if let Some(ref b) = bytes {
-            if b.len() > MAX_ZIP_ENTRY_BYTES {
+            if b.len() > limits().zip_entry_bytes {
                 let charge_amt = (b.len() as u64).min(self.fuel.remaining());
                 let _ = self.fuel.consume(charge_amt);
                 return Err(
                     Refusal::new(Reason::Budget, "APK entry exceeds budget").with_message(format!(
-                        "{entry_path}: {} bytes; entry cap is {MAX_ZIP_ENTRY_BYTES} bytes",
-                        b.len()
+                        "{entry_path}: {} bytes; entry cap is {limit} bytes",
+                        b.len(),
+                        limit = limits().zip_entry_bytes
                     )),
                 );
             }
@@ -1670,7 +1670,7 @@ impl Evaluator<'_, '_> {
         Ok(bytes)
     }
 
-    /// Reads a raw APK resource by `res_id`, enforcing [`MAX_ZIP_ENTRY_BYTES`] and charging
+    /// Reads a raw APK resource by `res_id`, enforcing `limits.zip_entry_bytes` and charging
     /// `bytes.len() as u64` fuel.
     pub(crate) fn read_raw_resource_bounded(&mut self, res_id: u32) -> EvalResult<Option<Vec<u8>>> {
         let bytes = self
@@ -1679,7 +1679,7 @@ impl Evaluator<'_, '_> {
             .and_then(|sb| sb.apk_ctx)
             .and_then(|ctx| ctx.raw_resource(res_id));
         if let Some(ref b) = bytes {
-            if b.len() > MAX_ZIP_ENTRY_BYTES {
+            if b.len() > limits().zip_entry_bytes {
                 let charge_amt = (b.len() as u64).min(self.fuel.remaining());
                 let _ = self.fuel.consume(charge_amt);
                 return Err(Refusal::new(Reason::Budget, "raw resource exceeds budget"));

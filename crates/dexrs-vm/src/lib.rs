@@ -82,11 +82,9 @@ pub use prefix::{PrefixRun, PrefixStop, can_throw, handler_always_throws};
 pub use procfs::{Errno, FileStat, ProcessIdentity, is_env_path};
 pub use refusal::{EvalResult, Reason, Refusal, RefusalNote, refuse};
 pub use sandbox::{
-    MAX_CAPTURED_EVENT_BODY_BYTES, MAX_CAPTURED_EVENTS, MAX_EVENT_DETAIL_BYTES,
-    MAX_EVENT_TARGET_BYTES, MAX_MISSING_ENV, MAX_SANDBOX_DEPTH, MAX_SANDBOX_FUEL,
-    MAX_TOTAL_EVENT_BODY_BYTES, MAX_TRACE_ENTRIES, MissingEnv, MissingEnvKind, SandboxReport,
-    SandboxRequest, escape_non_ascii_unicode, eval_sandbox, eval_sandbox_report,
-    unescape_java_unicode,
+    MAX_EVENT_DETAIL_BYTES, MAX_EVENT_TARGET_BYTES, MAX_MISSING_ENV, MAX_SANDBOX_DEPTH,
+    MAX_SANDBOX_FUEL, MAX_TRACE_ENTRIES, MissingEnv, MissingEnvKind, SandboxReport, SandboxRequest,
+    escape_non_ascii_unicode, eval_sandbox, eval_sandbox_report, unescape_java_unicode,
 };
 pub use session::SandboxSession;
 pub use stack::StackFrame;
@@ -96,7 +94,4 @@ pub use value::{
     Exported, HEAP_LIMIT, Heap, MemberHandle, Obj, ObjId, OpaqueId, Origin, ScratchObj, array_fits,
     box_value, is_reference, wire_units,
 };
-pub use vfs::{
-    MAX_CAPTURED_ARTIFACTS, MAX_VFS_FILES, MAX_VFS_TOTAL_BYTES, MAX_ZIP_ENTRIES,
-    MAX_ZIP_ENTRY_BYTES, SandboxVfs, ZipEntryInfo, ZipReadError, is_system_partition,
-};
+pub use vfs::{SandboxVfs, ZipEntryInfo, ZipReadError, is_system_partition};

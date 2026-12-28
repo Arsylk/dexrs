@@ -8,6 +8,7 @@
 //! `dexrs_vm::eval_sandbox`.
 
 #[cfg(all(feature = "vm", feature = "server"))]
+use dexrs_plugin::limits::limits;
 use std::collections::HashMap;
 #[cfg(feature = "vm")]
 use std::collections::HashSet;
@@ -68,9 +69,6 @@ pub const DEFAULT_SANDBOX_MIN_SDK: u32 = 21;
 /// Maximum number of overlays accepted in a single evaluation.
 pub const MAX_OVERLAY_COUNT: usize = 8;
 
-/// Maximum raw byte length of a single `.dex` overlay (32 MiB).
-pub const MAX_OVERLAY_DEX_BYTES: usize = 32 * 1024 * 1024;
-
 /// Maximum byte length of a single `.java` overlay source (256 KiB).
 pub const MAX_OVERLAY_JAVA_BYTES: usize = 256 * 1024;
 
@@ -88,14 +86,6 @@ pub const MAX_HTTP_MOCK_BODY_BYTES: usize = 256 * 1024;
 
 /// Maximum byte length of a single `--mock-http` URL prefix.
 const MAX_HTTP_MOCK_URL_PREFIX_BYTES: usize = 4096;
-
-/// Maximum number of live persistent eval session worker threads per `EvalSessionPool`.
-#[cfg(feature = "vm")]
-pub const MAX_LIVE_EVAL_SESSIONS: usize = 8;
-
-/// Inactivity timeout after which a persistent eval session worker shuts down cleanly.
-#[cfg(feature = "vm")]
-pub const SESSION_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Options of `dexrs eval`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,7 +284,7 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
             effective_min_sdk,
         )?;
         round += 1;
-        if !args.load_stage2 || args.script.is_some() || round > MAX_STAGE2_ROUNDS {
+        if !args.load_stage2 || args.script.is_some() || round > limits().stage2_rounds {
             break (report, out_chunk);
         }
         let fresh = new_stage2_payloads(&report, &stage2);
@@ -328,10 +318,6 @@ pub fn eval_report(args: &EvalArgs, out: &mut dyn Write) -> Result<EvalReport> {
     }
     Ok(report)
 }
-
-/// Most stage-2 re-load rounds `dexrs eval` runs before reporting the last one.
-#[cfg(feature = "vm")]
-pub const MAX_STAGE2_ROUNDS: usize = 4;
 
 /// The captured dynamic DEX payloads of `report` that are not loaded yet and that a refusal
 /// asked for (`stage-2 dynamic DEX class ...`), deduplicated by content.
@@ -715,18 +701,6 @@ impl dexrs_plugin::JdkSession for LazyJdkSession {
     }
 }
 
-/// Maximum bytes read from a single APK `assets/` entry: kept equal to
-/// `dexrs_vm::vfs::MAX_ZIP_ENTRY_BYTES` so an oversize asset is refused by the VM's
-/// `check_apk_entry_budget` (`Reason::Budget`) instead of surfacing to the guest as a
-/// misleading `FileNotFoundException` (droppers ship 20+ MiB encrypted payload assets).
-#[cfg(feature = "vm")]
-const MAX_ASSET_BYTES: u64 = dexrs_vm::vfs::MAX_ZIP_ENTRY_BYTES as u64;
-
-/// Maximum bytes read from an arbitrary APK ZIP entry via `read_apk_entry` / `raw_resource`
-/// (same bound as [`MAX_ASSET_BYTES`]).
-#[cfg(feature = "vm")]
-const MAX_APK_ENTRY_BYTES: u64 = dexrs_vm::vfs::MAX_ZIP_ENTRY_BYTES as u64;
-
 /// Maximum byte length of a validated relative APK ZIP entry path.
 #[cfg(any(feature = "vm", test))]
 const MAX_APK_ENTRY_PATH_BYTES: usize = 1024;
@@ -734,15 +708,6 @@ const MAX_APK_ENTRY_PATH_BYTES: usize = 1024;
 /// Maximum number of relative regular-file paths returned by `list_apk_entries`.
 #[cfg(feature = "vm")]
 const MAX_APK_ENTRIES_LIST: usize = 4_096;
-
-/// Maximum bytes read from a single APK `lib/arm64-v8a/*.so` native library (64 MiB).
-#[cfg(feature = "vm")]
-const MAX_NATIVE_LIB_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Maximum raw APK container bytes exposed via `EvalApkContext::apk_bytes` for native VFS
-/// mounting (256 MiB).
-#[cfg(feature = "vm")]
-const MAX_MOUNTED_APK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Maximum number of native library names listed from `lib/arm64-v8a/`.
 #[cfg(feature = "vm")]
@@ -970,14 +935,15 @@ impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
             return None;
         }
         let rel = format!("lib/arm64-v8a/{filename}");
-        read_dir_bounded_file(&self.dir, &rel, MAX_NATIVE_LIB_BYTES).or_else(|| {
+        read_dir_bounded_file(&self.dir, &rel, limits().native_lib_bytes as u64).or_else(|| {
             self.artifacts.iter().find_map(|a| {
                 let zip = a.zip()?;
                 let entry = zip.find(rel.as_bytes()).ok()??;
-                if entry.is_dir() || entry.uncompressed_size() > MAX_NATIVE_LIB_BYTES {
+                if entry.is_dir() || entry.uncompressed_size() > (limits().native_lib_bytes as u64)
+                {
                     return None;
                 }
-                let mut budget = MAX_NATIVE_LIB_BYTES;
+                let mut budget = limits().native_lib_bytes as u64;
                 entry
                     .read_within(&mut budget)
                     .ok()
@@ -1072,7 +1038,11 @@ impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
 
     fn read_asset(&self, path: &str) -> Option<Vec<u8>> {
         let rel = sanitize_asset_rel_path(path)?;
-        read_dir_bounded_file(&self.dir, &format!("assets/{rel}"), MAX_ASSET_BYTES)
+        read_dir_bounded_file(
+            &self.dir,
+            &format!("assets/{rel}"),
+            limits().zip_entry_bytes as u64,
+        )
     }
 
     fn raw_resource(&self, res_id: u32) -> Option<Vec<u8>> {
@@ -1096,7 +1066,7 @@ impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
     }
 
     fn read_apk_entry(&self, entry_path: &str) -> Option<Vec<u8>> {
-        read_dir_bounded_file(&self.dir, entry_path, MAX_APK_ENTRY_BYTES)
+        read_dir_bounded_file(&self.dir, entry_path, limits().zip_entry_bytes as u64)
     }
 
     fn apk_entry_size(&self, entry_path: &str) -> Option<u64> {
@@ -1145,7 +1115,7 @@ impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
 
     fn apk_bytes(&self) -> Option<&[u8]> {
         self.artifacts.iter().find_map(|a| {
-            (a.zip().is_some() && a.bytes().len() <= MAX_MOUNTED_APK_BYTES).then_some(a.bytes())
+            (a.zip().is_some() && a.bytes().len() <= limits().native_apk_bytes).then_some(a.bytes())
         })
     }
 }
@@ -1431,10 +1401,10 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
         let full = format!("lib/arm64-v8a/{filename}");
         let zip = self.artifact.zip()?;
         let entry = zip.find(full.as_bytes()).ok()??;
-        if entry.is_dir() || entry.uncompressed_size() > MAX_NATIVE_LIB_BYTES {
+        if entry.is_dir() || entry.uncompressed_size() > (limits().native_lib_bytes as u64) {
             return None;
         }
-        let mut budget = MAX_NATIVE_LIB_BYTES;
+        let mut budget = limits().native_lib_bytes as u64;
         let data = entry.read_within(&mut budget).ok()?;
         Some(data.into_owned())
     }
@@ -1525,10 +1495,10 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
         let full = format!("assets/{rel}");
         let zip = self.artifact.zip()?;
         let entry = zip.find(full.as_bytes()).ok()??;
-        if entry.is_dir() || entry.uncompressed_size() > MAX_ASSET_BYTES {
+        if entry.is_dir() || entry.uncompressed_size() > (limits().zip_entry_bytes as u64) {
             return None;
         }
-        let mut budget = MAX_ASSET_BYTES;
+        let mut budget = limits().zip_entry_bytes as u64;
         let data = entry.read_within(&mut budget).ok()?;
         Some(data.into_owned())
     }
@@ -1557,12 +1527,12 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
         let normalized = validate_apk_entry_path(entry_path)?;
         let zip = self.artifact.zip()?;
         let entry = zip.find(normalized.as_bytes()).ok()??;
-        if entry.is_dir() || entry.uncompressed_size() > MAX_APK_ENTRY_BYTES {
+        if entry.is_dir() || entry.uncompressed_size() > (limits().zip_entry_bytes as u64) {
             return None;
         }
-        let mut budget = MAX_APK_ENTRY_BYTES;
+        let mut budget = limits().zip_entry_bytes as u64;
         let data = entry.read_within(&mut budget).ok()?;
-        if data.len() as u64 > MAX_APK_ENTRY_BYTES {
+        if data.len() as u64 > (limits().zip_entry_bytes as u64) {
             return None;
         }
         Some(data.into_owned())
@@ -1604,7 +1574,8 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
     }
 
     fn apk_bytes(&self) -> Option<&[u8]> {
-        if self.artifact.zip().is_some() && self.artifact.bytes().len() <= MAX_MOUNTED_APK_BYTES {
+        if self.artifact.zip().is_some() && self.artifact.bytes().len() <= limits().native_apk_bytes
+        {
             Some(self.artifact.bytes())
         } else {
             None
@@ -3077,7 +3048,7 @@ pub(crate) fn merge_artifacts(acc: &mut Vec<EvalArtifact>, incoming: Vec<EvalArt
             .find(|e| e.kind == artifact.kind && e.path == artifact.path)
         {
             existing.bytes = artifact.bytes;
-        } else if acc.len() < dexrs_vm::MAX_CAPTURED_ARTIFACTS {
+        } else if acc.len() < limits().artifacts {
             acc.push(artifact);
         }
     }
@@ -3086,7 +3057,7 @@ pub(crate) fn merge_artifacts(acc: &mut Vec<EvalArtifact>, incoming: Vec<EvalArt
 #[cfg(feature = "vm")]
 pub(crate) fn merge_events(acc: &mut Vec<EvalCapturedEvent>, incoming: Vec<EvalCapturedEvent>) {
     for ev in incoming {
-        if acc.len() >= dexrs_vm::MAX_CAPTURED_EVENTS {
+        if acc.len() >= limits().events {
             break;
         }
         acc.push(ev);
@@ -3548,7 +3519,7 @@ impl EvalSessionPool {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let reaped = Self::reap_dead_handles(&mut map);
-            if map.len() >= MAX_LIVE_EVAL_SESSIONS {
+            if map.len() >= limits().sessions {
                 (reaped, true)
             } else {
                 map.insert(
@@ -3567,7 +3538,8 @@ impl EvalSessionPool {
         }
         if at_capacity {
             return Err(format!(
-                "maximum live eval sessions ({MAX_LIVE_EVAL_SESSIONS}) reached; close an existing session first"
+                "maximum live eval sessions ({limit}) reached; close an existing session first",
+                limit = limits().sessions
             ));
         }
 
@@ -4019,7 +3991,7 @@ fn run_eval_session_worker(
     }
 
     let close_reply = loop {
-        match cmd_rx.recv_timeout(SESSION_IDLE_TIMEOUT) {
+        match cmd_rx.recv_timeout(std::time::Duration::from_secs(limits().session_idle_s)) {
             Ok(EvalSessionCmd::Call { req, reply }) => {
                 let res = (|| -> std::result::Result<EvalReport, String> {
                     let mid = resolve_method_override(&program, &req.target)?;
@@ -4189,7 +4161,7 @@ pub(crate) fn load_overlays(
         match overlay {
             EvalOverlay::DexFile(path) => {
                 let label = path.display().to_string();
-                let bytes = read_bounded_file(path, MAX_OVERLAY_DEX_BYTES, "overlay DEX")?;
+                let bytes = read_bounded_file(path, limits().overlay_bytes, "overlay DEX")?;
                 validate_dex_magic(&bytes, &label)?;
                 dexrs_format::Dex::open(&bytes)
                     .map_err(|e| format!("invalid overlay DEX `{label}`: {e}"))?;
@@ -4542,7 +4514,7 @@ fn compile_java_overlay(
     }
 
     let out_dex = dex_dir.join("classes.dex");
-    let dex_bytes = read_bounded_file(&out_dex, MAX_OVERLAY_DEX_BYTES, "compiled overlay DEX")?;
+    let dex_bytes = read_bounded_file(&out_dex, limits().overlay_bytes, "compiled overlay DEX")?;
     validate_dex_magic(&dex_bytes, filename)?;
     Ok(dex_bytes)
 }
@@ -4786,14 +4758,6 @@ pub const MAX_TOTAL_INLINE_EVENT_BODY_BYTES: usize = 1024 * 1024;
 #[cfg(any(feature = "vm", test))]
 const MAX_ARTIFACT_BASENAME_LEN: usize = 80;
 
-/// Defense-in-depth maximum number of artifacts written to disk by `--dump-artifacts`.
-#[cfg(any(feature = "vm", test))]
-const MAX_DUMP_ARTIFACTS: usize = 512;
-
-/// Defense-in-depth maximum cumulative bytes written to disk by `--dump-artifacts` (512 MiB).
-#[cfg(any(feature = "vm", test))]
-const MAX_DUMP_TOTAL_BYTES: usize = 512 * 1024 * 1024;
-
 #[cfg(any(feature = "vm", test))]
 static DUMP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -5033,12 +4997,13 @@ pub(crate) fn dump_artifacts_to_dir(
     dir: &Path,
     artifacts: &[EvalArtifact],
 ) -> Result<Vec<PathBuf>> {
-    if artifacts.len() > MAX_DUMP_ARTIFACTS {
+    if artifacts.len() > limits().dump_files {
         return Err(Error::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(
-                "refusing to dump {} artifacts: exceeds limit of {MAX_DUMP_ARTIFACTS}",
-                artifacts.len()
+                "refusing to dump {} artifacts: exceeds limit of {limit}",
+                artifacts.len(),
+                limit = limits().dump_files
             ),
         )));
     }
@@ -5051,11 +5016,12 @@ pub(crate) fn dump_artifacts_to_dir(
                 "cumulative artifact size overflow",
             ))
         })?;
-    if total_bytes > MAX_DUMP_TOTAL_BYTES {
+    if total_bytes > limits().dump_bytes {
         return Err(Error::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!(
-                "refusing to dump {total_bytes} artifact bytes: exceeds limit of {MAX_DUMP_TOTAL_BYTES} bytes"
+                "refusing to dump {total_bytes} artifact bytes: exceeds limit of {limit} bytes",
+                limit = limits().dump_bytes
             ),
         )));
     }
@@ -5067,12 +5033,13 @@ pub(crate) fn dump_artifacts_to_dir(
     for (idx, artifact) in artifacts.iter().enumerate() {
         written_bytes = written_bytes
             .checked_add(artifact.bytes.len())
-            .filter(|&n| n <= MAX_DUMP_TOTAL_BYTES)
+            .filter(|&n| n <= limits().dump_bytes)
             .ok_or_else(|| {
                 Error::Io(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!(
-                        "cumulative dumped artifact bytes exceed limit of {MAX_DUMP_TOTAL_BYTES}"
+                        "cumulative dumped artifact bytes exceed limit of {limit}",
+                        limit = limits().dump_bytes
                     ),
                 ))
             })?;
@@ -6697,7 +6664,7 @@ mod tests {
 
         // Defense-in-depth caps: > MAX_DUMP_ARTIFACTS and > MAX_DUMP_TOTAL_BYTES.
         let cap_dir = base.join("cap_check");
-        let too_many: Vec<EvalArtifact> = (0..=MAX_DUMP_ARTIFACTS)
+        let too_many: Vec<EvalArtifact> = (0..=limits().dump_files)
             .map(|i| EvalArtifact {
                 kind: EvalArtifactKind::VfsFile,
                 path: format!("/data/f{i}.bin").into(),
@@ -6711,12 +6678,12 @@ mod tests {
             EvalArtifact {
                 kind: EvalArtifactKind::VfsFile,
                 path: "/data/big1.bin".into(),
-                bytes: vec![0u8; MAX_DUMP_TOTAL_BYTES / 2],
+                bytes: vec![0u8; limits().dump_bytes / 2],
             },
             EvalArtifact {
                 kind: EvalArtifactKind::VfsFile,
                 path: "/data/big2.bin".into(),
-                bytes: vec![0u8; MAX_DUMP_TOTAL_BYTES / 2 + 1],
+                bytes: vec![0u8; limits().dump_bytes / 2 + 1],
             },
         ];
         assert!(dump_artifacts_to_dir(&cap_dir, &too_big).is_err());

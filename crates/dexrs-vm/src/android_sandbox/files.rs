@@ -10,6 +10,7 @@ use crate::procfs::{
     APP_PROCESS, Errno, FileStat, ProcessIdentity, ProcessView, ReadError, S_IFDIR, S_IFREG,
     file_identity, is_env_path, resolve_links,
 };
+use dexrs_plugin::limits::limits;
 
 /// Read permission in [`FileStat::allows`].
 pub(crate) const R_OK: u32 = 4;
@@ -381,7 +382,7 @@ impl Evaluator<'_, '_> {
         let Some(bytes) = sb.apk_ctx.and_then(|apk| apk.apk_bytes()) else {
             return refuse(Reason::Unmodelled, "the APK is not one file here");
         };
-        if bytes.len() > vfs::MAX_VFS_TOTAL_BYTES {
+        if bytes.len() > limits().vfs_bytes {
             return refuse(Reason::Size, "base.apk exceeds budget");
         }
         let bytes: Rc<[u8]> = Rc::from(bytes);

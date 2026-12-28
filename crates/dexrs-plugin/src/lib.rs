@@ -55,6 +55,7 @@ mod apk_cert;
 mod error;
 mod eval;
 mod jdk;
+pub mod limits;
 mod naming;
 mod options;
 mod pipeline;

@@ -18,9 +18,7 @@ use crate::device::DeviceProfile;
 use crate::eval::{Evaluator, MethodNames};
 use crate::jdk::{self, java_hash};
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
-use crate::sandbox::{
-    MAX_CAPTURED_EVENT_BODY_BYTES, MAX_CAPTURED_EVENTS, MissingEnvKind, truncate_utf8_bytes,
-};
+use crate::sandbox::{MissingEnvKind, truncate_utf8_bytes};
 use crate::value::{ArrData, BoxKind, EvalValue, Obj, ObjId, ScratchObj, is_reference};
 use crate::vfs;
 

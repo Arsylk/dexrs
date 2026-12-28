@@ -18,6 +18,12 @@ const emu = Emu.create({
 // can then be woken by a JNI callback after its initiating call has returned.
 emu.threads.setMode("cooperative");
 emu.threads.setExternalCoSched(true);
+// Packers decrypt in workers, so these limits are for one that spins forever.
+emu.threads.setBudget({
+  maxInstructions: CONFIG.workerInstructions,
+  maxSegments: CONFIG.workerYields,
+  childInstructions: CONFIG.childInstructions,
+});
 // Marks a line of the call log on standard error for `native_log.rs`.
 const CALL_MARK = "\u001e";
 // Also when the user's script starts the log itself.

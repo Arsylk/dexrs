@@ -161,6 +161,7 @@ The sandbox is more lenient than a device in two ways: a stream creates missing 
 
 - **One version of runidbg.** The bridge script (`runidbg_bridge.js`) and `runidbg-cli` share a version number, `Emu.bridgeApi` there and `BRIDGE_API` here. The first frame carries it, and another number ends the command with an error that says which runidbg to build. This branch requires API 4 from the matching `multithread_coop_sched` checkout of [`Arsylk/runidbg`](https://github.com/Arsylk/runidbg). Whoever changes something the bridge uses raises both numbers.
 - **Background native workers.** Between synchronous native calls, `step_native` requests up to 50,000 ARM64 instructions. A worker yields on synchronization, a deferred JNI callback or the end of its slice. The `step_result` frame reports runnable workers or idle state and the earliest deadline. Java and native timers share the same clock. A callback carries the native TID so `Thread.currentThread()`, `ThreadLocal` and `Process.myTid()` distinguish workers even during nested callbacks. Other Java threads do not run while a synchronous native call executes ARM64 code.
+- **Forked children.** The child of a `fork` runs first, on its own copy of the process, until it exits, calls `exec` or gets a signal that ends or stops it. `waitpid` then tells the parent, also about the `SIGTRAP` stop of a child that called `PTRACE_TRACEME` before `exec`. Files, pipes and shared memory keep what the child wrote. The program an `exec` names does not run. A child that still runs after 20 million instructions counts as one that ended well.
 - **Waiting inside a JNI callback.** Java that native code calls runs on the same Java scheduler. It can park on a latch, monitor, sleep or timer, other Java threads run meanwhile, and the native caller continues when the callback returns. Native threads stay paused until then, because the bridge waits for that reply. A callback that only a native thread could release therefore ends the call with `JNI callback stalled`.
 - **Thread reports.** A stalled callback or a native deadlock ends the evaluation with one report for both sides: every Java thread with its method, pc and wait reason, then runidbg's own thread dump. A stall is not turned into a default return value on the way back through native code.
 - **One Java heap.** `dexrs-vm` answers for every object that came from Java, and it is asked first for constructors, static methods and static object fields, so `new ArrayList()` in native code is a real Java object. runidbg's own Java models answer only where `dexrs-vm` has no answer, and for pure functions (`String`, `Arrays`, `Base64`, `System.arraycopy`), clocks and `Build`, which is the same device profile on both sides. A Java exception counts as an answer.
@@ -178,3 +179,53 @@ The sandbox is more lenient than a device in two ways: a stream creates missing 
 - **Call log.** Every libc function, JNI function and raw system call of native code is one line: arguments, result, `errno`, and the calling `library!0xoffset`. `unpack` keeps it in `<dir>/native-calls.log` and shows it live on a terminal; `eval --trace` prints it to standard error. A `trace_include` / `trace_exclude` entry that names a library (`libfoo.so`, `lib*.so`, or `[anon]` for unpacked code outside every library) filters by caller, and does not affect the Java trace: `--trace-include` / `--trace-exclude` for `eval`, scenario keys for both, with `trace = true` or `false` to force or stop the live output of `unpack`. Runtime libraries and functions such as `malloc` are left out, and a call site is only counted after 200 lines. A `--script` session can set functions, categories and more with `native.emu.calls.start({...})`.
 - **gdb on a run.** A script starts it with `native.emu.gdb.listen("127.0.0.1:1234", { breakAt: "libfoo.so!0x4e30" })`, before the library loads; `breakAt` also takes `libfoo.so!symbol`, an address, or a list, and without it the first native code stops. When native code gets there, `dexrs` prints the gdb command to connect with and waits. Arguments, `JNIEnv` and memory are those of the run. `next` steps over a call into Java, which `dexrs-vm` answers as usual, and breakpoints also stop native code that Java calls back. Timeouts are off from then on. Java itself is not debugged; the call log shows what native code asks of it.
 - **`dex.hook` callbacks** run while the VM waits for them, so they cannot call `dex.*`; a JNI call native code makes inside one is not serviced.
+
+## 10. Limits
+
+The `[limits]` table of `default.toml` sets what an evaluation may use. It holds for every command, including `mcp` and `lsp`, and is read at start. `0` means no limit. `--no-defaults` ignores it, as it does the rest of the file. The variables `DEXRS_RUNIDBG_TIMEOUT_MS` and `DEXRS_RUNIDBG_MAX_INSNS` win over `native_timeout_ms` and `native_instructions`.
+
+```toml
+[limits]
+native_timeout_ms = 120_000
+worker_instructions = 0
+memory_dex_files = 256
+```
+
+| Key | Default | What it limits |
+|---|---:|---|
+| `native_timeout_ms` | 20_000 | Milliseconds one native call may take. |
+| `native_instructions` | 0 | Instructions one native call may run. Counting them makes Unicorn 2.4 times slower. |
+| `native_callbacks` | 262144 (256 Ki) | Calls into Java during one native call. |
+| `worker_instructions` | 1_000_000_000 | Instructions one native worker thread may run. |
+| `worker_yields` | 1024 | Times a worker may give up its turn early: a wait, a sleep or a call into Java. |
+| `child_instructions` | 20_000_000 | Instructions a forked child may run before it counts as ended. |
+| `hook_timeout_ms` | 30_000 | Milliseconds a `dex.hook` callback of a script may take. |
+| `heap_elements` | 268435456 (256 Mi) | Elements all Java arrays, strings and objects may hold. |
+| `collection_items` | 1048576 (1 Mi) | Entries of one collection or map. |
+| `vfs_files` | 1024 | Files the app may create. |
+| `vfs_bytes` | 268435456 (256 Mi) | Bytes of all files the app creates. |
+| `zip_entries` | 1024 | Entries of a ZIP file the app opens. |
+| `zip_entry_bytes` | 67108864 (64 Mi) | Bytes of one unpacked ZIP or APK entry. |
+| `artifacts` | 128 | Files and DEX files one evaluation keeps for the report. |
+| `dump_files` | 512 | Files `unpack` and `--dump-artifacts` write. |
+| `dump_bytes` | 536870912 (512 Mi) | Bytes of all files `unpack` and `--dump-artifacts` write. |
+| `memory_dex_files` | 64 | DEX files taken from native memory. |
+| `memory_dex_bytes` | 134217728 (128 Mi) | Bytes of one DEX file taken from native memory. |
+| `memory_dex_total_bytes` | 536870912 (512 Mi) | Bytes of all DEX files taken from native memory. |
+| `memory_scan_ms` | 10_000 | Milliseconds the search of native memory for DEX files may take. |
+| `stage2_rounds` | 4 | Times an evaluation starts again with the DEX files it recovered. |
+| `events` | 256 | Captured events of one evaluation. |
+| `event_body_bytes` | 262144 (256 Ki) | Bytes kept of the body of one event. |
+| `event_total_bytes` | 4194304 (4 Mi) | Bytes kept of the bodies of all events. |
+| `call_log_bytes` | 268435456 (256 Mi) | Bytes of a call log file. |
+| `native_lib_bytes` | 67108864 (64 Mi) | Bytes of one native library of the APK. |
+| `native_libs_bytes` | 268435456 (256 Mi) | Bytes of all native libraries given to runidbg. |
+| `native_apk_bytes` | 268435456 (256 Mi) | Bytes of the APK given to runidbg. |
+| `native_asset_bytes` | 134217728 (128 Mi) | Bytes of the assets given to runidbg. |
+| `vfs_sync_files` | 512 | Files of the app copied to runidbg where the two do not share a directory. |
+| `vfs_sync_bytes` | 268435456 (256 Mi) | Bytes of these files. |
+| `overlay_bytes` | 33554432 (32 Mi) | Bytes of one `--overlay` DEX file. |
+| `sessions` | 8 | Evaluation sessions open at a time (MCP, LSP). |
+| `session_idle_s` | 600 | Seconds after which an unused session is closed. |
+
+Fuel, call depth and trace length are options of the commands (`[eval]`, `[unpack]`). Call depth stays at 64 or less, and Java and native code can call into each other 16 deep, because deeper nesting would overflow the stack of dexrs itself. Limits that protect the parsers and protocols against hostile input are fixed.

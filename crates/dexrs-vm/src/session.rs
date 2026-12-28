@@ -5,6 +5,7 @@
 //! fields, in-memory `SharedPreferences`, loaded native libraries, an open Protocol v2
 //! [`JdkSession`], and an attached [`JniBridgeHost`] across multiple `.call(...)` invocations.
 
+use dexrs_plugin::limits::limits;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -26,7 +27,6 @@ use crate::sandbox::{
     collect_mutated_statics, run_sandbox_root_with_constructed,
 };
 use crate::stack::StackFrame;
-use crate::vfs::MAX_CAPTURED_ARTIFACTS;
 
 fn empty_facts() -> &'static EvalFacts {
     static EMPTY_FACTS: OnceLock<EvalFacts> = OnceLock::new();
@@ -86,7 +86,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         vm_policy.sandbox = policy;
 
         let mut ev = Evaluator::new(cx);
-        ev.heap = crate::value::Heap::with_limit(crate::value::SANDBOX_HEAP_LIMIT);
+        ev.heap = crate::value::Heap::with_limit(limits().heap_elements);
         ev.policy = vm_policy;
         ev.sandbox_opts = Some(sandbox_opts);
         let mut sb = SandboxState::new(
@@ -459,7 +459,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
             .and_then(|sb| sb.events.get(call_event_start..))
             .map_or_else(Vec::new, <[EvalCapturedEvent]>::to_vec);
         for ev in bridge_events {
-            if events.len() >= crate::sandbox::MAX_CAPTURED_EVENTS {
+            if events.len() >= limits().events {
                 break;
             }
             events.push(ev);
@@ -575,7 +575,7 @@ fn merge_missing_env(dst: &mut Vec<MissingEnv>, extra: Vec<MissingEnv>) {
 
 fn merge_artifacts(dst: &mut Vec<EvalArtifact>, extra: Vec<EvalArtifact>) {
     for entry in extra {
-        if dst.len() >= MAX_CAPTURED_ARTIFACTS {
+        if dst.len() >= limits().artifacts {
             break;
         }
         if !dst

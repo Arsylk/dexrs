@@ -9,6 +9,7 @@ use crate::eval::Evaluator;
 use crate::procfs::{Errno, S_IFLNK, S_IFMT, is_env_path};
 use crate::refusal::{EvalResult, Reason, refuse};
 use crate::value::EvalValue;
+use dexrs_plugin::limits::limits;
 
 const O_ACCMODE: i32 = 0o3;
 const O_WRONLY: i32 = 0o1;
@@ -321,7 +322,7 @@ fn os_transfer(
             if let Some(sb) = &mut ev.sandbox {
                 let mut data = sb.vfs.read_rc(&path).map_or_else(Vec::new, |b| b.to_vec());
                 let end = at.saturating_add(src.len());
-                if end > crate::MAX_VFS_TOTAL_BYTES {
+                if end > limits().vfs_bytes {
                     return refuse(Reason::Budget, "Os.write past the sandbox's storage");
                 }
                 data.resize(data.len().max(end), 0);

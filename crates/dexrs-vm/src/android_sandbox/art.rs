@@ -8,6 +8,7 @@ use super::{
     is_context_class, is_known_sandbox_class, is_reference, jdk, jdk_member_is_static,
     parse_dex_class_binary_names, refuse, sandbox_builtin_method_sig, vfs,
 };
+use dexrs_plugin::limits::limits;
 
 impl Evaluator<'_, '_> {
     /// The next value of the sandbox's entropy source: deterministic, so that a run repeats.
@@ -293,7 +294,8 @@ impl Evaluator<'_, '_> {
             } else if bytes.starts_with(b"PK\x03\x04") {
                 if let Ok(entries) = vfs::read_zip_entries(&bytes) {
                     if let Some(dex_entry) = entries.iter().find(|e| e.name == "classes.dex") {
-                        let max_bytes = vfs::MAX_ZIP_ENTRY_BYTES
+                        let max_bytes = limits()
+                            .zip_entry_bytes
                             .min(self.fuel.remaining().min(usize::MAX as u64) as usize);
                         if let Ok(dex_bytes) =
                             vfs::read_zip_entry_info(&bytes, dex_entry, max_bytes)

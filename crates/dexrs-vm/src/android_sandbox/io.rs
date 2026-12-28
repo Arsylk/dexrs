@@ -10,6 +10,7 @@ use crate::procfs::Errno;
 use crate::registry::builtins::make_native;
 use crate::registry::support::{self, IAE, arg, int, long};
 use crate::registry::zip::ZipEntry;
+use dexrs_plugin::limits::limits;
 
 impl Evaluator<'_, '_> {
     // =========================================================================
@@ -120,7 +121,7 @@ impl Evaluator<'_, '_> {
 
     /// Bytes of the app's extracted native library at `raw_path` (see
     /// [`virtual_native_lib_file`](Self::virtual_native_lib_file)), charged per byte and bounded
-    /// by [`vfs::MAX_ZIP_ENTRY_BYTES`].
+    /// by `limits.zip_entry_bytes`.
     pub(super) fn read_virtual_native_lib(
         &mut self,
         raw_path: &str,
@@ -136,7 +137,7 @@ impl Evaluator<'_, '_> {
         let Some(bytes) = bytes else {
             return Ok(None);
         };
-        if bytes.len() > vfs::MAX_ZIP_ENTRY_BYTES {
+        if bytes.len() > limits().zip_entry_bytes {
             return refuse(Reason::Size, "native library exceeds budget");
         }
         self.charge(bytes.len() as u64)?;
@@ -1084,7 +1085,8 @@ impl Evaluator<'_, '_> {
                             let Some(info) = entries.iter().find(|e| e.name == entry_name) else {
                                 return Ok(Some(EvalValue::Null));
                             };
-                            let max_bytes = vfs::MAX_ZIP_ENTRY_BYTES
+                            let max_bytes = limits()
+                                .zip_entry_bytes
                                 .min(self.fuel.remaining().min(usize::MAX as u64) as usize);
                             match vfs::read_zip_entry_info(&data, info, max_bytes) {
                                 Ok(bytes) => {

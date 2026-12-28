@@ -4,6 +4,7 @@
 //! [`MARK`]; everything else there is its diagnostics. [`CallLogSink`] prints the lines as they come
 //! and keeps them in a file.
 
+use dexrs_plugin::limits::limits;
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -14,9 +15,6 @@ pub(crate) const MARK: char = '\u{1e}';
 
 /// Starts a line for the user, which is always shown and is not part of the log.
 const NOTICE: char = '\u{1d}';
-
-/// Largest log file; the live output goes on.
-const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// File `dexrs unpack` keeps the log in, inside its output directory.
 pub(crate) const FILE_NAME: &str = "native-calls.log";
@@ -119,7 +117,7 @@ impl CallLogSink {
         if let Some(file) = &mut self.file {
             let _ = writeln!(file, "{}", strip_color(line));
             self.written += line.len() as u64;
-            if self.written > MAX_FILE_BYTES {
+            if self.written > limits().call_log_bytes {
                 let _ = writeln!(file, "log file full, later calls not kept");
                 self.file = None;
             }

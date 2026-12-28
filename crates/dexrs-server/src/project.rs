@@ -9,6 +9,7 @@
 //! warm cache) and **compute** (Level-2 `plan`, `replan_aliases`, cold `decompile_unit`)
 //! worker lanes.
 
+use dexrs_plugin::limits::limits;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::{self, Write as _};
 use std::fs::{self, File};
@@ -547,20 +548,12 @@ const MAX_SIGNING_CERTS: usize = 16;
 /// Maximum number of `META-INF` signature block files scanned per APK.
 const MAX_SIGNING_CERT_FILES: usize = 16;
 
-/// Hard upper bound on a single ARM64 native library read through [`EvalApkContext::native_lib`]
-/// (64 MiB).
-const MAX_NATIVE_LIB_BYTES: usize = 64 * 1024 * 1024;
-
 /// Maximum number of ARM64 native library basenames returned by [`EvalApkContext::list_native_libs`].
 const MAX_NATIVE_LIBS_LIST: usize = 256;
 
 /// Hard upper bound on a single APK entry read through [`EvalApkContext::read_apk_entry`] or
 /// [`EvalApkContext::raw_resource`] (16 MiB, matching `dexrs-vm`'s `HEAP_LIMIT`).
 const MAX_APK_ENTRY_BYTES: usize = 16 * 1024 * 1024;
-
-/// Hard upper bound on raw APK container bytes exposed via [`EvalApkContext::apk_bytes`] for
-/// native VFS mounting (256 MiB).
-const MAX_MOUNTED_APK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Maximum number of APK entry paths returned by [`EvalApkContext::list_apk_entries`].
 const MAX_APK_ENTRIES_LIST: usize = 4_096;
@@ -12977,12 +12970,12 @@ impl EvalApkContext for ServerApkContext {
             let Ok(Some(entry)) = zip.find(archive_entry.as_bytes()) else {
                 continue;
             };
-            if entry.is_dir() || entry.uncompressed_size() > MAX_NATIVE_LIB_BYTES as u64 {
+            if entry.is_dir() || entry.uncompressed_size() > limits().native_lib_bytes as u64 {
                 return None;
             }
-            let mut budget = MAX_NATIVE_LIB_BYTES as u64;
+            let mut budget = limits().native_lib_bytes as u64;
             let data = entry.read_within(&mut budget).ok()?;
-            if data.len() > MAX_NATIVE_LIB_BYTES {
+            if data.len() > limits().native_lib_bytes {
                 return None;
             }
             return Some(data.to_vec());
@@ -13006,7 +12999,7 @@ impl EvalApkContext for ServerApkContext {
             let file_meta = fs::symlink_metadata(&full).ok()?;
             if file_meta.file_type().is_symlink()
                 || !file_meta.file_type().is_file()
-                || file_meta.len() > MAX_NATIVE_LIB_BYTES as u64
+                || file_meta.len() > limits().native_lib_bytes as u64
             {
                 return None;
             }
@@ -13014,7 +13007,7 @@ impl EvalApkContext for ServerApkContext {
             if !canonical_full.starts_with(&canonical_abi_dir) {
                 return None;
             }
-            return read_bounded_regular_file(&canonical_full, MAX_NATIVE_LIB_BYTES).ok();
+            return read_bounded_regular_file(&canonical_full, limits().native_lib_bytes).ok();
         }
 
         None
@@ -13258,7 +13251,7 @@ impl EvalApkContext for ServerApkContext {
         for art in &*self.artifacts {
             if art.kind() == ArtifactKind::Zip && art.zip().is_some() {
                 let bytes = art.bytes();
-                if bytes.len() <= MAX_MOUNTED_APK_BYTES {
+                if bytes.len() <= limits().native_apk_bytes {
                     return Some(bytes);
                 }
             }

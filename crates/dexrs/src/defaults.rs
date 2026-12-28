@@ -15,6 +15,9 @@
 //! (`[eval.mock]`, `[eval.vfs]`, `[eval.wire]`, `[decompile.P]`, etc.) and `flags = [...]` for
 //! raw CLI option tokens.
 //!
+//! The `[limits]` table holds for every command. Its keys are the fields of
+//! [`dexrs_plugin::limits::Limits`].
+//!
 //! Explicit CLI flags always win: single-value defaults and mutually exclusive counterparts
 //! (such as `--jdk` vs `--no-jdk-helper`, `--framework` vs `--no-framework`, `-o` vs `--output`,
 //! or `--connect` on `lsp`/`mcp`) are automatically suppressed when overridden on the command
@@ -25,6 +28,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use dexrs_plugin::json::JsonValue;
+use dexrs_plugin::limits::{Limits, set_limits};
 
 use crate::toml_mini::{
     split_toml_header_parts, split_toml_kv, split_toml_top_level, strip_toml_comment,
@@ -62,9 +66,33 @@ struct DefaultFlag {
 }
 
 /// Parsed `~/.config/dexrs/default.toml` table mapping command keys to default flags.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultConfig {
     commands: BTreeMap<String, Vec<DefaultFlag>>,
+    limits: Limits,
+}
+
+/// Reads the `[limits]` table, whose keys are [`Limits::NAMES`].
+fn parse_limits(limits: &mut Limits, value: &JsonValue, source_label: &str) -> Result<()> {
+    let JsonValue::Object(entries) = value else {
+        return Err(Error::Usage(format!(
+            "{source_label}: `[limits]` must be a TOML table"
+        )));
+    };
+    for (key, value) in entries {
+        let Some(number) = value.as_u64() else {
+            return Err(Error::Usage(format!(
+                "{source_label}: limit `{key}` must be a whole number (0 for no limit)"
+            )));
+        };
+        if !limits.set(key, number) {
+            return Err(Error::Usage(format!(
+                "{source_label}: unknown limit `{key}` (expected one of: {})",
+                Limits::NAMES.join(", ")
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Source path resolved for `default.toml`.
@@ -90,7 +118,12 @@ impl DefaultConfig {
         };
 
         let mut commands = BTreeMap::new();
+        let mut limits = Limits::DEFAULT;
         for (key, value) in entries {
+            if key == "limits" {
+                parse_limits(&mut limits, &value, source_label)?;
+                continue;
+            }
             let normalized_key = normalize_command_key(&key);
             if !KNOWN_COMMAND_KEYS.contains(&normalized_key.as_str()) {
                 return Err(Error::Usage(format!(
@@ -106,7 +139,7 @@ impl DefaultConfig {
             let flags = parse_table_defaults(&normalized_key, &opt_entries, source_label)?;
             commands.insert(normalized_key, flags);
         }
-        Ok(Self { commands })
+        Ok(Self { commands, limits })
     }
 
     /// Loads `default.toml` from `path`.
@@ -229,7 +262,9 @@ pub fn expand_args_from_env(args: &[String]) -> Result<Vec<String>> {
         }
     }
     let cfg = DefaultConfig::load_from_path(&loc.path)?;
-    Ok(cfg.apply_to_args(effective))
+    let args = cfg.apply_to_args(effective);
+    set_limits(cfg.limits);
+    Ok(args)
 }
 
 fn strip_leading_no_defaults(args: &[String]) -> (bool, &[String]) {
@@ -1016,6 +1051,22 @@ mod tests {
 
     fn strs(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn limits_are_read_for_every_command() {
+        let read = |text: &str| DefaultConfig::parse(text, "t");
+        let cfg = read("[limits]\nworker_instructions = 5_000_000\nvfs_files = 0\n").unwrap();
+        assert_eq!(cfg.limits.worker_instructions, 5_000_000);
+        assert_eq!(cfg.limits.vfs_files as u64, dexrs_plugin::limits::UNLIMITED);
+        assert_eq!(cfg.limits.stage2_rounds, Limits::DEFAULT.stage2_rounds);
+        for bad in [
+            "worker_instruction = 1",
+            "vfs_files = -1",
+            "vfs_files = \"many\"",
+        ] {
+            assert!(read(&format!("[limits]\n{bad}\n")).is_err(), "{bad}");
+        }
     }
 
     #[test]

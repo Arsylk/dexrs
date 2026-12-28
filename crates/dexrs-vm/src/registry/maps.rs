@@ -3,6 +3,7 @@
 //! chains, `ArrayMap`'s hash order), which programs observe through every `for` over a key set
 //! and every `toString()`. Bins the JDK would turn into trees keep their insertion order here.
 
+use dexrs_plugin::limits::limits;
 use std::collections::BTreeMap;
 
 use super::builtins::make_native;
@@ -13,8 +14,6 @@ use crate::eval::Evaluator;
 use crate::refusal::{EvalResult, Reason, refuse};
 use crate::value::{EvalValue, ObjId};
 
-/// The most entries one map may hold.
-const MAX_ENTRIES: usize = 1 << 20;
 pub(crate) const NO_SUCH: &str = "Ljava/util/NoSuchElementException;";
 const UNSUPPORTED: &str = "Ljava/lang/UnsupportedOperationException;";
 
@@ -570,7 +569,7 @@ impl Evaluator<'_, '_> {
                 Some(std::mem::replace(&mut s.value, value))
             }),
             Err((hash, at)) => {
-                if map(h, |m| m.len)? >= MAX_ENTRIES {
+                if map(h, |m| m.len)? >= limits().collection_items {
                     return refuse(Reason::Budget, "map entry limit exceeded");
                 }
                 map(h, |m| m.insert(hash, key, value, at))?;

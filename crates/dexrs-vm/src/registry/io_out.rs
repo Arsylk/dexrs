@@ -11,6 +11,7 @@ use crate::eval::Evaluator;
 use crate::jdk::zip::crc32_update;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::value::{CharsetKind, EvalValue, ObjId};
+use dexrs_plugin::limits::limits;
 
 const ZIP_EXCEPTION: &str = "Ljava/util/zip/ZipException;";
 const UNSUPPORTED_ENCODING: &str = "Ljava/io/UnsupportedEncodingException;";
@@ -160,7 +161,7 @@ impl Evaluator<'_, '_> {
             );
         };
         let total = sb.android.baos_bytes.saturating_add(n);
-        if total > crate::vfs::MAX_VFS_TOTAL_BYTES {
+        if total > limits().vfs_bytes {
             return refuse(Reason::Budget, "ByteArrayOutputStream byte cap exceeded");
         }
         sb.android.baos_bytes = total;

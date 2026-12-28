@@ -3,13 +3,14 @@
 //!
 //! By default (`rw_root == None`, including `PureFold` and remote HTTP sessions), every file
 //! written via `FileOutputStream` or created via `File.createNewFile()` lives strictly in memory
-//! inside [`SandboxVfs`], bounded by [`MAX_VFS_FILES`] and [`MAX_VFS_TOTAL_BYTES`]. Local
+//! inside [`SandboxVfs`], bounded by `limits.vfs_files` and `limits.vfs_bytes`. Local
 //! two-process `--runidbg` / `--script` sessions may optionally attach a confined mode-`0700`
 //! temporary `tmpfs` `rw_root` shared with `runidbg` (strictly rejecting `..`, NULs, and symlinks
 //! at every path component). Dynamically loaded stage-2 DEX/JAR payloads (`InMemoryDexClassLoader`,
 //! `DexClassLoader`, `PathClassLoader`, `DexFile`) and written VFS files are exported via
 //! [`SandboxVfs::all_artifacts`] into [`SandboxReport::artifacts`](crate::SandboxReport::artifacts).
 
+use dexrs_plugin::limits::limits;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -27,24 +28,6 @@ pub(crate) const SHARED_STORAGE: [&str; 3] = [
     "/storage/self/primary",
     "/mnt/sdcard",
 ];
-
-/// Maximum number of distinct files stored in [`SandboxVfs`].
-pub const MAX_VFS_FILES: usize = 1024;
-
-/// Maximum cumulative bytes stored across all files in [`SandboxVfs`] (256 MiB).
-pub const MAX_VFS_TOTAL_BYTES: usize = 256 * 1024 * 1024;
-
-/// Maximum number of artifacts exported by [`SandboxVfs::all_artifacts`].
-pub const MAX_CAPTURED_ARTIFACTS: usize = 128;
-
-/// Maximum number of entries parsed from an in-memory ZIP archive.
-pub const MAX_ZIP_ENTRIES: usize = 1_024;
-
-/// Maximum decompressed size of a single ZIP entry (64 MiB).
-pub const MAX_ZIP_ENTRY_BYTES: usize = 64 * 1024 * 1024;
-
-/// Maximum number of directories allowed in [`SandboxVfs`].
-const MAX_VFS_DIRS: usize = MAX_VFS_FILES * 8;
 
 /// Whether no app can have put `path` where it is: what is there is the sandbox's, `runidbg`'s own
 /// system library, the installed APK or a library of it. An open file under `/proc/self/fd`
@@ -421,8 +404,8 @@ impl SandboxVfs {
         self.total_bytes
     }
 
-    /// Writes `data` to `path` (overwriting or appending), enforcing [`MAX_VFS_FILES`] and
-    /// [`MAX_VFS_TOTAL_BYTES`], rejecting regular-file ancestors, and registering ancestor
+    /// Writes `data` to `path` (overwriting or appending), enforcing `limits.vfs_files` and
+    /// `limits.vfs_bytes`, rejecting regular-file ancestors, and registering ancestor
     /// directories automatically.
     pub fn write_bytes(&mut self, path: &str, data: &[u8], append: bool) -> Result<(), Refusal> {
         let norm = self.resolve_path(path);
@@ -446,7 +429,7 @@ impl SandboxVfs {
                 .ok()
                 .filter(std::fs::Metadata::is_file)
                 .map(|m| m.len() as usize);
-            if existing_len.is_none() && self.files.len() >= MAX_VFS_FILES {
+            if existing_len.is_none() && self.files.len() >= limits().vfs_files {
                 return Err(Refusal::new(
                     Reason::Budget,
                     "VFS file count limit exceeded",
@@ -460,7 +443,7 @@ impl SandboxVfs {
             } else {
                 data.len()
             };
-            if new_len > MAX_VFS_TOTAL_BYTES {
+            if new_len > limits().vfs_bytes {
                 return Err(Refusal::new(
                     Reason::Budget,
                     "VFS total byte limit exceeded",
@@ -488,7 +471,7 @@ impl SandboxVfs {
             return Ok(());
         }
         let existing_len = self.files.get(&norm).map(|b| b.len());
-        if existing_len.is_none() && self.files.len() >= MAX_VFS_FILES {
+        if existing_len.is_none() && self.files.len() >= limits().vfs_files {
             return Err(Refusal::new(
                 Reason::Budget,
                 "VFS file count limit exceeded",
@@ -504,7 +487,7 @@ impl SandboxVfs {
                 .checked_add(data.len())
                 .ok_or_else(|| Refusal::new(Reason::Budget, "VFS total byte limit exceeded"))?
         };
-        if new_total > MAX_VFS_TOTAL_BYTES {
+        if new_total > limits().vfs_bytes {
             return Err(Refusal::new(
                 Reason::Budget,
                 "VFS total byte limit exceeded",
@@ -680,7 +663,7 @@ impl SandboxVfs {
         if norm == "/" || self.is_file_norm(&norm) || self.is_directory_norm(&norm) {
             return false;
         }
-        if self.dirs.len() >= MAX_VFS_DIRS {
+        if self.dirs.len() >= limits().vfs_files.saturating_mul(8) {
             return false;
         }
         let parent = parent_of(&norm);
@@ -717,7 +700,7 @@ impl SandboxVfs {
             to_create.push(cur.to_owned());
             cur = parent_of(cur);
         }
-        if self.dirs.len().saturating_add(to_create.len()) > MAX_VFS_DIRS {
+        if self.dirs.len().saturating_add(to_create.len()) > limits().vfs_files.saturating_mul(8) {
             return false;
         }
         for dir in &to_create {
@@ -873,8 +856,8 @@ impl SandboxVfs {
     }
 
     /// Records a captured dynamic artifact (`DynamicDex`, `DynamicJar`, or `VfsFile`),
-    /// deduplicating by `(kind, path)` and enforcing [`MAX_CAPTURED_ARTIFACTS`] and
-    /// [`MAX_VFS_TOTAL_BYTES`].
+    /// deduplicating by `(kind, path)` and enforcing `limits.artifacts` and
+    /// `limits.vfs_bytes`.
     pub fn record_artifact(
         &mut self,
         kind: EvalArtifactKind,
@@ -891,19 +874,19 @@ impl SandboxVfs {
                 .artifact_bytes
                 .saturating_sub(existing.bytes.len())
                 .saturating_add(bytes.len());
-            if new_total <= MAX_VFS_TOTAL_BYTES {
+            if new_total <= limits().vfs_bytes {
                 self.artifact_bytes = new_total;
                 existing.bytes = bytes;
             }
             return;
         }
-        if self.artifacts.len() >= MAX_CAPTURED_ARTIFACTS {
+        if self.artifacts.len() >= limits().artifacts {
             return;
         }
         let Some(new_total) = self.artifact_bytes.checked_add(bytes.len()) else {
             return;
         };
-        if new_total > MAX_VFS_TOTAL_BYTES {
+        if new_total > limits().vfs_bytes {
             return;
         }
         self.artifact_bytes = new_total;
@@ -912,7 +895,7 @@ impl SandboxVfs {
 
     /// Returns all captured dynamic DEX/JAR artifacts plus all VFS files written during the
     /// session (as [`EvalArtifactKind::VfsFile`]), deduplicated by `(kind, path)` and bounded by
-    /// [`MAX_CAPTURED_ARTIFACTS`] and [`MAX_VFS_TOTAL_BYTES`].
+    /// `limits.artifacts` and `limits.vfs_bytes`.
     #[must_use]
     pub fn all_artifacts(&self) -> Vec<EvalArtifact> {
         let mut out = Vec::new();
@@ -920,7 +903,7 @@ impl SandboxVfs {
         let mut emitted_bytes: usize = 0;
 
         for art in &self.artifacts {
-            if out.len() >= MAX_CAPTURED_ARTIFACTS {
+            if out.len() >= limits().artifacts {
                 break;
             }
             let key = (artifact_kind_ord(art.kind), art.path.to_string());
@@ -929,7 +912,7 @@ impl SandboxVfs {
             }
             if emitted_bytes
                 .checked_add(art.bytes.len())
-                .is_none_or(|t| t > MAX_VFS_TOTAL_BYTES)
+                .is_none_or(|t| t > limits().vfs_bytes)
             {
                 continue;
             }
@@ -939,10 +922,10 @@ impl SandboxVfs {
 
         if let Some(root) = self.rw_root.as_deref() {
             let mut host_files = Vec::new();
-            collect_rw_root_files(root, "", &mut host_files, MAX_CAPTURED_ARTIFACTS * 2);
+            collect_rw_root_files(root, "", &mut host_files, limits().artifacts * 2);
             host_files.sort_by(|a, b| a.0.cmp(&b.0));
             for (guest_path, host_path) in host_files {
-                if out.len() >= MAX_CAPTURED_ARTIFACTS {
+                if out.len() >= limits().artifacts {
                     break;
                 }
                 if self.is_hidden_norm(&guest_path)
@@ -963,7 +946,7 @@ impl SandboxVfs {
                 };
                 if emitted_bytes
                     .checked_add(bytes.len())
-                    .is_none_or(|t| t > MAX_VFS_TOTAL_BYTES)
+                    .is_none_or(|t| t > limits().vfs_bytes)
                 {
                     continue;
                 }
@@ -976,7 +959,7 @@ impl SandboxVfs {
             }
         } else {
             for (path, bytes) in &self.files {
-                if out.len() >= MAX_CAPTURED_ARTIFACTS {
+                if out.len() >= limits().artifacts {
                     break;
                 }
                 if self.is_hidden_norm(path)
@@ -991,7 +974,7 @@ impl SandboxVfs {
                 }
                 if emitted_bytes
                     .checked_add(bytes.len())
-                    .is_none_or(|t| t > MAX_VFS_TOTAL_BYTES)
+                    .is_none_or(|t| t > limits().vfs_bytes)
                 {
                     continue;
                 }
@@ -1012,7 +995,7 @@ impl SandboxVfs {
     pub fn snapshot_files(&self) -> Vec<(String, Vec<u8>)> {
         if let Some(root) = self.rw_root.as_deref() {
             let mut host_files = Vec::new();
-            collect_rw_root_files(root, "", &mut host_files, MAX_VFS_FILES);
+            collect_rw_root_files(root, "", &mut host_files, limits().vfs_files);
             host_files.sort_by(|a, b| a.0.cmp(&b.0));
             let mut out = Vec::new();
             for (guest_path, host_path) in host_files {
@@ -1035,7 +1018,7 @@ impl SandboxVfs {
     fn register_ancestors(&mut self, norm: &str) {
         let mut cur = parent_of(norm);
         while !cur.is_empty() && cur != "/" {
-            if self.dirs.len() >= MAX_VFS_DIRS {
+            if self.dirs.len() >= limits().vfs_files.saturating_mul(8) {
                 break;
             }
             if !self.dirs.insert(cur.to_owned()) {
@@ -1160,7 +1143,7 @@ fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
     ]))
 }
 
-/// Parses the central directory of an in-memory ZIP buffer, enforcing [`MAX_ZIP_ENTRIES`] with
+/// Parses the central directory of an in-memory ZIP buffer, enforcing `limits.zip_entries` with
 /// zero panics on malformed inputs.
 pub fn read_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ZipEntryInfo>, &'static str> {
     const EOCD_MIN_LEN: usize = 22;
@@ -1193,7 +1176,7 @@ pub fn read_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ZipEntryInfo>, &'static 
 
     let total_entries =
         usize::from(read_u16_le(zip_bytes, eocd + 10).ok_or("truncated ZIP EOCD entry count")?);
-    if total_entries > MAX_ZIP_ENTRIES {
+    if total_entries > limits().zip_entries {
         return Err("ZIP archive exceeds maximum entry count");
     }
     let cd_size = read_u32_le(zip_bytes, eocd + 12).ok_or("truncated ZIP EOCD size")? as usize;
@@ -1260,7 +1243,7 @@ pub fn read_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ZipEntryInfo>, &'static 
 /// Error returned when extracting a ZIP entry from an in-memory archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZipReadError {
-    /// Entry exceeded the caller's byte budget (or [`MAX_ZIP_ENTRY_BYTES`]); carries attempted
+    /// Entry exceeded the caller's byte budget (or `limits.zip_entry_bytes`); carries attempted
     /// compressed/decompressed work in bytes.
     Budget(usize),
     /// Archive or entry was malformed or used an unsupported compression method; carries the
@@ -1292,7 +1275,7 @@ pub fn read_zip_entry_info(
     entry: &ZipEntryInfo,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ZipReadError> {
-    let cap = max_bytes.min(MAX_ZIP_ENTRY_BYTES);
+    let cap = max_bytes.min(limits().zip_entry_bytes);
     let compressed_work = entry.compressed_size.max(1);
     if entry.uncompressed_size > cap {
         return Err(ZipReadError::Budget(compressed_work));
@@ -1360,7 +1343,7 @@ pub fn read_zip_entry(
 ) -> Result<Option<Vec<u8>>, ZipReadError> {
     let entries = read_zip_entries(zip_bytes).map_err(|message| ZipReadError::Malformed {
         message,
-        work: zip_bytes.len().clamp(1, MAX_ZIP_ENTRY_BYTES),
+        work: zip_bytes.len().clamp(1, limits().zip_entry_bytes),
     })?;
     let Some(entry) = entries.into_iter().find(|e| e.name == entry_name) else {
         return Ok(None);
@@ -1369,22 +1352,27 @@ pub fn read_zip_entry(
 }
 
 /// Inflates a raw DEFLATE stream (as `new Inflater(true)` or ZIP entry method 8 reads) bounded
-/// to [`MAX_ZIP_ENTRY_BYTES`]: returns the inflated bytes and the input bytes consumed.
+/// to `limits.zip_entry_bytes`: returns the inflated bytes and the input bytes consumed.
 pub fn inflate_raw_stream(input: &[u8]) -> Result<(Vec<u8>, usize), ZipReadError> {
-    inflate_raw_bounded(input, MAX_ZIP_ENTRY_BYTES, 0)
+    inflate_raw_bounded(input, limits().zip_entry_bytes, 0)
 }
 
 /// Inflates a zlib-wrapped DEFLATE stream (RFC 1950, as default `java.util.zip.InflaterInputStream`
-/// / `new Inflater()` reads) bounded to [`MAX_ZIP_ENTRY_BYTES`]: returns the inflated bytes and
+/// / `new Inflater()` reads) bounded to `limits.zip_entry_bytes`: returns the inflated bytes and
 /// the input bytes consumed.
 pub fn inflate_zlib_stream(input: &[u8]) -> Result<(Vec<u8>, usize), ZipReadError> {
-    inflate_bounded(input, MAX_ZIP_ENTRY_BYTES, 0, miniz_oxide::DataFormat::Zlib)
+    inflate_bounded(
+        input,
+        limits().zip_entry_bytes,
+        0,
+        miniz_oxide::DataFormat::Zlib,
+    )
 }
 
 /// Sequentially parses a `java.util.zip.ZipInputStream` byte stream from its Local File Headers
 /// (`PK\x03\x04`), supporting `STORED` (method 0) and streaming `DEFLATE` (method 8, including
-/// bit-3 trailing Data Descriptors) while enforcing [`MAX_ZIP_ENTRIES`], [`MAX_ZIP_ENTRY_BYTES`],
-/// and [`MAX_VFS_TOTAL_BYTES`].
+/// bit-3 trailing Data Descriptors) while enforcing `limits.zip_entries`, `limits.zip_entry_bytes`,
+/// and `limits.vfs_bytes`.
 pub fn parse_zip_stream_entries(zip_bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, ZipReadError> {
     let mut out: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total_decompressed: usize = 0;
@@ -1403,7 +1391,7 @@ pub fn parse_zip_stream_entries(zip_bytes: &[u8]) -> Result<Vec<(String, Vec<u8>
             }
             break;
         }
-        if out.len() >= MAX_ZIP_ENTRIES {
+        if out.len() >= limits().zip_entries {
             return Err(ZipReadError::Budget(total_decompressed.max(1)));
         }
         if pos + 30 > zip_bytes.len() {
@@ -1441,8 +1429,8 @@ pub fn parse_zip_stream_entries(zip_bytes: &[u8]) -> Result<Vec<(String, Vec<u8>
         let name = String::from_utf8_lossy(zip_bytes.get(name_start..name_end).unwrap_or(&[]))
             .into_owned();
         let has_data_desc = (flags & 0x0008) != 0;
-        let remaining_budget = MAX_VFS_TOTAL_BYTES.saturating_sub(total_decompressed);
-        let entry_cap = MAX_ZIP_ENTRY_BYTES.min(remaining_budget);
+        let remaining_budget = limits().vfs_bytes.saturating_sub(total_decompressed);
+        let entry_cap = limits().zip_entry_bytes.min(remaining_budget);
 
         let (entry_data, consumed) = match method {
             0 => {
@@ -1704,7 +1692,7 @@ mod tests {
         assert_eq!(vfs.total_bytes(), 2);
 
         // Enforce MAX_VFS_TOTAL_BYTES
-        let huge = vec![0u8; MAX_VFS_TOTAL_BYTES];
+        let huge = vec![0u8; limits().vfs_bytes];
         let err = vfs
             .write_bytes("/tmp/too_big.bin", &huge, false)
             .unwrap_err();
@@ -1728,19 +1716,19 @@ mod tests {
         assert!(entries[2].is_dir);
 
         assert_eq!(
-            read_zip_entry(&zip, "hello.txt", MAX_ZIP_ENTRY_BYTES)
+            read_zip_entry(&zip, "hello.txt", limits().zip_entry_bytes)
                 .unwrap()
                 .as_deref(),
             Some(b"stored payload!".as_slice())
         );
         assert_eq!(
-            read_zip_entry(&zip, "nested/stage2.dex", MAX_ZIP_ENTRY_BYTES)
+            read_zip_entry(&zip, "nested/stage2.dex", limits().zip_entry_bytes)
                 .unwrap()
                 .as_deref(),
             Some(b"dex\n035\0deflated payload repeated repeated repeated".as_slice())
         );
         assert_eq!(
-            read_zip_entry(&zip, "missing.txt", MAX_ZIP_ENTRY_BYTES).unwrap(),
+            read_zip_entry(&zip, "missing.txt", limits().zip_entry_bytes).unwrap(),
             None
         );
 
@@ -1772,7 +1760,7 @@ mod tests {
         // Flip the local file header signature of the second entry ("nested/stage2.dex").
         corrupt[entries[1].local_header_offset] ^= 0xFF;
         assert!(matches!(
-            read_zip_entry(&corrupt, "nested/stage2.dex", MAX_ZIP_ENTRY_BYTES),
+            read_zip_entry(&corrupt, "nested/stage2.dex", limits().zip_entry_bytes),
             Err(ZipReadError::Malformed { work, .. }) if work >= 1
         ));
     }
