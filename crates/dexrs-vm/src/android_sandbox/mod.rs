@@ -284,6 +284,8 @@ pub(crate) struct AndroidSandboxState {
     pub channels: BTreeMap<String, EvalValue>,
     /// The package `NotificationManager.setNotificationDelegate` set.
     pub notification_delegate: Option<String>,
+    /// The version (`PRAGMA user_version`) of each database file, by path.
+    pub databases: BTreeMap<String, i32>,
     /// The loggers of `java.util.logging`.
     pub logging: crate::registry::logging::LogState,
     /// Native libraries loaded via `System.loadLibrary` / `System.load` in this session.

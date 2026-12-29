@@ -74,6 +74,7 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Landroid/database/SQLException;"
         | "Landroid/content/ActivityNotFoundException;"
         | "Landroid/content/res/Resources$NotFoundException;" => "Ljava/lang/RuntimeException;",
+        "Landroid/database/sqlite/SQLiteException;" => "Landroid/database/SQLException;",
         "Ljava/lang/ArrayIndexOutOfBoundsException;"
         | "Ljava/lang/StringIndexOutOfBoundsException;" => "Ljava/lang/IndexOutOfBoundsException;",
         "Ljava/lang/IllegalThreadStateException;"

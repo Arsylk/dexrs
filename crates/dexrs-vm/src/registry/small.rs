@@ -1176,6 +1176,69 @@ const PERMISSION_OPS: &[(&str, &str)] = &[
     ("REQUEST_INSTALL_PACKAGES", "request_install_packages"),
 ];
 
+/// The permissions Android 14 grants at install to every app that asks for them, without their
+/// `android.permission.` (`core/res/AndroidManifest.xml` @ android-14.0.0_r1).
+const NORMAL_PERMISSIONS: &str = "\
+    ACCESS_LOCATION_EXTRA_COMMANDS ACCESS_NETWORK_STATE ACCESS_NOTIFICATION_POLICY \
+    ACCESS_WIFI_STATE AUTHENTICATE_ACCOUNTS BLUETOOTH BLUETOOTH_ADMIN BROADCAST_STICKY \
+    CALL_COMPANION_APP CHANGE_NETWORK_STATE CHANGE_WIFI_MULTICAST_STATE CHANGE_WIFI_STATE \
+    CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS CREDENTIAL_MANAGER_SET_ALLOWED_PROVIDERS \
+    CREDENTIAL_MANAGER_SET_ORIGIN DELIVER_COMPANION_MESSAGES DETECT_SCREEN_CAPTURE \
+    DISABLE_KEYGUARD ENFORCE_UPDATE_OWNERSHIP EXPAND_STATUS_BAR FLASHLIGHT FOREGROUND_SERVICE \
+    FOREGROUND_SERVICE_CAMERA FOREGROUND_SERVICE_CONNECTED_DEVICE FOREGROUND_SERVICE_DATA_SYNC \
+    FOREGROUND_SERVICE_FILE_MANAGEMENT FOREGROUND_SERVICE_HEALTH FOREGROUND_SERVICE_LOCATION \
+    FOREGROUND_SERVICE_MEDIA_PLAYBACK FOREGROUND_SERVICE_MEDIA_PROJECTION \
+    FOREGROUND_SERVICE_MICROPHONE FOREGROUND_SERVICE_PHONE_CALL \
+    FOREGROUND_SERVICE_REMOTE_MESSAGING FOREGROUND_SERVICE_SPECIAL_USE \
+    FOREGROUND_SERVICE_SYSTEM_EXEMPTED GET_PACKAGE_SIZE GET_TASKS HIDE_OVERLAY_WINDOWS \
+    HIGH_SAMPLING_RATE_SENSORS INTERNET KILL_BACKGROUND_PROCESSES MANAGE_ACCOUNTS \
+    MANAGE_OWN_CALLS MODIFY_AUDIO_SETTINGS NFC NFC_PREFERRED_PAYMENT_INFO \
+    NFC_TRANSACTION_EVENT PERSISTENT_ACTIVITY QUERY_ALL_PACKAGES READ_BASIC_PHONE_STATE \
+    READ_INSTALL_SESSIONS READ_NEARBY_STREAMING_POLICY READ_PROFILE READ_SOCIAL_STREAM \
+    READ_SYNC_SETTINGS READ_SYNC_STATS READ_USER_DICTIONARY RECEIVE_BOOT_COMPLETED \
+    REORDER_TASKS REQUEST_COMPANION_PROFILE_GLASSES REQUEST_COMPANION_PROFILE_WATCH \
+    REQUEST_COMPANION_RUN_IN_BACKGROUND \
+    REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND \
+    REQUEST_COMPANION_USE_DATA_IN_BACKGROUND REQUEST_DELETE_PACKAGES \
+    REQUEST_IGNORE_BATTERY_OPTIMIZATIONS REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE \
+    REQUEST_PASSWORD_COMPLEXITY RESTART_PACKAGES RUN_USER_INITIATED_JOBS SET_WALLPAPER \
+    SET_WALLPAPER_HINTS SUBSCRIBED_FEEDS_READ SUBSCRIBED_FEEDS_WRITE TRANSMIT_IR \
+    UPDATE_PACKAGES_WITHOUT_USER_ACTION USE_BIOMETRIC USE_CREDENTIALS USE_EXACT_ALARM \
+    USE_FINGERPRINT USE_FULL_SCREEN_INTENT VIBRATE WAKE_LOCK WRITE_PROFILE WRITE_SMS \
+    WRITE_SOCIAL_STREAM WRITE_SYNC_SETTINGS WRITE_USER_DICTIONARY";
+
+impl Evaluator<'_, '_> {
+    /// `Context.checkSelfPermission(permission)`, right after an install: the app has what its
+    /// manifest asks for, except the permissions that the user or the system has to give.
+    pub(crate) fn check_own_permission(&mut self, permission: &EvalValue) -> Handled {
+        self.charge(1)?;
+        let Some(name) = self.read_str_opt(permission)? else {
+            return self.throw_java(IAE, Some("permission is null"));
+        };
+        let requested = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.apk_ctx)
+            .and_then(dexrs_plugin::EvalApkContext::requested_permissions);
+        let Some(requested) = requested else {
+            return refuse(Reason::Unmodelled, "permissions without a manifest");
+        };
+        self.charge(requested.len() as u64)?;
+        let own = format!("{}.", self.effective_package_name());
+        let normal = match name.strip_prefix("android.permission.") {
+            Some(short) => NORMAL_PERMISSIONS.split(' ').any(|n| n == short),
+            // The app's own, or of an app that is not installed.
+            None => name.starts_with(&own),
+        };
+        // PERMISSION_GRANTED or PERMISSION_DENIED
+        ret_int(if normal && requested.contains(&name) {
+            0
+        } else {
+            -1
+        })
+    }
+}
+
 class! {
     APP_OPS_MANAGER = "Landroid/app/AppOpsManager;" extends "Ljava/lang/Object;" implements [];
     static "permissionToOp" "(Ljava/lang/String;)Ljava/lang/String;" => |ev, _, _, _, args| {

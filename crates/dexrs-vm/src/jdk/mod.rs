@@ -233,6 +233,10 @@ pub trait Host {
     fn char_buffer(&self, _obj: ObjId) -> Option<Rc<[u16]>> {
         None
     }
+    /// The class of every `Charset` on the sandbox's device, `None` outside the sandbox.
+    fn charset_class(&self) -> Option<&'static str> {
+        None
+    }
     /// Whether the host is running in [`EvalMode::Sandbox`](crate::EvalMode::Sandbox) (as
     /// opposed to strict [`EvalMode::PureFold`](crate::EvalMode::PureFold)).
     fn is_sandbox(&self) -> bool {

@@ -996,6 +996,9 @@ impl Evaluator<'_, '_> {
             ("isDeviceProtectedStorage", "()Z") => {
                 Some(self.charge(1).map(|()| Some(EvalValue::boolean(false))))
             }
+            ("checkSelfPermission" | "checkCallingOrSelfPermission", "(Ljava/lang/String;)I") => {
+                Some(self.check_own_permission(args.get(1)?))
+            }
             ("getAttributionTag", "()Ljava/lang/String;")
             | ("getAttributionSource", "()Landroid/content/AttributionSource;") => {
                 Some(self.charge(1).map(|()| Some(EvalValue::Null)))

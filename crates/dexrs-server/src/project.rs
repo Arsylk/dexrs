@@ -12939,6 +12939,12 @@ impl EvalApkContext for ServerApkContext {
         self.manifest.as_ref().and_then(|m| m.min_sdk)
     }
 
+    fn requested_permissions(&self) -> Option<Vec<String>> {
+        self.manifest
+            .as_ref()
+            .map(AndroidManifest::eval_permissions)
+    }
+
     fn manifest_components(&self) -> Vec<dexrs_plugin::EvalManifestComponent> {
         self.manifest
             .as_ref()

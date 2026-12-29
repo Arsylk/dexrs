@@ -112,6 +112,7 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `concurrent`, `thread` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Message`, `Messenger` |
 | `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
 | `text`, `timezone` | `Date`, `Instant` (its numbers only), `SimpleDateFormat` (formatting only), `TimeZone` |
+| `sqlite` | `SQLiteOpenHelper` with its callbacks and versions, `SQLiteDatabase` with transactions. Changes to data are accepted and not run, reading a cursor is refused |
 | `throwable`, `lang`, `builtins`, `android` | exceptions, `Locale`, `Enum`, `RoundingMode`, `Currency`, `Collator`, `ThreadLocal`, `Character`, small classes, `File` and `DexPathList` factories |
 
 Rules every model follows:

@@ -55,11 +55,43 @@ const fn iface(desc: &'static str, interfaces: &'static [&'static str]) -> Class
 }
 
 pub static TYPES: &[ClassDef] = &[
+    // android.database
+    iface("Landroid/database/Cursor;", &[CLOSEABLE]),
+    iface(
+        "Landroid/database/CrossProcessCursor;",
+        &["Landroid/database/Cursor;"],
+    ),
+    class(
+        "Landroid/database/AbstractCursor;",
+        OBJECT,
+        &["Landroid/database/CrossProcessCursor;"],
+    ),
+    class(
+        "Landroid/database/AbstractWindowedCursor;",
+        "Landroid/database/AbstractCursor;",
+        &[],
+    ),
+    class(
+        "Landroid/database/sqlite/SQLiteClosable;",
+        OBJECT,
+        &[CLOSEABLE],
+    ),
     // java.lang, java.io, java.nio
     iface(CLOSEABLE, &["Ljava/lang/AutoCloseable;"]),
     iface("Ljava/io/Flushable;", &[]),
     iface("Ljava/lang/Runnable;", &[]),
     iface("Ljava/lang/reflect/InvocationHandler;", &[]),
+    class(
+        "Lcom/android/icu/charset/CharsetICU;",
+        "Ljava/nio/charset/Charset;",
+        &[],
+    ),
+    class(
+        "Ljava/nio/charset/CharsetICU;",
+        "Ljava/nio/charset/Charset;",
+        &[],
+    ),
+    class("Ljava/nio/charset/Charset;", OBJECT, &[COMPARABLE]),
     class("Ljava/lang/ClassLoader;", OBJECT, &[]),
     class("Ljava/lang/Runtime;", OBJECT, &[]),
     class("Ljava/lang/Process;", OBJECT, &[]),

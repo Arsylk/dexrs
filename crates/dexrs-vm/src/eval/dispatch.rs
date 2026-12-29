@@ -2788,6 +2788,14 @@ impl Host for Evaluator<'_, '_> {
         Some(format!("{kind} {name}"))
     }
 
+    fn charset_class(&self) -> Option<&'static str> {
+        // It moved with Android 11 (`external/icu` @ android-11.0.0_r1).
+        self.is_sandbox().then(|| match self.app_install_sdk_int() {
+            30.. => "Lcom/android/icu/charset/CharsetICU;",
+            _ => "Ljava/nio/charset/CharsetICU;",
+        })
+    }
+
     fn char_buffer(&self, obj: ObjId) -> Option<Rc<[u16]>> {
         self.char_buffer_text(obj)
     }

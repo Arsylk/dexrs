@@ -803,6 +803,7 @@ struct DirApkContext<'a> {
     min_sdk: Option<u32>,
     icon: Option<u32>,
     extract_native_libs: Option<bool>,
+    permissions: Option<Vec<String>>,
     components: Vec<dexrs_plugin::EvalManifestComponent>,
     meta_data: Vec<(String, dexrs_plugin::EvalMetaValue)>,
     #[cfg(feature = "server")]
@@ -850,6 +851,9 @@ impl<'a> DirApkContext<'a> {
                 min_sdk,
                 icon,
                 extract_native_libs,
+                permissions: manifest
+                    .as_ref()
+                    .map(dexrs_server::AndroidManifest::eval_permissions),
                 components: manifest
                     .as_ref()
                     .map_or_else(Vec::new, dexrs_server::AndroidManifest::eval_components),
@@ -868,6 +872,7 @@ impl<'a> DirApkContext<'a> {
                 min_sdk: None,
                 icon: None,
                 extract_native_libs: None,
+                permissions: None,
                 components: Vec::new(),
                 meta_data: Vec::new(),
             }
@@ -936,6 +941,10 @@ impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
 
     fn min_sdk(&self) -> Option<u32> {
         self.min_sdk
+    }
+
+    fn requested_permissions(&self) -> Option<Vec<String>> {
+        self.permissions.clone()
     }
 
     fn manifest_components(&self) -> Vec<dexrs_plugin::EvalManifestComponent> {
@@ -1177,6 +1186,12 @@ impl dexrs_plugin::EvalApkContext for CliApkContext<'_> {
             Self::Dir(c) => c.min_sdk(),
         }
     }
+    fn requested_permissions(&self) -> Option<Vec<String>> {
+        match self {
+            Self::File(c) => c.requested_permissions(),
+            Self::Dir(c) => c.requested_permissions(),
+        }
+    }
     fn manifest_components(&self) -> Vec<dexrs_plugin::EvalManifestComponent> {
         match self {
             Self::File(c) => c.manifest_components(),
@@ -1295,6 +1310,7 @@ pub struct ArtifactApkContext<'a> {
     min_sdk: Option<u32>,
     icon: Option<u32>,
     extract_native_libs: Option<bool>,
+    permissions: Option<Vec<String>>,
     components: Vec<dexrs_plugin::EvalManifestComponent>,
     meta_data: Vec<(String, dexrs_plugin::EvalMetaValue)>,
     signing_certs: std::sync::OnceLock<Vec<Vec<u8>>>,
@@ -1332,6 +1348,9 @@ impl<'a> ArtifactApkContext<'a> {
                 min_sdk,
                 icon,
                 extract_native_libs,
+                permissions: manifest
+                    .as_ref()
+                    .map(dexrs_server::AndroidManifest::eval_permissions),
                 components: manifest
                     .as_ref()
                     .map_or_else(Vec::new, dexrs_server::AndroidManifest::eval_components),
@@ -1350,6 +1369,7 @@ impl<'a> ArtifactApkContext<'a> {
                 min_sdk: None,
                 icon: None,
                 extract_native_libs: None,
+                permissions: None,
                 components: Vec::new(),
                 meta_data: Vec::new(),
                 signing_certs: std::sync::OnceLock::new(),
@@ -1439,6 +1459,10 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
 
     fn min_sdk(&self) -> Option<u32> {
         self.min_sdk
+    }
+
+    fn requested_permissions(&self) -> Option<Vec<String>> {
+        self.permissions.clone()
     }
 
     fn manifest_components(&self) -> Vec<dexrs_plugin::EvalManifestComponent> {

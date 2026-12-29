@@ -842,6 +842,11 @@ pub trait EvalApkContext: Send + Sync {
         None
     }
 
+    /// The names of the manifest's `<uses-permission>`, `None` without a manifest.
+    fn requested_permissions(&self) -> Option<Vec<String>> {
+        None
+    }
+
     /// The components the manifest declares.
     fn manifest_components(&self) -> Vec<EvalManifestComponent> {
         Vec::new()

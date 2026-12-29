@@ -2508,15 +2508,10 @@ impl Evaluator<'_, '_> {
             }
             ("getDatabasePath", "(Ljava/lang/String;)Ljava/io/File;") => {
                 let name_arg = args.get(1)?.clone();
-                let pkg = self.effective_package_name();
                 Some((|| {
                     self.charge(1)?;
                     let db_name = self.read_str_req(&name_arg, "Context.getDatabasePath(null)")?;
-                    let path = if db_name.starts_with('/') {
-                        db_name
-                    } else {
-                        format!("/data/user/0/{pkg}/databases/{db_name}")
-                    };
+                    let path = self.database_path(&db_name);
                     self.alloc_android_obj("Ljava/io/File;", AndroidObj::File(path))
                         .map(Some)
                 })())

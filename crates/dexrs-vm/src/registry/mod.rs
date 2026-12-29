@@ -109,6 +109,7 @@ pub mod regex;
 pub(crate) mod regex_engine;
 pub mod scanner;
 pub mod small;
+pub mod sqlite;
 pub(crate) mod support;
 pub mod text;
 pub mod thread;
@@ -252,6 +253,7 @@ static MODULES: &[&[&ClassDef]] = &[
     nio::ALL_CLASSES,
     regex::ALL_CLASSES,
     small::ALL_CLASSES,
+    sqlite::ALL_CLASSES,
     logging::ALL_CLASSES,
     text::ALL_CLASSES,
 ];

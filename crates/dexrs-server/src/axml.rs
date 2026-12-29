@@ -415,6 +415,11 @@ pub struct AndroidManifest {
 }
 
 impl AndroidManifest {
+    /// The requested permissions as the evaluator takes them.
+    pub fn eval_permissions(&self) -> Vec<String> {
+        self.permissions.iter().map(ToString::to_string).collect()
+    }
+
     /// The components as the evaluator takes them.
     pub fn eval_components(&self) -> Vec<EvalManifestComponent> {
         self.components

@@ -13601,6 +13601,14 @@ impl EvalApkContext for DiscoveryApk {
         };
         vec![service("com.acme.On", true), service("com.acme.Off", false)]
     }
+    fn requested_permissions(&self) -> Option<Vec<String>> {
+        let names = [
+            "android.permission.WAKE_LOCK",
+            "android.permission.CAMERA",
+            "com.acme.OWN",
+        ];
+        Some(names.map(str::to_owned).to_vec())
+    }
     fn application_icon(&self) -> Option<u32> {
         Some(0x7f01_0002)
     }
@@ -15817,6 +15825,223 @@ fn wake_locks_the_notification_delegate_and_the_memory_state() {
         assert_eq!(
             wire_text(rep.response.value.as_ref().unwrap()),
             "01010WakeLock under-locked ttnull100-1999000000"
+        );
+    })
+    .expect("smali test ran");
+}
+
+const CHARSET_CLASS_SMALI: &str = r#".class public Ltest/CharsetClass;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 3
+    const-string v0, "UTF-8"
+    invoke-static {v0}, Ljava/nio/charset/Charset;->forName(Ljava/lang/String;)Ljava/nio/charset/Charset;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn a_charset_has_the_class_of_the_device() {
+    assert_eq!(
+        run_text("Ltest/CharsetClass;", CHARSET_CLASS_SMALI),
+        "com.android.icu.charset.CharsetICU"
+    );
+}
+
+const PERMISSIONS_SMALI: &str = r#".class public Ltest/Permissions;
+.super Ljava/lang/Object;
+
+.method public static run(Landroid/content/Context;)Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, "android.permission.WAKE_LOCK"
+    invoke-virtual {p0, v1}, Landroid/content/Context;->checkCallingOrSelfPermission(Ljava/lang/String;)I
+    move-result v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v1, "com.acme.OWN"
+    invoke-virtual {p0, v1}, Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
+    move-result v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    # The user has not given it.
+    const-string v1, "android.permission.CAMERA"
+    invoke-virtual {p0, v1}, Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
+    move-result v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    # Not in the manifest.
+    const-string v1, "android.permission.VIBRATE"
+    invoke-virtual {p0, v1}, Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
+    move-result v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn an_app_has_the_install_time_permissions_of_its_manifest() {
+    with_smali(&[("Permissions.smali", PERMISSIONS_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let desc = "(Landroid/content/Context;)Ljava/lang/String;";
+        let run = find_method(p, "Ltest/Permissions;", "run", desc);
+        let context = WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+        let req = base_req(run, vec![context]);
+        let resp = eval_sandbox(p, &lift, None, Some(&DiscoveryApk), &req);
+        assert_eq!(resp.status, EvalStatus::Returned, "{resp:?}");
+        assert_eq!(wire_text(resp.value.as_ref().unwrap()), "00-1-1");
+    })
+    .expect("smali test ran");
+}
+
+const DB_HELPER_SMALI: &str = r#".class public Ltest/DbHelper;
+.super Landroid/database/sqlite/SQLiteOpenHelper;
+
+.field public log:Ljava/lang/StringBuilder;
+.field public fail:Z
+
+.method public constructor <init>(Landroid/content/Context;ILjava/lang/StringBuilder;)V
+    .registers 6
+    const-string v0, "a.db"
+    const/4 v1, 0x0
+    invoke-direct {p0, p1, v0, v1, p2}, Landroid/database/sqlite/SQLiteOpenHelper;-><init>(Landroid/content/Context;Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase$CursorFactory;I)V
+    iput-object p3, p0, Ltest/DbHelper;->log:Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method private add(Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase;)V
+    .registers 5
+    iget-object v0, p0, Ltest/DbHelper;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p2}, Landroid/database/sqlite/SQLiteDatabase;->getVersion()I
+    move-result v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public onConfigure(Landroid/database/sqlite/SQLiteDatabase;)V
+    .registers 4
+    const-string v0, "PRAGMA busy_timeout=0;"
+    const/4 v1, 0x0
+    invoke-virtual {p1, v0, v1}, Landroid/database/sqlite/SQLiteDatabase;->rawQuery(Ljava/lang/String;[Ljava/lang/String;)Landroid/database/Cursor;
+    move-result-object v0
+    invoke-interface {v0}, Landroid/database/Cursor;->close()V
+    const-string v0, "f"
+    invoke-direct {p0, v0, p1}, Ltest/DbHelper;->add(Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase;)V
+    return-void
+.end method
+
+.method public onCreate(Landroid/database/sqlite/SQLiteDatabase;)V
+    .registers 4
+    const-string v0, "CREATE TABLE t (a INTEGER)"
+    invoke-virtual {p1, v0}, Landroid/database/sqlite/SQLiteDatabase;->execSQL(Ljava/lang/String;)V
+    const-string v0, "c"
+    invoke-direct {p0, v0, p1}, Ltest/DbHelper;->add(Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase;)V
+    iget-boolean v0, p0, Ltest/DbHelper;->fail:Z
+    if-eqz v0, :ok
+    new-instance v0, Ljava/lang/RuntimeException;
+    const-string v1, "!"
+    invoke-direct {v0, v1}, Ljava/lang/RuntimeException;-><init>(Ljava/lang/String;)V
+    throw v0
+    :ok
+    return-void
+.end method
+
+.method public onUpgrade(Landroid/database/sqlite/SQLiteDatabase;II)V
+    .registers 5
+    const-string v0, "u"
+    invoke-direct {p0, v0, p1}, Ltest/DbHelper;->add(Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase;)V
+    return-void
+.end method
+
+.method public onOpen(Landroid/database/sqlite/SQLiteDatabase;)V
+    .registers 3
+    const-string v0, "o"
+    invoke-direct {p0, v0, p1}, Ltest/DbHelper;->add(Ljava/lang/String;Landroid/database/sqlite/SQLiteDatabase;)V
+    return-void
+.end method
+"#;
+
+const DB_SMALI: &str = r#".class public Ltest/Db;
+.super Ljava/lang/Object;
+
+.method private static open(Ltest/DbHelper;)V
+    .registers 4
+    iget-object v0, p0, Ltest/DbHelper;->log:Ljava/lang/StringBuilder;
+    :try_start
+    invoke-virtual {p0}, Ltest/DbHelper;->getWritableDatabase()Landroid/database/sqlite/SQLiteDatabase;
+    :try_end
+    .catch Ljava/lang/RuntimeException; {:try_start .. :try_end} :caught
+    const-string v1, ","
+    goto :add
+    :caught
+    move-exception v1
+    invoke-virtual {v1}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v1
+    :add
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run(Landroid/content/Context;)Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v1, Ltest/DbHelper;
+    const/4 v2, 0x2
+    invoke-direct {v1, p0, v2, v0}, Ltest/DbHelper;-><init>(Landroid/content/Context;ILjava/lang/StringBuilder;)V
+    # onCreate throws, so the next attempt starts again.
+    const/4 v3, 0x1
+    iput-boolean v3, v1, Ltest/DbHelper;->fail:Z
+    invoke-static {v1}, Ltest/Db;->open(Ltest/DbHelper;)V
+    const/4 v3, 0x0
+    iput-boolean v3, v1, Ltest/DbHelper;->fail:Z
+    invoke-static {v1}, Ltest/Db;->open(Ltest/DbHelper;)V
+    # Open already.
+    invoke-static {v1}, Ltest/Db;->open(Ltest/DbHelper;)V
+    invoke-virtual {v1}, Ltest/DbHelper;->close()V
+    # The file keeps its version.
+    invoke-static {v1}, Ltest/Db;->open(Ltest/DbHelper;)V
+    new-instance v1, Ltest/DbHelper;
+    const/4 v2, 0x3
+    invoke-direct {v1, p0, v2, v0}, Ltest/DbHelper;-><init>(Landroid/content/Context;ILjava/lang/StringBuilder;)V
+    invoke-static {v1}, Ltest/Db;->open(Ltest/DbHelper;)V
+    new-instance v1, Ltest/DbHelper;
+    const/4 v2, 0x1
+    invoke-direct {v1, p0, v2, v0}, Ltest/DbHelper;-><init>(Landroid/content/Context;ILjava/lang/StringBuilder;)V
+    invoke-static {v1}, Ltest/Db;->open(Ltest/DbHelper;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn an_open_helper_creates_and_upgrades_its_database() {
+    let sources = [("DbHelper.smali", DB_HELPER_SMALI), ("Db.smali", DB_SMALI)];
+    with_smali(&sources, |p| {
+        let lift = lift_fn(p);
+        let desc = "(Landroid/content/Context;)Ljava/lang/String;";
+        let run = find_method(p, "Ltest/Db;", "run", desc);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let context = WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+        let rep = sess.call(&base_req(run, vec![context]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "f0c0!f0c0o2,,f2o2,f2u2o3,f3Can't downgrade database from version 3 to 1"
         );
     })
     .expect("smali test ran");

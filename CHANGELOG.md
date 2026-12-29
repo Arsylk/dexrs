@@ -35,6 +35,9 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Object.clone()` of an app's own object: a shallow copy if its class is `Cloneable`, `CloneNotSupportedException` otherwise.
 - `PowerManager.newWakeLock` with a `WakeLock` that counts and times out, `NotificationManager.setNotificationDelegate` and `getNotificationDelegate`, `ActivityManager.getMyMemoryState`.
 - `Date.toInstant` and an `Instant` that gives its seconds, nanoseconds and milliseconds. The rest of `java.time` is refused.
+- `getClass()` of a `Charset`: `CharsetICU`, in the package it has on the device's Android version.
+- `Context.checkSelfPermission` and `checkCallingOrSelfPermission`: granted for the app's own permissions and those Android grants at install, if the manifest asks for them, and denied otherwise. Refused without a manifest.
+- `SQLiteOpenHelper` with its callbacks and versions, and `SQLiteDatabase` with transactions. There is no SQL engine: statements that change data are accepted and not run, and reading a query's cursor is refused.
 - `String.valueOf(Object)` and `StringBuilder.append(Object)` of a `Class`, and of a `BigDecimal` or `BigInteger` of the JVM helper.
 - `Collections.EMPTY_LIST`, `EMPTY_SET` and `EMPTY_MAP`, which `emptyList()` and its siblings now return.
 - `Context.getNoBackupFilesDir`, `createDeviceProtectedStorageContext`, `isDeviceProtectedStorage`, `getAttributionTag`, `getAttributionSource` and `PackageManager.hasSystemFeature`.

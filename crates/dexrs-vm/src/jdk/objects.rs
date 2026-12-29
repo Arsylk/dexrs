@@ -169,8 +169,15 @@ pub(crate) fn object_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValu
         }
         "<init>" => Ok(None),
         // Only a class every release gives: an abstract class (`MessageDigest`, `Charset`,
-        // `ByteBuffer`, `CharBuffer`) is never the run-time class there.
+        // `ByteBuffer`, `CharBuffer`) is never the run-time class there. The sandbox knows
+        // its device's class of a `Charset`.
         "getClass" => match &recv {
+            EvalValue::Ref(id)
+                if matches!(host.heap().get(*id), Some(Obj::Charset(_)))
+                    && host.charset_class().is_some() =>
+            {
+                Ok(host.charset_class().map(|c| EvalValue::Class(c.into())))
+            }
             EvalValue::Ref(id) if !host.heap().get(*id).is_some_and(Obj::class_is_exact) => refuse(
                 Reason::Unmodelled,
                 "getClass of an object whose run-time class is an implementation subclass",
