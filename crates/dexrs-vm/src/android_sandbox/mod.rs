@@ -284,6 +284,8 @@ pub(crate) struct AndroidSandboxState {
     pub env: BTreeMap<String, Option<String>>,
     /// What `Locale.setDefault` set.
     pub locale: Option<EvalValue>,
+    /// The one object `Resources.getSystem` returns.
+    pub system_resources: Option<EvalValue>,
     /// The notification channels the app created, by id.
     pub channels: BTreeMap<String, EvalValue>,
     /// The package `NotificationManager.setNotificationDelegate` set.
@@ -1234,6 +1236,33 @@ impl Evaluator<'_, '_> {
 
         // Resources.getAssets / getString / openRawResource when receiver is AndroidObj::Resources or opaque
         if class == "Landroid/content/res/Resources;" {
+            // The system's resources know none of the app's: the members below would answer
+            // from the APK.
+            if self
+                .native_of::<crate::registry::small::SystemResources>(recv)
+                .is_some()
+                && !matches!(
+                    name,
+                    "getConfiguration"
+                        | "getDisplayMetrics"
+                        | "getClass"
+                        | "hashCode"
+                        | "equals"
+                        | "toString"
+                )
+            {
+                self.record_missing_env(
+                    crate::sandbox::MissingEnvKind::Method,
+                    class,
+                    name,
+                    desc,
+                    "not modelled for Resources.getSystem()",
+                );
+                return Some(refuse(
+                    Reason::Unmodelled,
+                    "member of the system's Resources",
+                ));
+            }
             if name == "getAssets" && desc == "()Landroid/content/res/AssetManager;" {
                 return Some(self.app_assets().map(Some));
             }

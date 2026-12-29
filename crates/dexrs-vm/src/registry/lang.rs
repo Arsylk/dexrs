@@ -82,7 +82,7 @@ impl Evaluator<'_, '_> {
         Ok(EvalValue::Ref(id))
     }
 
-    /// The locale of a new `Configuration`.
+    /// The locale of a new `LocaleList`.
     pub(crate) fn locale_now(&mut self) -> Handled {
         self.default_locale()
     }
@@ -96,6 +96,11 @@ impl Evaluator<'_, '_> {
         {
             return Ok(Some(set));
         }
+        self.device_locale()
+    }
+
+    /// The locale the device profile's system runs in, which `Locale.setDefault` does not change.
+    pub(crate) fn device_locale(&mut self) -> Handled {
         let tag = self.policy.sandbox.device.locale();
         let (language, country) = tag.split_once('-').unwrap_or((tag, ""));
         self.new_locale(language, country).map(Some)

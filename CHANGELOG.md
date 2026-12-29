@@ -11,6 +11,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `AtomicReferenceArray`, `AtomicIntegerArray`, `AtomicLongArray`, `EnumMap`, `WeakHashMap`, `CopyOnWriteArrayList`, `CopyOnWriteArraySet`, `ConcurrentLinkedQueue`, `ConcurrentLinkedDeque`, `ArrayBlockingQueue`, `LinkedBlockingDeque`, `SynchronousQueue`, `ReentrantReadWriteLock`, `ClassValue`, `Collections.newSetFromMap`, `Executors.defaultThreadFactory`, `Long.getLong`, `Integer.getInteger`, `Boolean.getBoolean`, `Charset.defaultCharset`, `Locale.setDefault`; an app's own subclasses of `AbstractCollection` and `AbstractList`.
 - `FileObserver`, `NetworkRequest`, `NetworkCallback`, `IntentFilter`, `ResultReceiver`, `NotificationChannel`, `Configuration`, `LocaleList`, `StrictMode`, `Trace`, default `SharedPreferences`, `SharedPreferences.getAll`, dimension resources, `AppOpsManager.permissionToOp`, `WebView.setDataDirectorySuffix`.
 - `PackageManager.getServiceInfo`, `getActivityInfo`, `getReceiverInfo` and `getProviderInfo` answer from the manifest, with the component's `<meta-data>`. Firebase finds its parts this way. `Bundle.keySet`.
+- `Resources.getSystem` with the device's configuration and screen. Its other members are refused, as they would need the framework's own resources.
+- `new Configuration()` and its copy constructor. `Locale.setDefault` no longer changes the locale of a `Configuration`.
 - `UserManager`, of a phone with one user who has unlocked it, `LocaleManager`, `Class.isAssignableFrom`.
 - Default methods of an app's interfaces run.
 - `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.

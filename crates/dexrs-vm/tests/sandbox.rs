@@ -17834,3 +17834,122 @@ fn streams_are_lazy_and_stop_early() {
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
+
+const SYSTEM_RESOURCES_SMALI: &str = r#"
+.class public Ltest/SystemRes;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 5
+    # The app's own default locale is not the system's.
+    invoke-static {}, Ljava/util/Locale;->getDefault()Ljava/util/Locale;
+    move-result-object v0
+    sget-object v1, Ljava/util/Locale;->JAPANESE:Ljava/util/Locale;
+    invoke-static {v1}, Ljava/util/Locale;->setDefault(Ljava/util/Locale;)V
+
+    invoke-static {}, Landroid/content/res/Resources;->getSystem()Landroid/content/res/Resources;
+    move-result-object v1
+    invoke-virtual {v1}, Landroid/content/res/Resources;->getConfiguration()Landroid/content/res/Configuration;
+    move-result-object v2
+    invoke-virtual {v2}, Landroid/content/res/Configuration;->getLocales()Landroid/os/LocaleList;
+    move-result-object v3
+    const/4 v4, 0x0
+    invoke-virtual {v3, v4}, Landroid/os/LocaleList;->get(I)Ljava/util/Locale;
+    move-result-object v3
+    invoke-virtual {v3, v0}, Ljava/util/Locale;->equals(Ljava/lang/Object;)Z
+    move-result v4
+    if-eqz v4, :other
+    iget-object v2, v2, Landroid/content/res/Configuration;->locale:Ljava/util/Locale;
+    invoke-virtual {v2, v0}, Ljava/util/Locale;->equals(Ljava/lang/Object;)Z
+    move-result v4
+    if-eqz v4, :other
+
+    # One object for the whole process.
+    invoke-static {}, Landroid/content/res/Resources;->getSystem()Landroid/content/res/Resources;
+    move-result-object v2
+    if-ne v1, v2, :other
+    invoke-virtual {v3}, Ljava/util/Locale;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :other
+    const-string v0, "other"
+    return-object v0
+.end method
+
+.method public static own()Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v1, Landroid/content/res/Configuration;
+    invoke-direct {v1}, Landroid/content/res/Configuration;-><init>()V
+    invoke-static {v0, v1}, Ltest/SystemRes;->show(Ljava/lang/StringBuilder;Landroid/content/res/Configuration;)V
+
+    # A copy does not follow the original.
+    sget-object v2, Ljava/util/Locale;->FRANCE:Ljava/util/Locale;
+    invoke-virtual {v1, v2}, Landroid/content/res/Configuration;->setLocale(Ljava/util/Locale;)V
+    new-instance v3, Landroid/content/res/Configuration;
+    invoke-direct {v3, v1}, Landroid/content/res/Configuration;-><init>(Landroid/content/res/Configuration;)V
+    const/4 v2, 0x0
+    invoke-virtual {v1, v2}, Landroid/content/res/Configuration;->setLocale(Ljava/util/Locale;)V
+    invoke-static {v0, v1}, Ltest/SystemRes;->show(Ljava/lang/StringBuilder;Landroid/content/res/Configuration;)V
+    invoke-static {v0, v3}, Ltest/SystemRes;->show(Ljava/lang/StringBuilder;Landroid/content/res/Configuration;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method private static show(Ljava/lang/StringBuilder;Landroid/content/res/Configuration;)V
+    .registers 4
+    iget-object v0, p1, Landroid/content/res/Configuration;->locale:Ljava/util/Locale;
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const/16 v1, 0x20
+    invoke-virtual {p0, v1}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+    invoke-virtual {p1}, Landroid/content/res/Configuration;->getLocales()Landroid/os/LocaleList;
+    move-result-object v0
+    invoke-virtual {v0}, Landroid/os/LocaleList;->size()I
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    iget v0, p1, Landroid/content/res/Configuration;->densityDpi:I
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {p1}, Landroid/content/res/Configuration;->getLayoutDirection()I
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const/16 v1, 0x3b
+    invoke-virtual {p0, v1}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static appString()Ljava/lang/String;
+    .registers 2
+    invoke-static {}, Landroid/content/res/Resources;->getSystem()Landroid/content/res/Resources;
+    move-result-object v0
+    const v1, 0x7f010000
+    invoke-virtual {v0, v1}, Landroid/content/res/Resources;->getString(I)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn system_resources_have_the_devices_locale_and_no_app_resources() {
+    with_smali(&[("SystemRes.smali", SYSTEM_RESOURCES_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let mut call = |name| {
+            let method = find_method(p, "Ltest/SystemRes;", name, "()Ljava/lang/String;");
+            sess.call(&base_req(method, vec![]))
+        };
+        let rep = call("run");
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), "en_US");
+        let rep = call("own");
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "null 00-1;null 000;fr_FR 100;"
+        );
+        let rep = call("appString");
+        assert_eq!(rep.response.status, EvalStatus::Refused, "{rep:?}");
+    })
+    .expect("smali test ran");
+}

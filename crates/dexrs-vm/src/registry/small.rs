@@ -1260,11 +1260,23 @@ class! {
 // Configuration
 // ---------------------------------------------------------------------------
 
-/// `Configuration` of the device profile: an upright phone by day.
-#[derive(Debug)]
+/// `Configuration` of the device profile, an upright phone by day, or an app's own.
+#[derive(Clone, Debug)]
 pub struct Config {
-    /// What `setLocale` set.
+    /// `new Configuration()`: every value is undefined, which is 0.
+    empty: bool,
+    /// What `setLocale` set, `null` included; without it the device's locale.
     locale: Option<EvalValue>,
+    /// -1 is undefined.
+    layout_direction: i32,
+}
+
+impl Config {
+    const DEVICE: Self = Self {
+        empty: false,
+        locale: None,
+        layout_direction: 0,
+    };
 }
 
 native_object!(Config, _s => "Landroid/content/res/Configuration;");
@@ -1278,14 +1290,16 @@ fn config_field(
     ev.charge(1)?;
     let (width, height, dpi) = ev.policy.sandbox.device.screen();
     let dp = |px: u16| EvalValue::I32(i32::from(px) * 160 / i32::from(dpi.max(1)));
+    let empty = with::<Config, _>(h, |c| c.empty)?;
     Ok(Some(match name {
         "locale" => {
             return match with::<Config, _>(h, |c| c.locale.clone())? {
                 Some(set) => Ok(Some(set)),
-                None => ev.locale_now(),
+                None => ev.device_locale(),
             };
         }
-        "fontScale" => EvalValue::float(1.0),
+        "fontScale" => EvalValue::float(if empty { 0.0 } else { 1.0 }),
+        _ if empty => EvalValue::I32(0),
         // ORIENTATION_PORTRAIT, UI_MODE_TYPE_NORMAL | UI_MODE_NIGHT_NO
         "orientation" => EvalValue::I32(1),
         "uiMode" => EvalValue::I32(0x11),
@@ -1298,6 +1312,23 @@ fn config_field(
 class! {
     CONFIGURATION = "Landroid/content/res/Configuration;" extends "Ljava/lang/Object;"
         implements ["Landroid/os/Parcelable;", "Ljava/lang/Comparable;"];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        let config = Config { empty: true, locale: Some(EvalValue::Null), layout_direction: -1 };
+        ev.init_native_obj(recv, make_native(config))
+    };
+    new "(Landroid/content/res/Configuration;)V" => |ev, recv, _, args| {
+        ev.charge(1)?;
+        let from = arg(args, 1);
+        if from.is_null() {
+            return ev.throw_java(NPE, None);
+        }
+        let Some(h) = ev.native_of::<Config>(&from) else {
+            return refuse(Reason::Unmodelled, "Configuration argument");
+        };
+        let config = with::<Config, _>(&h, |c| c.clone())?;
+        ev.init_native_obj(recv, make_native(config))
+    };
     iget "locale" "Ljava/util/Locale;" => config_field;
     iget "fontScale" "F" => config_field;
     iget "orientation" "I" => config_field;
@@ -1307,20 +1338,22 @@ class! {
     iget "screenHeightDp" "I" => config_field;
     iget "smallestScreenWidthDp" "I" => config_field;
     fn "getLocales" "()Landroid/os/LocaleList;" => |ev, _, h, _, _, _| {
-        match with::<Config, _>(h, |c| c.locale.clone())? {
-            Some(set) => ev.alloc_native(make_native(Locales(vec![set]))).map(Some),
-            None => locale_list(ev),
-        }
+        let locale = config_field(ev, h, "locale", "")?.unwrap_or(EvalValue::Null);
+        let locales = if locale.is_null() { Vec::new() } else { vec![locale] };
+        ev.alloc_native(make_native(Locales(locales))).map(Some)
     };
     fn "setLocale" "(Ljava/util/Locale;)V" => |ev, _, h, _, _, args| {
         ev.charge(1)?;
         let locale = arg(args, 1);
-        with::<Config, _>(h, |c| c.locale = (!locale.is_null()).then_some(locale))?;
+        with::<Config, _>(h, |c| {
+            c.locale = Some(locale);
+            c.layout_direction = 0;
+        })?;
         void()
     };
-    fn "getLayoutDirection" "()I" => |ev, _, _, _, _, _| {
+    fn "getLayoutDirection" "()I" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
-        ret_int(0)
+        ret_int(with::<Config, _>(h, |c| c.layout_direction)?)
     };
     fn "isNightModeActive" "()Z" => |ev, _, _, _, _, _| {
         ev.charge(1)?;
@@ -1592,11 +1625,32 @@ class! {
     };
 }
 
+/// `Resources.getSystem()`: the device's configuration and screen, without the app's resources.
+#[derive(Debug)]
+pub struct SystemResources;
+
+native_object!(SystemResources, _s => "Landroid/content/res/Resources;");
+
+class! {
+    RESOURCES = "Landroid/content/res/Resources;" extends "Ljava/lang/Object;" implements [];
+    static "getSystem" "()Landroid/content/res/Resources;" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        let known = ev.sandbox.as_ref().and_then(|sb| sb.android.system_resources.clone());
+        if known.is_some() {
+            return Ok(known);
+        }
+        let system = ev.alloc_native(make_native(SystemResources))?;
+        if let Some(sb) = &mut ev.sandbox {
+            sb.android.system_resources = Some(system.clone());
+        }
+        Ok(Some(system))
+    };
+}
+
 /// `Resources.getConfiguration()`.
 pub(crate) fn configuration(ev: &mut Evaluator<'_, '_>) -> Handled {
     ev.charge(1)?;
-    ev.alloc_native(make_native(Config { locale: None }))
-        .map(Some)
+    ev.alloc_native(make_native(Config::DEVICE)).map(Some)
 }
 
 pub static ALL_CLASSES: &[&ClassDef] = &[
@@ -1630,6 +1684,7 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &SERVICE_INFO,
     &ACTIVITY_INFO,
     &PROVIDER_INFO,
+    &RESOURCES,
     &CONFIGURATION,
     &LOCALE_LIST,
     &STRICT_MODE,

@@ -342,7 +342,6 @@ pub static TYPES: &[ClassDef] = &[
     new("Landroid/content/Intent;", OBJECT, &[PARCELABLE, CLONEABLE]),
     iface("Landroid/content/SharedPreferences;", &[]),
     iface("Landroid/content/SharedPreferences$Editor;", &[]),
-    class("Landroid/content/res/Resources;", OBJECT, &[]),
     class("Landroid/content/pm/PackageManager;", OBJECT, &[]),
     class(
         "Landroid/content/pm/PackageManager$PackageInfoFlags;",
