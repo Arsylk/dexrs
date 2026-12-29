@@ -905,9 +905,27 @@ impl Evaluator<'_, '_> {
 
         let source = if let Some(data) = self.sandbox.as_ref().and_then(|sb| sb.vfs.read_rc(&norm))
         {
-            let entries = match vfs::read_zip_entries(&data) {
+            let entries = match vfs::read_zip_entries_detailed(&data) {
                 Ok(e) => e,
-                Err(msg) => {
+                Err(vfs::ZipEntriesError::TooManyEntries { count, limit }) => {
+                    self.charge(1)?;
+                    let msg = format!(
+                        "ZIP archive `{norm}` has {count} entries, exceeding limits.zip_entries ({limit}); set `[limits] zip_entries = 0` in default.toml"
+                    );
+                    self.record_missing_env(
+                        crate::MissingEnvKind::Method,
+                        "Ljava/util/zip/ZipFile;",
+                        "<init>",
+                        desc,
+                        &msg,
+                    );
+                    return self.throw_runtime(
+                        "Ljava/util/zip/ZipException;",
+                        Some(&msg),
+                        "ZipException",
+                    );
+                }
+                Err(vfs::ZipEntriesError::Malformed(msg)) => {
                     self.charge(1)?;
                     return self.throw_runtime(
                         "Ljava/util/zip/ZipException;",

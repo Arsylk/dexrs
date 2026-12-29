@@ -1143,13 +1143,40 @@ fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
     ]))
 }
 
+/// Detailed failure returned by [`read_zip_entries_detailed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ZipEntriesError {
+    /// The ZIP central directory declared more entries than `limits.zip_entries`.
+    TooManyEntries {
+        /// Entry count declared in the archive EOCD.
+        count: usize,
+        /// Active `limits.zip_entries` cap.
+        limit: usize,
+    },
+    /// Archive structure was truncated or malformed.
+    Malformed(&'static str),
+}
+
 /// Parses the central directory of an in-memory ZIP buffer, enforcing `limits.zip_entries` with
 /// zero panics on malformed inputs.
 pub fn read_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ZipEntryInfo>, &'static str> {
+    read_zip_entries_detailed(zip_bytes).map_err(|err| match err {
+        ZipEntriesError::TooManyEntries { .. } => {
+            "ZIP archive exceeds limits.zip_entries (set `[limits] zip_entries = 0` in default.toml)"
+        }
+        ZipEntriesError::Malformed(msg) => msg,
+    })
+}
+
+/// Like [`read_zip_entries`], preserving the archive entry count and active cap when
+/// `limits.zip_entries` is exceeded so callers can emit actionable hints.
+pub(crate) fn read_zip_entries_detailed(
+    zip_bytes: &[u8],
+) -> Result<Vec<ZipEntryInfo>, ZipEntriesError> {
     const EOCD_MIN_LEN: usize = 22;
     const MAX_COMMENT: usize = 65_535;
     if zip_bytes.len() < EOCD_MIN_LEN {
-        return Err("ZIP archive too small");
+        return Err(ZipEntriesError::Malformed("ZIP archive too small"));
     }
     let min_eocd = zip_bytes
         .len()
@@ -1171,58 +1198,91 @@ pub fn read_zip_entries(zip_bytes: &[u8]) -> Result<Vec<ZipEntryInfo>, &'static 
         }
     }
     let Some(eocd) = eocd_pos else {
-        return Err("ZIP end-of-central-directory signature not found");
+        return Err(ZipEntriesError::Malformed(
+            "ZIP end-of-central-directory signature not found",
+        ));
     };
 
-    let total_entries =
-        usize::from(read_u16_le(zip_bytes, eocd + 10).ok_or("truncated ZIP EOCD entry count")?);
-    if total_entries > limits().zip_entries {
-        return Err("ZIP archive exceeds maximum entry count");
+    let total_entries = usize::from(
+        read_u16_le(zip_bytes, eocd + 10)
+            .ok_or(ZipEntriesError::Malformed("truncated ZIP EOCD entry count"))?,
+    );
+    let limit = limits().zip_entries;
+    if total_entries > limit {
+        return Err(ZipEntriesError::TooManyEntries {
+            count: total_entries,
+            limit,
+        });
     }
-    let cd_size = read_u32_le(zip_bytes, eocd + 12).ok_or("truncated ZIP EOCD size")? as usize;
-    let cd_offset = read_u32_le(zip_bytes, eocd + 16).ok_or("truncated ZIP EOCD offset")? as usize;
+    let cd_size = read_u32_le(zip_bytes, eocd + 12)
+        .ok_or(ZipEntriesError::Malformed("truncated ZIP EOCD size"))? as usize;
+    let cd_offset = read_u32_le(zip_bytes, eocd + 16)
+        .ok_or(ZipEntriesError::Malformed("truncated ZIP EOCD offset"))?
+        as usize;
     let cd_end = cd_offset
         .checked_add(cd_size)
-        .ok_or("ZIP central directory range overflow")?;
+        .ok_or(ZipEntriesError::Malformed(
+            "ZIP central directory range overflow",
+        ))?;
     if cd_end > eocd {
-        return Err("ZIP central directory out of bounds");
+        return Err(ZipEntriesError::Malformed(
+            "ZIP central directory out of bounds",
+        ));
     }
 
     let mut entries = Vec::with_capacity(total_entries.min(64));
     let mut pos = cd_offset;
     for _ in 0..total_entries {
         if pos.checked_add(46).is_none_or(|end| end > cd_end) {
-            return Err("truncated ZIP central directory header");
+            return Err(ZipEntriesError::Malformed(
+                "truncated ZIP central directory header",
+            ));
         }
         if zip_bytes.get(pos..pos + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
-            return Err("invalid ZIP central directory entry signature");
+            return Err(ZipEntriesError::Malformed(
+                "invalid ZIP central directory entry signature",
+            ));
         }
-        let method = read_u16_le(zip_bytes, pos + 10).ok_or("truncated ZIP method")?;
-        let compressed_size =
-            read_u32_le(zip_bytes, pos + 20).ok_or("truncated ZIP compressed size")? as usize;
-        let uncompressed_size =
-            read_u32_le(zip_bytes, pos + 24).ok_or("truncated ZIP uncompressed size")? as usize;
-        let name_len = usize::from(read_u16_le(zip_bytes, pos + 28).ok_or("truncated ZIP name")?);
-        let extra_len = usize::from(read_u16_le(zip_bytes, pos + 30).ok_or("truncated ZIP extra")?);
-        let comment_len =
-            usize::from(read_u16_le(zip_bytes, pos + 32).ok_or("truncated ZIP comment")?);
-        let local_header_offset =
-            read_u32_le(zip_bytes, pos + 42).ok_or("truncated ZIP local offset")? as usize;
+        let method = read_u16_le(zip_bytes, pos + 10)
+            .ok_or(ZipEntriesError::Malformed("truncated ZIP method"))?;
+        let compressed_size = read_u32_le(zip_bytes, pos + 20)
+            .ok_or(ZipEntriesError::Malformed("truncated ZIP compressed size"))?
+            as usize;
+        let uncompressed_size = read_u32_le(zip_bytes, pos + 24).ok_or(
+            ZipEntriesError::Malformed("truncated ZIP uncompressed size"),
+        )? as usize;
+        let name_len = usize::from(
+            read_u16_le(zip_bytes, pos + 28)
+                .ok_or(ZipEntriesError::Malformed("truncated ZIP name"))?,
+        );
+        let extra_len = usize::from(
+            read_u16_le(zip_bytes, pos + 30)
+                .ok_or(ZipEntriesError::Malformed("truncated ZIP extra"))?,
+        );
+        let comment_len = usize::from(
+            read_u16_le(zip_bytes, pos + 32)
+                .ok_or(ZipEntriesError::Malformed("truncated ZIP comment"))?,
+        );
+        let local_header_offset = read_u32_le(zip_bytes, pos + 42)
+            .ok_or(ZipEntriesError::Malformed("truncated ZIP local offset"))?
+            as usize;
 
         let name_start = pos + 46;
         let name_end = name_start
             .checked_add(name_len)
-            .ok_or("ZIP entry name overflow")?;
+            .ok_or(ZipEntriesError::Malformed("ZIP entry name overflow"))?;
         let next_pos = name_end
             .checked_add(extra_len)
             .and_then(|v| v.checked_add(comment_len))
-            .ok_or("ZIP entry header overflow")?;
+            .ok_or(ZipEntriesError::Malformed("ZIP entry header overflow"))?;
         if next_pos > cd_end {
-            return Err("ZIP central directory entry exceeds bounds");
+            return Err(ZipEntriesError::Malformed(
+                "ZIP central directory entry exceeds bounds",
+            ));
         }
         let name_bytes = zip_bytes
             .get(name_start..name_end)
-            .ok_or("ZIP entry name out of bounds")?;
+            .ok_or(ZipEntriesError::Malformed("ZIP entry name out of bounds"))?;
         let name = String::from_utf8_lossy(name_bytes).into_owned();
         let is_dir = name.ends_with('/');
 
@@ -1763,6 +1823,23 @@ mod tests {
             read_zip_entry(&corrupt, "nested/stage2.dex", limits().zip_entry_bytes),
             Err(ZipReadError::Malformed { work, .. }) if work >= 1
         ));
+    }
+
+    #[test]
+    fn zip_entry_cap_default_and_actionable_hint() {
+        assert_eq!(dexrs_plugin::limits::Limits::DEFAULT.zip_entries, 16_384);
+        let mut eocd = [0u8; 22];
+        eocd[0..4].copy_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        eocd[10..12].copy_from_slice(&20_000u16.to_le_bytes());
+        assert!(matches!(
+            read_zip_entries_detailed(&eocd),
+            Err(ZipEntriesError::TooManyEntries {
+                count: 20_000,
+                limit: 16_384
+            })
+        ));
+        let msg = read_zip_entries(&eocd).unwrap_err();
+        assert!(msg.contains("[limits] zip_entries = 0"), "{msg}");
     }
 
     #[test]
