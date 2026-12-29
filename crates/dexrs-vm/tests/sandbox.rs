@@ -18721,3 +18721,61 @@ fn park_ends_with_its_time_a_permit_or_an_interrupt() {
         "waited parks waited unparked waited true"
     );
 }
+
+/// `StrictMath.pow` alone, as the JVM helper has it: a request for `Math` is refused.
+struct StrictPow;
+
+impl JdkSession for StrictPow {
+    fn open_session(&self) -> Result<u64, JdkFailure> {
+        Ok(1)
+    }
+    fn call(&self, _session: u64, req: &SessionCall) -> Result<SessionReply, JdkFailure> {
+        Ok(
+            match (&*req.member.class, &*req.member.name, &req.args[..]) {
+                (
+                    "Ljava/lang/StrictMath;",
+                    "pow",
+                    [
+                        SessionValue::Wire(WireValue::Double(x)),
+                        SessionValue::Wire(WireValue::Double(y)),
+                    ],
+                ) => SessionReply::Value(SessionValue::Wire(WireValue::Double(
+                    f64::from_bits(*x).powf(f64::from_bits(*y)).to_bits(),
+                ))),
+                _ => SessionReply::Refused(format!("{} refused", req.member.class).into()),
+            },
+        )
+    }
+    fn close_session(&self, _session: u64) -> Result<(), JdkFailure> {
+        Ok(())
+    }
+}
+
+/// DEOBF §3.6 P15: only an exact fold refuses `Math.pow` with an inexact result.
+#[test]
+fn math_pow_takes_strict_maths_value_in_the_sandbox_only() {
+    let smali = r"
+.class public Ltest/Pow;
+.super Ljava/lang/Object;
+
+.method public static pow(DD)D
+    .registers 6
+    invoke-static {p0, p1, p2, p3}, Ljava/lang/Math;->pow(DD)D
+    move-result-wide v0
+    return-wide v0
+.end method
+";
+    with_smali(&[("Pow.smali", smali)], |p| {
+        let lift = lift_fn(p);
+        let double = |x: f64| WireValue::Double(x.to_bits());
+        let mut req = base_req(
+            find_method(p, "Ltest/Pow;", "pow", "(DD)D"),
+            vec![double(2.0), double(0.5)],
+        );
+        req.use_jdk_helper = true;
+        let rep = eval_sandbox(p, &lift, Some(&StrictPow), None, &req);
+        assert_eq!(rep.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(rep.value, Some(double(std::f64::consts::SQRT_2)));
+    })
+    .expect("smali test ran");
+}

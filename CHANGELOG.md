@@ -39,6 +39,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `ApplicationInfo.icon`, from the manifest, 0 without one.
 - The deprecated constructors of the boxes, such as `new Double("2.5")` and `new Integer(7)`.
 - `AtomicMarkableReference`.
+- The `java.lang.Math` functions `pow`, `exp`, `log`, `hypot`, `sin` and the other transcendentals in `dexrs eval` and `dexrs unpack`, with the value of `StrictMath`. A device may give a result that differs in the last bit. The deobfuscator still refuses to fold them.
 - `Object.clone()` of an app's own object: a shallow copy if its class is `Cloneable`, `CloneNotSupportedException` otherwise.
 - `PowerManager.newWakeLock` with a `WakeLock` that counts and times out, `NotificationManager.setNotificationDelegate` and `getNotificationDelegate`, `ActivityManager.getMyMemoryState`.
 - `Date.toInstant` and an `Instant` that gives its seconds, nanoseconds and milliseconds, and its ISO date in UTC through `atOffset`. The rest of `java.time` is refused.

@@ -1863,8 +1863,17 @@ impl Evaluator<'_, '_> {
             }
         };
 
+        // A sandbox run takes `StrictMath`'s value for a `java.lang.Math` transcendental: ART's
+        // may differ in the last place (docs/VM.md §4). Exact folds refuse it (DEOBF §3.6 P15).
+        let request_class = if &*member_class == "Ljava/lang/Math;"
+            && crate::eval::MATH_TRANSCENDENTALS.contains(&(name, desc))
+        {
+            "Ljava/lang/StrictMath;"
+        } else {
+            &*member_class
+        };
         let req = SessionCall {
-            member: MemberRef::new(&member_class, name, desc),
+            member: MemberRef::new(request_class, name, desc),
             receiver: session_receiver,
             args: session_args,
         };

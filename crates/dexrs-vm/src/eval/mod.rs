@@ -45,8 +45,8 @@ mod reflective_jvm;
 
 pub(crate) use dispatch::MethodNames;
 pub(crate) use generics::GenericType;
-pub(crate) use helper::locale_recipe;
 pub use helper::{HELPER_CONSTRUCTED, P15_CONFIRMED};
+pub(crate) use helper::{MATH_TRANSCENDENTALS, locale_recipe};
 pub(crate) use interp::default_of as default_value_of;
 pub use outparam::OutParamOutcome;
 pub(crate) use proxy::ProxyClass;

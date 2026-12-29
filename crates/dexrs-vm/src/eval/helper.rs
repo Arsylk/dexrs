@@ -41,6 +41,8 @@
 //! ([`P15_CONFIRMED`]), and then only when the evaluation they feed gives the same result for
 //! `StrictMath`'s value s and for `Math.nextDown(s)` and `Math.nextUp(s)` (three evaluations
 //! of the root call, [`Evaluator::call`]); until then they refuse with [`Reason::Platform`].
+//! A sandbox run is no proof of what ART computes: it takes `StrictMath`'s value
+//! ([`Evaluator::session_member`]).
 
 use std::rc::Rc;
 
