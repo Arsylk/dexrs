@@ -1281,6 +1281,13 @@ impl Config {
 
 native_object!(Config, _s => "Landroid/content/res/Configuration;");
 
+fn config_locale(ev: &mut Evaluator<'_, '_>, h: &NativeHandle) -> Handled {
+    match with::<Config, _>(h, |c| c.locale.clone())? {
+        Some(set) => Ok(Some(set)),
+        None => ev.device_locale(),
+    }
+}
+
 fn config_field(
     ev: &mut Evaluator<'_, '_>,
     h: &NativeHandle,
@@ -1292,12 +1299,7 @@ fn config_field(
     let dp = |px: u16| EvalValue::I32(i32::from(px) * 160 / i32::from(dpi.max(1)));
     let empty = with::<Config, _>(h, |c| c.empty)?;
     Ok(Some(match name {
-        "locale" => {
-            return match with::<Config, _>(h, |c| c.locale.clone())? {
-                Some(set) => Ok(Some(set)),
-                None => ev.device_locale(),
-            };
-        }
+        "locale" => return config_locale(ev, h),
         "fontScale" => EvalValue::float(if empty { 0.0 } else { 1.0 }),
         _ if empty => EvalValue::I32(0),
         // ORIENTATION_PORTRAIT, UI_MODE_TYPE_NORMAL | UI_MODE_NIGHT_NO
@@ -1674,6 +1676,16 @@ pub(crate) fn configured_resources(
     })?;
     let config = ev.alloc_native(make_native(config))?;
     ev.alloc_native(make_native(ConfiguredResources { config }))
+}
+
+/// The locale `Resources` object `recv` formats strings with: its configuration's, not
+/// `Locale.getDefault()`.
+pub(crate) fn resources_locale(ev: &mut Evaluator<'_, '_>, recv: &EvalValue) -> Handled {
+    let config = configuration(ev, recv)?.unwrap_or(EvalValue::Null);
+    match ev.native_of::<Config>(&config) {
+        Some(h) => config_locale(ev, &h),
+        None => refuse(Reason::Unmodelled, "Configuration of Resources"),
+    }
 }
 
 /// `getConfiguration()` of `Resources` object `recv`.

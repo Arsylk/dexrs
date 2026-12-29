@@ -976,22 +976,58 @@ fn case_convert(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
 /// Maximum field width `String.format` accepts before refusing with [`Reason::Size`].
 const MAX_FORMAT_WIDTH: usize = 4096;
 
-/// Locale classification for `String.format`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FmtLocale {
-    /// Explicit `null`, `Locale.ROOT`, `Locale.ENGLISH`, `Locale.US`, `Locale.UK`, or
-    /// `Locale.CANADA`: ASCII digits for `%d` and ASCII uppercase (including `'i' -> 'I'`)
-    /// for `%S`/`%C`.
-    KnownAscii,
-    /// Two-argument `String.format(fmt, args)` using `Locale.getDefault()`: only strictly
-    /// locale-independent conversions fold (`%%`, `%n`, `%s`, `%b`, `%B`, `%h`, `%H`, `%c`,
-    /// `%x`, `%X`, `%o`, and `%S`/`%C` on ASCII without `'i'`). Decimal `%d` refuses with
-    /// [`Reason::Locale`] because `Locale.getDefault()` may localize digits (e.g. Arabic or
-    /// Persian digits).
-    Default,
-    /// Three-argument `String.format(locale, fmt, args)` with an unmodelled/opaque/non-ASCII
-    /// locale: same strictly locale-independent subset as [`Self::Default`].
-    Other,
+/// What `String.format` may assume about its locale. A conversion that needs more refuses.
+#[derive(Clone, Copy, Default)]
+struct FmtLocale {
+    /// `%d` prints ASCII digits.
+    ascii_digits: bool,
+    /// `%S` and `%C` map ASCII letters as English does (`'i'` to `'I'`).
+    ascii_upper: bool,
+    /// The decimal separator, where it is known.
+    decimal: Option<char>,
+}
+
+impl FmtLocale {
+    /// The locale with `Locale.toString()` text `tag`. Only the languages here are known to
+    /// format with ASCII digits; Arabic, Persian and others have digits of their own.
+    fn of_tag(tag: &str) -> Self {
+        let ascii_upper = matches!(
+            locale_language(tag),
+            "" | "en"
+                | "cs"
+                | "da"
+                | "de"
+                | "es"
+                | "fi"
+                | "fr"
+                | "hu"
+                | "it"
+                | "ja"
+                | "ko"
+                | "nb"
+                | "nl"
+                | "pl"
+                | "pt"
+                | "ro"
+                | "ru"
+                | "sk"
+                | "sv"
+                | "uk"
+                | "zh"
+        );
+        let decimal = match tag {
+            "" | "en" | "en_US" | "en_GB" | "en_CA" | "ja" | "ja_JP" | "ko" | "ko_KR" | "zh"
+            | "zh_CN" | "zh_TW" => Some('.'),
+            "de" | "de_DE" | "es" | "es_ES" | "fr" | "fr_FR" | "it" | "it_IT" | "pl" | "pl_PL"
+            | "tr" | "tr_TR" => Some(','),
+            _ => None,
+        };
+        Self {
+            ascii_digits: ascii_upper || locale_language(tag) == "tr",
+            ascii_upper,
+            decimal,
+        }
+    }
 }
 
 /// The varargs `Object[]` passed to `String.format`.
@@ -1063,22 +1099,17 @@ impl FmtFlags {
 /// Classifies the `Locale` argument of `String.format(Locale, String, Object[])`.
 fn classify_format_locale(host: &dyn Host, v: &EvalValue) -> EvalResult<FmtLocale> {
     if v.is_null() {
-        return Ok(FmtLocale::KnownAscii);
+        return Ok(FmtLocale::of_tag(""));
     }
     match v {
-        EvalValue::Opaque(_) => Ok(FmtLocale::Other),
+        EvalValue::Opaque(_) => Ok(FmtLocale::default()),
         EvalValue::Ref(id) => match host.heap().get(*id) {
-            Some(Obj::Locale(tag)) => {
-                let lang = locale_language(tag);
-                if lang.is_empty() || lang == "en" {
-                    Ok(FmtLocale::KnownAscii)
-                } else {
-                    Ok(FmtLocale::Other)
-                }
+            Some(Obj::Locale(tag)) => Ok(FmtLocale::of_tag(tag)),
+            Some(Obj::Recipe { ty, .. }) if &**ty == "Ljava/util/Locale;" => {
+                Ok(FmtLocale::default())
             }
-            Some(Obj::Recipe { ty, .. }) if &**ty == "Ljava/util/Locale;" => Ok(FmtLocale::Other),
             Some(Obj::Remote { class, .. }) if &**class == "Ljava/util/Locale;" => {
-                Ok(FmtLocale::Other)
+                Ok(FmtLocale::default())
             }
             _ => refuse(Reason::Unmodelled, "format locale"),
         },
@@ -1203,7 +1234,7 @@ fn uppercase_format_units(units: &[u16], locale: FmtLocale) -> EvalResult<Vec<u1
         if c >= 0x80 {
             return refuse(Reason::Locale, "non-ASCII uppercase format");
         }
-        if locale != FmtLocale::KnownAscii && c == u16::from(b'i') {
+        if !locale.ascii_upper && c == u16::from(b'i') {
             return refuse(Reason::Locale, "locale-dependent uppercase of i");
         }
         out.push(u16::from((c as u8).to_ascii_uppercase()));
@@ -1300,6 +1331,50 @@ fn push_format_number(
     Ok(())
 }
 
+/// `v`, finite and not negative, with `prec` digits after the point. `java.util.Formatter`
+/// rounds the shortest decimal digits of the value half up, not its exact binary value:
+/// `%.2f` of 1.005 is `1.01`.
+pub(super) fn fixed_half_up(v: f64, prec: usize) -> Option<String> {
+    let text = format!("{v:e}");
+    let (mantissa, exp) = text.split_once('e')?;
+    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
+    // The value is 0.DIGITS * 10^point.
+    let mut point = exp.parse::<i64>().ok()? + 1;
+    let keep = point + i64::try_from(prec).ok()?;
+    match usize::try_from(keep) {
+        Ok(keep) if keep < digits.len() => {
+            let up = digits.get(keep).is_some_and(|d| *d >= b'5');
+            digits.truncate(keep);
+            if up {
+                let nines = digits.iter().rev().take_while(|d| **d == b'9').count();
+                digits.truncate(keep - nines);
+                if let Some(d) = digits.last_mut() {
+                    *d += 1;
+                } else {
+                    digits.push(b'1');
+                    point += 1;
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(_) => digits.clear(),
+    }
+    let digit = |at: i64| {
+        let known = usize::try_from(at).ok().and_then(|at| digits.get(at));
+        known.map_or('0', |d| char::from(*d))
+    };
+    let mut out = String::new();
+    if point < 1 {
+        out.push('0');
+    }
+    out.extend((0..point).map(digit));
+    if prec > 0 {
+        out.push('.');
+        out.extend((point..point + i64::try_from(prec).ok()?).map(digit));
+    }
+    Some(out)
+}
+
 /// Formatting options for a single `%s` / `%S` specifier on an `Obj::Builder`.
 #[derive(Clone, Copy)]
 struct FmtBuilderSpec {
@@ -1366,11 +1441,10 @@ fn string_format(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
     let fmt = string(host, args, fmt_idx)?;
     let locale = if has_locale {
         classify_format_locale(host, arg(args, 0)?)?
-    } else if host.is_sandbox() {
-        // The sandbox's default locale is `en_US`.
-        FmtLocale::KnownAscii
     } else {
-        FmtLocale::Default
+        // Outside the sandbox `Locale.getDefault()` is not known.
+        host.default_locale()
+            .map_or_else(FmtLocale::default, |tag| FmtLocale::of_tag(&tag))
     };
     let varargs = match arg(args, varargs_idx)? {
         v if v.is_null() => FmtArgs::Null,
@@ -1710,7 +1784,7 @@ fn string_format(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
                         },
                         _ => return refuse(Reason::Throws, "format conversion mismatch"),
                     };
-                    if locale != FmtLocale::KnownAscii {
+                    if !locale.ascii_digits {
                         return refuse(
                             Reason::Locale,
                             "format decimal requires explicit ASCII locale",
@@ -1804,6 +1878,78 @@ fn string_format(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> R {
                         (if flags.alternate { "0x" } else { "" }, format!("{u:x}"))
                     };
                     push_format_number(host, &mut out, prefix, &digits, width, flags)?;
+                }
+            }
+            0x66 if host.is_sandbox() => {
+                // '%f'
+                if flags.group || flags.parentheses {
+                    return refuse(Reason::Unmodelled, "format grouping or parentheses flag");
+                }
+                if (flags.plus && flags.leading_space) || (flags.left_justify && flags.zero_pad) {
+                    return refuse(Reason::Throws, "illegal format flags");
+                }
+                if (flags.left_justify || flags.zero_pad) && width.is_none() {
+                    return refuse(Reason::Throws, "missing format width");
+                }
+                let prec = precision.unwrap_or(6);
+                if prec > MAX_FORMAT_WIDTH {
+                    return refuse(Reason::Size, "format precision");
+                }
+                let val = resolve_format_arg(
+                    &varargs,
+                    arg_index,
+                    flags.previous,
+                    &mut last_ordinary,
+                    &mut last_index,
+                )?;
+                let v = match &val {
+                    v if v.is_null() => None,
+                    EvalValue::Opaque(_) => {
+                        return refuse(Reason::Opaque, "opaque float format");
+                    }
+                    EvalValue::Ref(id) => match host.heap().get(*id) {
+                        Some(Obj::Boxed(BoxKind::Float, bits)) => {
+                            Some(f64::from(f32::from_bits(*bits as u32)))
+                        }
+                        Some(Obj::Boxed(BoxKind::Double, bits)) => {
+                            Some(f64::from_bits(*bits as u64))
+                        }
+                        Some(Obj::Recipe { .. } | Obj::Remote { .. } | Obj::Scratch(_)) => {
+                            return refuse(Reason::Unmodelled, "format BigDecimal");
+                        }
+                        _ => return refuse(Reason::Throws, "format conversion mismatch"),
+                    },
+                    _ => return refuse(Reason::Throws, "format conversion mismatch"),
+                };
+                let sign = match v {
+                    Some(v) if v.is_nan() => "",
+                    Some(v) if v.is_sign_negative() => "-",
+                    Some(_) if flags.plus => "+",
+                    Some(_) if flags.leading_space => " ",
+                    _ => "",
+                };
+                match v {
+                    Some(v) if v.is_finite() => {
+                        let Some(point) = locale.decimal else {
+                            return refuse(Reason::Locale, "decimal separator of the locale");
+                        };
+                        let mut text = fixed_half_up(v.abs(), prec)
+                            .ok_or(Refusal::new(Reason::Unmodelled, "format float digits"))?;
+                        if prec == 0 && flags.alternate {
+                            text.push('.');
+                        }
+                        let text = text.replace('.', point.encode_utf8(&mut [0; 4]));
+                        push_format_number(host, &mut out, sign, &text, width, flags)?;
+                    }
+                    other => {
+                        let text = match other {
+                            None => "null".get(..precision.unwrap_or(4)).unwrap_or("null"),
+                            Some(v) if v.is_nan() => "NaN",
+                            Some(_) => "Infinity",
+                        };
+                        let units = utf16(&format!("{sign}{text}"));
+                        push_format_padded(host, &mut out, &units, width, flags.left_justify)?;
+                    }
                 }
             }
             0x66 | 0x65 | 0x45 | 0x67 | 0x47 | 0x61 | 0x41 => {

@@ -242,6 +242,10 @@ pub trait Host {
     fn is_sandbox(&self) -> bool {
         false
     }
+    /// The `Locale.toString()` text of `Locale.getDefault()`, `None` outside the sandbox.
+    fn default_locale(&self) -> Option<Rc<str>> {
+        None
+    }
     /// Whether synthetic stack traces may be returned by `Thread.getStackTrace()` and
     /// `Throwable.getStackTrace()` (`docs/VM.md` §2).
     fn allow_stack_trace(&self) -> bool {

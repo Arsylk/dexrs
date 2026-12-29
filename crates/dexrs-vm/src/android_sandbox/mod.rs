@@ -1280,6 +1280,9 @@ impl Evaluator<'_, '_> {
                 return Some(self.handle_get_string_res(args));
             }
             match (name, desc) {
+                ("getString", "(I[Ljava/lang/Object;)Ljava/lang/String;") => {
+                    return Some(self.format_string_res(recv, args));
+                }
                 ("getConfiguration", "()Landroid/content/res/Configuration;") => {
                     return Some(crate::registry::small::configuration(self, recv));
                 }

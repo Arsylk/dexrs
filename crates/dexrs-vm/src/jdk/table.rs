@@ -4859,8 +4859,8 @@ pub static MEMBERS: &[JdkMember] = &[
         Some(strings::string_member),
     ),
     // Pure-Rust handling covers only the strictly locale-independent deterministic subset of
-    // `java.util.Formatter` (refusing default-locale/non-ASCII `%d`, floats, date/time, and
-    // `Formattable`-capable objects).
+    // `java.util.Formatter`, `%d` of the locales known to have ASCII digits, and `%f` in the
+    // sandbox. Other locales, grouping, `%e`, date/time and `Formattable`-capable objects refuse.
     row(
         "Ljava/lang/String;",
         "format",

@@ -19,6 +19,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `java.lang.reflect.Proxy`: `newProxyInstance`, `getProxyClass`, `isProxyClass` and `getInvocationHandler`. Calls on a proxy, `equals`, `hashCode` and `toString` included, go to its `InvocationHandler`. `UndeclaredThrowableException.getUndeclaredThrowable`.
 - `Uri.Builder`, `Uri.buildUpon`, `withAppendedPath`, `fromParts`, `encode(String, String)`, `getPathSegments` and the encoded getters of `Uri`. `Uri` now parses and decodes as Android does: opaque URIs have no path, `getHost` keeps the brackets of an IPv6 address, `getQueryParameter` reads `+` as a space.
 - `AccountManager` and `Account`: a store that starts empty and keeps the accounts, passwords, user data and tokens an app adds. No account authenticator runs, so `getAuthToken` without a stored token is refused, and so is an `AccountManagerCallback`.
+- `Resources.getString(int, Object...)` and `Context.getString(int, Object...)`, with the locale of the resources' configuration.
+- `String.format`: `%f` in the sandbox, and `%d` for more languages with ASCII digits. Without a `Locale` argument it follows `Locale.setDefault`. A bad format string or a missing argument throws an exception the app can catch.
 - `LockSupport`: `park`, `parkNanos`, `parkUntil` and `unpark`, on the thread scheduler.
 - `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.
 - `InflaterOutputStream`.

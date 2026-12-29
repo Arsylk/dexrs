@@ -18779,3 +18779,117 @@ fn math_pow_takes_strict_maths_value_in_the_sandbox_only() {
     })
     .expect("smali test ran");
 }
+
+const FORMAT_RES_SMALI: &str = r#"
+.class public Ltest/FormatRes;
+.super Ljava/lang/Object;
+
+.method private static args()[Ljava/lang/Object;
+    .registers 4
+    const/4 v0, 0x4
+    new-array v0, v0, [Ljava/lang/Object;
+    const/4 v1, 0x0
+    const-string v2, "x"
+    aput-object v2, v0, v1
+    const/4 v1, 0x1
+    const/4 v2, 0x3
+    invoke-static {v2}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v2
+    aput-object v2, v0, v1
+    const/4 v1, 0x2
+    const-wide v2, 0x3ff0147ae147ae14L    # 1.005
+    invoke-static {v2, v3}, Ljava/lang/Double;->valueOf(D)Ljava/lang/Double;
+    move-result-object v2
+    aput-object v2, v0, v1
+    return-object v0
+.end method
+
+.method public static resources(Landroid/content/Context;I)Ljava/lang/String;
+    .registers 4
+    invoke-virtual {p0}, Landroid/content/Context;->getResources()Landroid/content/res/Resources;
+    move-result-object v0
+    invoke-static {}, Ltest/FormatRes;->args()[Ljava/lang/Object;
+    move-result-object v1
+    :start
+    invoke-virtual {v0, p1, v1}, Landroid/content/res/Resources;->getString(I[Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v0
+    :end
+    .catch Landroid/content/res/Resources$NotFoundException; {:start .. :end} :missing
+    .catch Ljava/util/MissingFormatArgumentException; {:start .. :end} :argument
+    .catch Ljava/lang/IllegalArgumentException; {:start .. :end} :format
+    return-object v0
+    :missing
+    const-string v0, "missing"
+    return-object v0
+    :argument
+    const-string v0, "argument"
+    return-object v0
+    :format
+    const-string v0, "format"
+    return-object v0
+.end method
+
+# The strings of a Polish context, whatever the default locale is.
+.method public static polish(Landroid/content/Context;I)Ljava/lang/String;
+    .registers 5
+    new-instance v0, Landroid/content/res/Configuration;
+    invoke-direct {v0}, Landroid/content/res/Configuration;-><init>()V
+    const-string v1, "pl-PL"
+    invoke-static {v1}, Ljava/util/Locale;->forLanguageTag(Ljava/lang/String;)Ljava/util/Locale;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Landroid/content/res/Configuration;->setLocale(Ljava/util/Locale;)V
+    invoke-virtual {p0, v0}, Landroid/content/Context;->createConfigurationContext(Landroid/content/res/Configuration;)Landroid/content/Context;
+    move-result-object v0
+    invoke-static {}, Ltest/FormatRes;->args()[Ljava/lang/Object;
+    move-result-object v1
+    invoke-virtual {v0, p1, v1}, Landroid/content/Context;->getString(I[Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn string_resources_format_their_arguments() {
+    with_smali(&[("FormatRes.smali", FORMAT_RES_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let ctx = FakeApkCtx {
+            pkg: "com.test.format".to_owned(),
+            strings: [
+                "%s has %d of %4$s",
+                "%2$03d|%1$-3s|%<S|%s%%|%2$x",
+                "%3$.2f|%3$08.1f|%3$+.0f|%3$f",
+                "%5$s",
+                "%1$d",
+            ]
+            .iter()
+            .zip(1..)
+            .map(|(s, id)| (0x7f01_0000 + id, (*s).to_owned()))
+            .collect(),
+            assets: HashMap::new(),
+        };
+        let desc = "(Landroid/content/Context;I)Ljava/lang/String;";
+        let context = "Landroid/content/Context;";
+        let mut sess = SandboxSession::new(p, &lift, None, Some(&ctx), SandboxPolicy::default());
+        let mut call = |name, id| {
+            let args = vec![
+                WireValue::Unknown {
+                    ty: context.into(),
+                    receiver: false,
+                },
+                WireValue::Int(0x7f01_0000 + id),
+            ];
+            let req = base_req(find_method(p, "Ltest/FormatRes;", name, desc), args);
+            let rep = sess.call_with_constructed_args(&req, &[(0, context.to_owned())]);
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            wire_text(rep.response.value.as_ref().unwrap())
+        };
+        assert_eq!(call("resources", 1), "x has 3 of null");
+        assert_eq!(call("resources", 2), "003|x  |X|x%|3");
+        assert_eq!(call("resources", 3), "1.01|000001.0|+1|1.005000");
+        assert_eq!(call("polish", 3), "1,01|000001,0|+1|1,005000");
+        assert_eq!(call("resources", 4), "argument");
+        assert_eq!(call("resources", 5), "format");
+        assert_eq!(call("resources", 6), "missing");
+    })
+    .expect("smali test ran");
+}

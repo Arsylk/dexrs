@@ -2892,6 +2892,19 @@ impl Host for Evaluator<'_, '_> {
         self.policy.is_sandbox()
     }
 
+    fn default_locale(&self) -> Option<Rc<str>> {
+        let set = &self.sandbox.as_ref()?.android.locale;
+        match set {
+            Some(EvalValue::Ref(id)) => match self.heap.get(*id) {
+                Some(Obj::Locale(tag)) => Some(Rc::clone(tag)),
+                _ => None,
+            },
+            _ => Some(Rc::from(
+                self.policy.sandbox.device.locale().replace('-', "_"),
+            )),
+        }
+    }
+
     fn allow_stack_trace(&self) -> bool {
         self.policy.allow_synthetic_stack_trace
             && (self.policy.is_sandbox() || self.caller_frame.is_some())

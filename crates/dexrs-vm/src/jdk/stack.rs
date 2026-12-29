@@ -43,6 +43,16 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Ljava/nio/channels/NonWritableChannelException;" => "Ljava/lang/IllegalStateException;",
         "Ljava/nio/ReadOnlyBufferException;" => "Ljava/lang/UnsupportedOperationException;",
         "Ljava/util/InputMismatchException;" => "Ljava/util/NoSuchElementException;",
+        "Ljava/util/MissingFormatArgumentException;"
+        | "Ljava/util/MissingFormatWidthException;"
+        | "Ljava/util/DuplicateFormatFlagsException;"
+        | "Ljava/util/IllegalFormatFlagsException;"
+        | "Ljava/util/IllegalFormatWidthException;"
+        | "Ljava/util/IllegalFormatPrecisionException;"
+        | "Ljava/util/IllegalFormatCodePointException;"
+        | "Ljava/util/FormatFlagsConversionMismatchException;"
+        | "Ljava/util/IllegalFormatConversionException;"
+        | "Ljava/util/UnknownFormatConversionException;" => "Ljava/util/IllegalFormatException;",
         "Ljava/nio/file/NoSuchFileException;"
         | "Ljava/nio/file/AccessDeniedException;"
         | "Ljava/nio/file/NotLinkException;"
@@ -79,6 +89,7 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         | "Ljava/lang/StringIndexOutOfBoundsException;" => "Ljava/lang/IndexOutOfBoundsException;",
         "Ljava/lang/IllegalThreadStateException;"
         | "Ljava/security/InvalidParameterException;"
+        | "Ljava/util/IllegalFormatException;"
         | "Ljava/lang/NumberFormatException;"
         | "Ljava/nio/charset/IllegalCharsetNameException;"
         | "Ljava/nio/charset/UnsupportedCharsetException;" => {
@@ -379,6 +390,24 @@ pub fn classify_jdk_throw(class: &str, name: &str, detail: &str) -> Option<&'sta
             return Some("Ljava/lang/IndexOutOfBoundsException;");
         }
         _ => {}
+    }
+    if (class, name) == ("Ljava/lang/String;", "format") {
+        return Some(match detail {
+            "missing format argument" => "Ljava/util/MissingFormatArgumentException;",
+            "missing format width" => "Ljava/util/MissingFormatWidthException;",
+            "duplicate format flag" => "Ljava/util/DuplicateFormatFlagsException;",
+            "illegal format flags" => "Ljava/util/IllegalFormatFlagsException;",
+            "illegal format width" => "Ljava/util/IllegalFormatWidthException;",
+            "illegal format precision" => "Ljava/util/IllegalFormatPrecisionException;",
+            "illegal format code point" => "Ljava/util/IllegalFormatCodePointException;",
+            "format flags mismatch" => "Ljava/util/FormatFlagsConversionMismatchException;",
+            "format conversion mismatch" => "Ljava/util/IllegalFormatConversionException;",
+            "format trailing percent"
+            | "format missing conversion"
+            | "unknown format conversion" => "Ljava/util/UnknownFormatConversionException;",
+            // The rest differs between Android versions.
+            _ => "Ljava/util/IllegalFormatException;",
+        });
     }
     if matches!(
         class,

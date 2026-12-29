@@ -1081,6 +1081,15 @@ impl Evaluator<'_, '_> {
                 }))
             }
             ("getString", "(I)Ljava/lang/String;") => Some(self.handle_get_string_res(args)),
+            ("getString", "(I[Ljava/lang/Object;)Ljava/lang/String;") => Some((|| {
+                let res_desc = "()Landroid/content/res/Resources;";
+                let resources = match &recv {
+                    EvalValue::Ref(_) => self.java_call(&recv, "getResources", res_desc, &[])?,
+                    _ => self.context_resources(&recv)?,
+                };
+                let resources = resources.unwrap_or(EvalValue::Null);
+                self.java_call(&resources, name, desc, args.get(1..).unwrap_or(&[]))
+            })()),
             _ => self.try_packer_context_call(name, desc, args),
         }
     }
@@ -1171,6 +1180,24 @@ impl Evaluator<'_, '_> {
                 "Resources.getString not found",
             ),
         }
+    }
+
+    /// `Resources.getString(int, Object...)` of `recv`.
+    pub(super) fn format_string_res(
+        &mut self,
+        recv: &EvalValue,
+        args: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        let raw = self.handle_get_string_res(args)?.unwrap_or(EvalValue::Null);
+        let locale = crate::registry::small::resources_locale(self, recv)?;
+        let varargs = args.get(2).cloned().unwrap_or(EvalValue::Null);
+        self.dispatch_member(
+            "Ljava/lang/String;",
+            "format",
+            "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",
+            true,
+            &[locale.unwrap_or(EvalValue::Null), raw, varargs],
+        )
     }
 
     pub(super) fn handle_open_raw_resource(

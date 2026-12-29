@@ -3616,7 +3616,8 @@ fn string_format_conversions_and_indexing() {
         Some(ws("null|null|false|%"))
     );
 
-    // Non-ASCII / unmodelled Locale: locale-independent conversions fold, %d and %S('i') refuse.
+    // Other locales: locale-independent conversions fold; %d needs ASCII digits, %S('i') an
+    // English case mapping.
     let tr = EvalValue::Ref(
         h.heap
             .alloc(crate::value::Obj::Locale(std::rc::Rc::from("tr_TR")))
@@ -3638,13 +3639,53 @@ fn string_format_conversions_and_indexing() {
     let f_dec = h.s("%d");
     let a_dec = obj_arr!(h, [h.v(&box_value(BoxKind::Int, 42))]);
     assert_eq!(
-        why!(h, S, "format", FMT3, [tr.clone(), f_dec, a_dec]),
+        ok!(
+            h,
+            S,
+            "format",
+            FMT3,
+            [tr.clone(), f_dec.clone(), a_dec.clone()]
+        ),
+        Some(ws("42"))
+    );
+    let ar = EvalValue::Ref(
+        h.heap
+            .alloc(crate::value::Obj::Locale(std::rc::Rc::from("ar_EG")))
+            .unwrap(),
+    );
+    assert_eq!(
+        why!(h, S, "format", FMT3, [ar, f_dec, a_dec]),
         Reason::Locale
     );
     assert_eq!(
         why!(h, S, "format", FMT3, [tr, f_upper, hi]),
         Reason::Locale
     );
+}
+
+/// The expected texts are those of `String.format(Locale.US, ...)` on a Java 25 VM.
+#[test]
+fn format_float_rounds_the_shortest_digits_half_up() {
+    for (v, prec, want) in [
+        (0.0, 0, "0"),
+        (0.0, 2, "0.00"),
+        (1.005, 2, "1.01"),
+        (0.5, 0, "1"),
+        (2.5, 0, "3"),
+        (0.05, 1, "0.1"),
+        (0.05, 0, "0"),
+        (0.049, 1, "0.0"),
+        (9.995, 2, "10.00"),
+        (99.95, 1, "100.0"),
+        (5e-7, 6, "0.000001"),
+        (4.9e-7, 6, "0.000000"),
+        (123_456_789.125, 2, "123456789.13"),
+        (8.41e21, 1, "8410000000000000000000.0"),
+        (f64::from(0.1_f32), 6, "0.100000"),
+    ] {
+        let got = super::strings::fixed_half_up(v, prec);
+        assert_eq!(got.as_deref(), Some(want), "{v} {prec}");
+    }
 }
 
 #[test]
