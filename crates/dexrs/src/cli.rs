@@ -4183,14 +4183,9 @@ mod tests {
         assert!(full.ignore_checksum);
         assert!(full.json);
 
-        let Command::Unpack(entry) = parse_ok(&[
-            "unpack",
-            "packed.apk",
-            "-o",
-            "out",
-            "--entry",
-            "provider",
-        ]) else {
+        let Command::Unpack(entry) =
+            parse_ok(&["unpack", "packed.apk", "-o", "out", "--entry", "provider"])
+        else {
             panic!("unpack entry");
         };
         assert_eq!(entry.entry, UnpackEntry::Provider);
