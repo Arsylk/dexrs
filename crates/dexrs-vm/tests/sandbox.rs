@@ -13902,3 +13902,62 @@ fn keep_alive_time_must_suit_core_threads() {
         "Core threads must have nonzero keep alive times"
     );
 }
+
+const DATE_FORMAT_SMALI: &str = r#".class public Ltest/Dates;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 7
+    new-instance v0, Ljava/text/SimpleDateFormat;
+    const-string v1, "yyyy-MM-dd HH:mm z"
+    invoke-direct {v0, v1}, Ljava/text/SimpleDateFormat;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0}, Ljava/text/SimpleDateFormat;->toPattern()Ljava/lang/String;
+    move-result-object v5
+    new-instance v0, Ljava/text/SimpleDateFormat;
+    const-string v1, " d MMM yyyy HH:mm:ss XXX"
+    sget-object v2, Ljava/util/Locale;->US:Ljava/util/Locale;
+    invoke-direct {v0, v1, v2}, Ljava/text/SimpleDateFormat;-><init>(Ljava/lang/String;Ljava/util/Locale;)V
+    const-string v1, "Europe/Paris"
+    invoke-static {v1}, Ljava/util/TimeZone;->getTimeZone(Ljava/lang/String;)Ljava/util/TimeZone;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/text/DateFormat;->setTimeZone(Ljava/util/TimeZone;)V
+    const/4 v1, 0x0
+    invoke-virtual {v0, v1}, Ljava/text/SimpleDateFormat;->setLenient(Z)V
+    new-instance v1, Ljava/util/Date;
+    const-wide v2, 0x18c4f5b6c00L
+    invoke-direct {v1, v2, v3}, Ljava/util/Date;-><init>(J)V
+    invoke-virtual {v0, v1}, Ljava/text/SimpleDateFormat;->format(Ljava/util/Date;)Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {v5, v0}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v5
+    new-instance v4, Ljava/util/Date;
+    invoke-direct {v4}, Ljava/util/Date;-><init>()V
+    invoke-virtual {v1, v4}, Ljava/util/Date;->before(Ljava/util/Date;)Z
+    move-result v0
+    if-eqz v0, :wrong
+    invoke-virtual {v4, v1}, Ljava/util/Date;->compareTo(Ljava/util/Date;)I
+    move-result v0
+    if-lez v0, :wrong
+    invoke-virtual {v4, v2, v3}, Ljava/util/Date;->setTime(J)V
+    invoke-virtual {v4, v1}, Ljava/util/Date;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :wrong
+    invoke-virtual {v4}, Ljava/util/Date;->hashCode()I
+    move-result v0
+    const v1, 0x4f5b6d8c
+    if-ne v0, v1, :wrong
+    return-object v5
+    :wrong
+    const-string v0, "wrong"
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn simple_date_format_writes_dates_of_its_zone_and_locale() {
+    // The first pattern is only kept: formatting `z` is refused.
+    assert_eq!(
+        run_text("Ltest/Dates;", DATE_FORMAT_SMALI),
+        "yyyy-MM-dd HH:mm z 9 Dec 2023 17:14:00 +01:00"
+    );
+}

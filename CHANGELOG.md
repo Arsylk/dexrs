@@ -18,6 +18,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Class.cast`.
 - `Os.setenv` and `Os.unsetenv`. `Os.getenv`, `Os.environ` and `System.getenv` see the change; native code does not.
 - `Messenger`, without `send`, and `ThreadPoolExecutor.setKeepAliveTime`.
+- `Date` and `SimpleDateFormat` for formatting, with month and weekday names in US English. Parsing and `Date.toString` are refused.
 
 ### Fixes
 

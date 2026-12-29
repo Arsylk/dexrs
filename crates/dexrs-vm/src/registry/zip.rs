@@ -577,14 +577,7 @@ fn dos_to_millis(dos: i64) -> i64 {
 /// `ZipUtils.javaToDosTime` in UTC.
 pub(super) fn millis_to_dos(ms: i64) -> i64 {
     let secs = ms.div_euclid(1000);
-    let z = secs.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, (mp + 2) % 12 + 1);
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (year, month, day) = super::timezone::civil_from(secs.div_euclid(86_400));
     if year < 1980 {
         return (1 << 21) | (1 << 16);
     }

@@ -110,6 +110,7 @@ pub(crate) mod regex_engine;
 pub mod scanner;
 pub mod small;
 pub(crate) mod support;
+pub mod text;
 pub mod thread;
 pub(crate) mod throwable;
 pub mod timezone;
@@ -252,6 +253,7 @@ static MODULES: &[&[&ClassDef]] = &[
     regex::ALL_CLASSES,
     small::ALL_CLASSES,
     logging::ALL_CLASSES,
+    text::ALL_CLASSES,
 ];
 
 /// Indexed, read-only registry built once from the modules' `ALL_CLASSES`.

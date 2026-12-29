@@ -8,9 +8,9 @@ use crate::eval::Evaluator;
 use crate::refusal::{Reason, refuse};
 use crate::value::{EvalValue, ObjId};
 
-const MINUTE: i64 = 60_000;
-const HOUR: i64 = 60 * MINUTE;
-const DAY: i64 = 24 * HOUR;
+pub(super) const MINUTE: i64 = 60_000;
+pub(super) const HOUR: i64 = 60 * MINUTE;
+pub(super) const DAY: i64 = 24 * HOUR;
 
 /// When clocks go one hour forward.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +68,18 @@ fn days_to(year: i64, month: i64, day: i64) -> i64 {
     let of_era = y.rem_euclid(400);
     let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
+}
+
+/// Year, month and day of the day `days` after 1970-01-01, the inverse of [`days_to`].
+pub(super) fn civil_from(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, (mp + 2) % 12 + 1);
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
 /// The first Sunday on or after day `days` (1970-01-01 was a Thursday).
@@ -145,6 +157,14 @@ fn new_zone(ev: &mut Evaluator<'_, '_>, id: &str) -> Handled {
     }
 }
 
+impl Evaluator<'_, '_> {
+    /// `TimeZone.getDefault()`.
+    pub(super) fn default_zone(&mut self) -> Handled {
+        let id = self.policy.sandbox.device.timezone();
+        new_zone(self, id)
+    }
+}
+
 fn zone_call(
     ev: &mut Evaluator<'_, '_>,
     _: ObjId,
@@ -178,10 +198,7 @@ fn zone_call(
 class! {
     TIME_ZONE = "Ljava/util/TimeZone;" extends "Ljava/lang/Object;"
         implements ["Ljava/io/Serializable;", "Ljava/lang/Cloneable;"];
-    static "getDefault" "()Ljava/util/TimeZone;" => |ev, _, _, _, _| {
-        let id = ev.policy.sandbox.device.timezone();
-        new_zone(ev, id)
-    };
+    static "getDefault" "()Ljava/util/TimeZone;" => |ev, _, _, _, _| ev.default_zone();
     static "getTimeZone" "(Ljava/lang/String;)Ljava/util/TimeZone;" => |ev, _, _, _, args| {
         let id = ev.read_str_req(&arg(args, 0), "TimeZone.getTimeZone(null)")?;
         new_zone(ev, &id)

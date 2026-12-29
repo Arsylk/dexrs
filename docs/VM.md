@@ -111,6 +111,7 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `collections`, `maps` | lists, deques, sets, `PriorityQueue`, maps, `Collections`, `Arrays`, with the JDK's iteration order, load factors and fail-fast iterators |
 | `concurrent`, `thread` | executors, futures, latches, locks, atomics, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Messenger` |
 | `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
+| `text`, `timezone` | `Date`, `SimpleDateFormat` (formatting only), `TimeZone` |
 | `throwable`, `lang`, `builtins`, `android` | exceptions, `Locale`, `Enum`, `ThreadLocal`, `Character`, small classes, `File` and `DexPathList` factories |
 
 Rules every model follows:
