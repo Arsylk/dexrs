@@ -855,6 +855,7 @@ fn character(
 class! {
     CHARACTER = "Ljava/lang/Character;" extends "Ljava/lang/Object;"
         implements ["Ljava/lang/Comparable;", "Ljava/io/Serializable;"];
+    new "(C)V" => super::small::box_init;
     static "getType" | "getNumericValue" "(C)I" => character;
     static "getType" | "getNumericValue" | "toUpperCase" | "toLowerCase" | "toTitleCase" "(I)I" => character;
     static "toUpperCase" | "toLowerCase" | "toTitleCase" "(C)C" => character;

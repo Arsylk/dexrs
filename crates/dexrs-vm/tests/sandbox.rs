@@ -1178,6 +1178,15 @@ impl JdkSession for FakeJdkSession {
                     Ok(SessionReply::Refused("bad cipher handle".into()))
                 }
             }
+            ("Ljava/math/BigDecimal;", "<init>", "(Ljava/lang/String;)V") => {
+                Ok(SessionReply::Value(SessionValue::Handle {
+                    id: self.next_handle.fetch_add(1, Ordering::SeqCst),
+                    class: "Ljava/math/BigDecimal;".into(),
+                }))
+            }
+            ("Ljava/math/BigDecimal;", "toString", "()Ljava/lang/String;") => Ok(
+                SessionReply::Value(SessionValue::Wire(WireValue::string("1.50"))),
+            ),
             other => Ok(SessionReply::Refused(
                 format!("unmocked session call {other:?}").into(),
             )),
@@ -15143,6 +15152,270 @@ fn collator_orders_ascii_and_refuses_the_rest() {
         assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), "-110-1");
         let rep = sess.call(&base_req(run, vec![WireValue::string("ł")]));
         assert_eq!(rep.response.status, EvalStatus::Refused, "{rep:?}");
+    })
+    .expect("smali test ran");
+}
+
+const NEW_BOX_SMALI: &str = r#".class public Ltest/NewBox;
+.super Ljava/lang/Object;
+
+.field static final RATE:Ljava/lang/Double;
+
+.method static constructor <clinit>()V
+    .registers 2
+    new-instance v0, Ljava/lang/Double;
+    const-string v1, "2.5"
+    invoke-direct {v0, v1}, Ljava/lang/Double;-><init>(Ljava/lang/String;)V
+    sput-object v0, Ltest/NewBox;->RATE:Ljava/lang/Double;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 7
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    sget-object v1, Ltest/NewBox;->RATE:Ljava/lang/Double;
+    invoke-virtual {v1}, Ljava/lang/Double;->doubleValue()D
+    move-result-wide v2
+    const-wide/high16 v4, 0x4010000000000000L    # 4.0
+    mul-double/2addr v2, v4
+    double-to-int v2, v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    new-instance v1, Ljava/lang/Float;
+    invoke-direct {v1, v4, v5}, Ljava/lang/Float;-><init>(D)V
+    invoke-virtual {v1}, Ljava/lang/Number;->intValue()I
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    new-instance v1, Ljava/lang/Integer;
+    const-string v2, "-7"
+    invoke-direct {v1, v2}, Ljava/lang/Integer;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    new-instance v1, Ljava/lang/Character;
+    const/16 v2, 0x63
+    invoke-direct {v1, v2}, Ljava/lang/Character;-><init>(C)V
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    new-instance v1, Ljava/lang/Boolean;
+    const/4 v2, 0x0
+    invoke-direct {v1, v2}, Ljava/lang/Boolean;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    :try_double
+    new-instance v1, Ljava/lang/Double;
+    const-string v3, "x"
+    invoke-direct {v1, v3}, Ljava/lang/Double;-><init>(Ljava/lang/String;)V
+    :end_double
+    .catch Ljava/lang/NumberFormatException; {:try_double .. :end_double} :null_long
+    goto :end
+    :null_long
+    move-exception v1
+    :try_long
+    new-instance v1, Ljava/lang/Long;
+    invoke-direct {v1, v2}, Ljava/lang/Long;-><init>(Ljava/lang/String;)V
+    :end_long
+    .catch Ljava/lang/NumberFormatException; {:try_long .. :end_long} :caught
+    goto :end
+    :caught
+    move-exception v1
+    const-string v1, "!"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :end
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn boxes_have_their_old_constructors() {
+    assert_eq!(run_text("Ltest/NewBox;", NEW_BOX_SMALI), "104-7cfalse!");
+}
+
+const MARKABLE_SMALI: &str = r#".class public Ltest/Markable;
+.super Ljava/lang/Object;
+
+.method private static add(Ljava/lang/StringBuilder;Ljava/util/concurrent/atomic/AtomicMarkableReference;Z)V
+    .registers 5
+    invoke-virtual {p0, p2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    const/4 v0, 0x1
+    new-array v0, v0, [Z
+    invoke-virtual {p1, v0}, Ljava/util/concurrent/atomic/AtomicMarkableReference;->get([Z)Ljava/lang/Object;
+    move-result-object v1
+    invoke-virtual {p0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const/4 v1, 0x0
+    aget-boolean v0, v0, v1
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 8
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const/4 v4, 0x0
+    const/4 v5, 0x1
+    const-string v2, "a"
+    const-string v3, "b"
+    new-instance v1, Ljava/util/concurrent/atomic/AtomicMarkableReference;
+    invoke-direct {v1, v2, v4}, Ljava/util/concurrent/atomic/AtomicMarkableReference;-><init>(Ljava/lang/Object;Z)V
+    invoke-virtual {v1}, Ljava/util/concurrent/atomic/AtomicMarkableReference;->isMarked()Z
+    move-result v6
+    invoke-static {v0, v1, v6}, Ltest/Markable;->add(Ljava/lang/StringBuilder;Ljava/util/concurrent/atomic/AtomicMarkableReference;Z)V
+    # The mark does not match.
+    invoke-virtual/range {v1 .. v5}, Ljava/util/concurrent/atomic/AtomicMarkableReference;->compareAndSet(Ljava/lang/Object;Ljava/lang/Object;ZZ)Z
+    move-result v6
+    invoke-static {v0, v1, v6}, Ltest/Markable;->add(Ljava/lang/StringBuilder;Ljava/util/concurrent/atomic/AtomicMarkableReference;Z)V
+    invoke-virtual/range {v1 .. v5}, Ljava/util/concurrent/atomic/AtomicMarkableReference;->compareAndSet(Ljava/lang/Object;Ljava/lang/Object;ZZ)Z
+    move-result v6
+    invoke-static {v0, v1, v6}, Ltest/Markable;->add(Ljava/lang/StringBuilder;Ljava/util/concurrent/atomic/AtomicMarkableReference;Z)V
+    invoke-virtual {v1, v3, v4}, Ljava/util/concurrent/atomic/AtomicMarkableReference;->attemptMark(Ljava/lang/Object;Z)Z
+    move-result v6
+    invoke-static {v0, v1, v6}, Ltest/Markable;->add(Ljava/lang/StringBuilder;Ljava/util/concurrent/atomic/AtomicMarkableReference;Z)V
+    const/4 v2, 0x0
+    invoke-virtual {v1, v2, v5}, Ljava/util/concurrent/atomic/AtomicMarkableReference;->set(Ljava/lang/Object;Z)V
+    invoke-virtual {v1}, Ljava/util/concurrent/atomic/AtomicMarkableReference;->getReference()Ljava/lang/Object;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn a_markable_reference_swaps_value_and_mark_together() {
+    assert_eq!(
+        run_text("Ltest/Markable;", MARKABLE_SMALI),
+        "falsea0trueb1falseb1trueb0null"
+    );
+}
+
+const OWN_EQUALS_SMALI: &str = r#".class public Ltest/OwnSet;
+.super Ljava/lang/Object;
+.implements Ljava/util/Set;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public iterator()Ljava/util/Iterator;
+    .registers 2
+    const-string v0, "x"
+    invoke-static {v0}, Ljava/util/Collections;->singletonList(Ljava/lang/Object;)Ljava/util/List;
+    move-result-object v0
+    invoke-interface {v0}, Ljava/util/List;->iterator()Ljava/util/Iterator;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method private static add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    .registers 4
+    invoke-virtual {p1, p2}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v1, Ltest/Own;
+    invoke-direct {v1}, Ltest/Own;-><init>()V
+    new-instance v2, Ltest/OwnSet;
+    invoke-direct {v2}, Ltest/OwnSet;-><init>()V
+    const-string v5, "x"
+    new-instance v3, Ljava/util/ArrayList;
+    invoke-direct {v3}, Ljava/util/ArrayList;-><init>()V
+    new-instance v4, Ljava/util/HashSet;
+    invoke-direct {v4}, Ljava/util/HashSet;-><init>()V
+    invoke-static {v0, v3, v1}, Ltest/OwnSet;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-virtual {v3, v5}, Ljava/util/ArrayList;->add(Ljava/lang/Object;)Z
+    invoke-virtual {v4, v5}, Ljava/util/HashSet;->add(Ljava/lang/Object;)Z
+    invoke-static {v0, v3, v1}, Ltest/OwnSet;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v1, v3}, Ltest/OwnSet;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v3, v2}, Ltest/OwnSet;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v4, v2}, Ltest/OwnSet;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v4, v1}, Ltest/OwnSet;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v3, v5}, Ltest/OwnSet;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v1}, Ljava/util/Collections;->unmodifiableList(Ljava/util/List;)Ljava/util/List;
+    move-result-object v1
+    invoke-static {v0, v3, v1}, Ltest/OwnSet;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    const-string v5, "y"
+    const/4 v1, 0x0
+    invoke-virtual {v3, v1, v5}, Ljava/util/ArrayList;->set(ILjava/lang/Object;)Ljava/lang/Object;
+    new-instance v1, Ltest/Own;
+    invoke-direct {v1}, Ltest/Own;-><init>()V
+    invoke-static {v0, v3, v1}, Ltest/OwnSet;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+/// A framework list or set was never equal to an app's own.
+#[test]
+fn framework_collections_equal_an_apps_own() {
+    let sources = [
+        ("Own.smali", OWN_LIST_SMALI),
+        ("OwnSet.smali", OWN_EQUALS_SMALI),
+    ];
+    with_smali(&sources, |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, "Ltest/OwnSet;", "run", "()Ljava/lang/String;");
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let rep = sess.call(&base_req(run, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), "011010010");
+    })
+    .expect("smali test ran");
+}
+
+const APPEND_SMALI: &str = r#".class public Ltest/Append;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 3
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v1, Ljava/math/BigDecimal;
+    const-string v2, "1.50"
+    invoke-direct {v1, v2}, Ljava/math/BigDecimal;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v2, "|"
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-class v1, Ltest/Append;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-class v1, Ljava/util/List;
+    invoke-static {v1}, Ljava/lang/String;->valueOf(Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-class v1, [Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    sget-object v1, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn classes_and_helper_numbers_append_as_text() {
+    with_smali(&[("Append.smali", APPEND_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, "Ltest/Append;", "run", "()Ljava/lang/String;");
+        let mut req = base_req(run, vec![]);
+        req.use_jdk_helper = true;
+        let resp = eval_sandbox(p, &lift, Some(&FakeJdkSession::new()), None, &req);
+        assert_eq!(resp.status, EvalStatus::Returned, "{resp:?}");
+        assert_eq!(
+            wire_text(resp.value.as_ref().unwrap()),
+            "1.50|class test.Append|interface java.util.List|class [Ljava.lang.String;|int"
+        );
     })
     .expect("smali test ran");
 }

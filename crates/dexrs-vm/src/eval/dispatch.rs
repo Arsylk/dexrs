@@ -2767,6 +2767,27 @@ impl Host for Evaluator<'_, '_> {
         }
     }
 
+    fn class_text(&self, class: &str) -> Option<String> {
+        if !self.is_sandbox() {
+            return None;
+        }
+        let name = super::reflective::binary_name(class)?;
+        if class.starts_with('[') {
+            return Some(format!("class {name}"));
+        }
+        if !class.starts_with('L') {
+            return Some(name);
+        }
+        let program = self.cx.program;
+        let decl = program.class_decl(program.symbols().lookup_type(class)?)?;
+        let kind = if decl.class_access.is_interface() {
+            "interface"
+        } else {
+            "class"
+        };
+        Some(format!("{kind} {name}"))
+    }
+
     fn char_buffer(&self, obj: ObjId) -> Option<Rc<[u16]>> {
         self.char_buffer_text(obj)
     }
@@ -2815,17 +2836,16 @@ impl Host for Evaluator<'_, '_> {
             .get(obj)
             .map(Obj::class)
             .ok_or(Refusal::new(Reason::Unmodelled, "dangling"))?;
-        let v = self
-            .helper_member(
-                &class,
-                "toString",
-                "()Ljava/lang/String;",
-                &[EvalValue::Ref(obj)],
-            )?
-            .ok_or(Refusal::new(
-                Reason::Unmodelled,
-                "toString returned nothing",
-            ))?;
+        let (name, desc, args) = ("toString", "()Ljava/lang/String;", [EvalValue::Ref(obj)]);
+        let v = if matches!(self.heap.get(obj), Some(Obj::Remote { .. })) {
+            self.session_member(&class, name, desc, &args)?
+        } else {
+            self.helper_member(&class, name, desc, &args)?
+        };
+        let v = v.ok_or(Refusal::new(
+            Reason::Unmodelled,
+            "toString returned nothing",
+        ))?;
         self.heap
             .str_of(&v)?
             .ok_or(Refusal::new(Reason::Unmodelled, "toString returned null"))

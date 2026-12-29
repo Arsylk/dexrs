@@ -224,6 +224,11 @@ pub trait Host {
     fn object_text(&self, _obj: ObjId) -> Option<String> {
         None
     }
+    /// `toString()` of the `Class` of descriptor `class` in the sandbox, `None` where its kind
+    /// is not known.
+    fn class_text(&self, _class: &str) -> Option<String> {
+        None
+    }
     /// The text of `obj`, a `CharBuffer` of the sandbox.
     fn char_buffer(&self, _obj: ObjId) -> Option<Rc<[u16]>> {
         None
@@ -745,8 +750,9 @@ pub(crate) fn ok_bool(v: bool) -> EvalResult<Option<EvalValue>> {
 
 /// The string form `String.valueOf(Object)` gives of `v` (§3.2, §3.3): a string itself, a
 /// builder's contents, a box's `toString` (refused for `Float` and `Double`, §3.2), `"null"`,
-/// a scratch object's `toString` override; anything else refuses (identity-based output, or
-/// a `toString` this evaluator does not model, such as `Locale`'s).
+/// a scratch object's `toString` override, in the sandbox a class's kind and name; anything
+/// else refuses (identity-based output, or a `toString` this evaluator does not model, such as
+/// `Locale`'s).
 ///
 /// # Errors
 ///
@@ -765,6 +771,15 @@ pub fn to_string(host: &mut dyn Host, v: &EvalValue) -> EvalResult<Rc<[u16]>> {
                 Some(Obj::Boxed(k, bits)) => boxes::box_to_string(*k, *bits),
                 Some(Obj::Scratch(_)) => host.program_to_string(id),
                 Some(Obj::Recipe { .. }) => host.recipe_to_string(id),
+                // The session's numbers print their value; its other objects their identity.
+                Some(Obj::Remote { class, .. })
+                    if matches!(
+                        &**class,
+                        "Ljava/math/BigInteger;" | "Ljava/math/BigDecimal;"
+                    ) =>
+                {
+                    host.recipe_to_string(id)
+                }
                 Some(Obj::Exception {
                     class,
                     message,
@@ -790,6 +805,10 @@ pub fn to_string(host: &mut dyn Host, v: &EvalValue) -> EvalResult<Rc<[u16]>> {
                 _ => refuse(Reason::Identity, "toString"),
             }
         }
+        EvalValue::Class(class) => match host.class_text(class) {
+            Some(text) => Ok(utf16(&text)),
+            None => refuse(Reason::Identity, "toString"),
+        },
         EvalValue::Opaque(_) => refuse(Reason::Opaque, "toString of opaque"),
         _ => refuse(Reason::Identity, "toString"),
     }

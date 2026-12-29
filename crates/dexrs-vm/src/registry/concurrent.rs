@@ -1,14 +1,14 @@
 //! Cooperative executors, futures, queues, latches and locks. Contended
 //! operations suspend the calling guest thread until a wakeup or deadline.
 
-use super::builtins::make_native;
+use super::builtins::{make_native, same_reference};
 use super::support::{
     Handled, IAE, NPE, arg, int, long, lost_state, ret_bool, ret_int, void, with,
 };
 use super::{ClassDef, NativeHandle};
 use crate::eval::Evaluator;
 use crate::refusal::{EvalResult, Reason, refuse};
-use crate::value::{EvalValue, Obj, ObjId};
+use crate::value::{ArrData, EvalValue, Obj, ObjId};
 
 const EXECUTION: &str = "Ljava/util/concurrent/ExecutionException;";
 const REJECTED: &str = "Ljava/util/concurrent/RejectedExecutionException;";
@@ -898,6 +898,82 @@ class! {
 }
 
 // ---------------------------------------------------------------------------
+// AtomicMarkableReference
+// ---------------------------------------------------------------------------
+
+/// `AtomicMarkableReference`.
+#[derive(Debug)]
+pub struct Markable {
+    value: EvalValue,
+    mark: bool,
+}
+
+native_object!(Markable, _s => "Ljava/util/concurrent/atomic/AtomicMarkableReference;");
+
+class! {
+    ATOMIC_MARKABLE_REFERENCE = "Ljava/util/concurrent/atomic/AtomicMarkableReference;" extends "Ljava/lang/Object;" implements [];
+    new "(Ljava/lang/Object;Z)V" => |ev, recv, _, args| {
+        ev.charge(1)?;
+        let (value, mark) = (arg(args, 1), int(args, 2)? != 0);
+        ev.init_native_obj(recv, make_native(Markable { value, mark }))
+    };
+    fn "getReference" "()Ljava/lang/Object;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        with::<Markable, _>(h, |m| Some(m.value.clone()))
+    };
+    fn "isMarked" "()Z" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        ret_bool(with::<Markable, _>(h, |m| m.mark)?)
+    };
+    fn "get" "([Z)Ljava/lang/Object;" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let holder = arg(args, 1);
+        if ev.array_len(&holder)? == 0 {
+            return ev.throw_java("Ljava/lang/ArrayIndexOutOfBoundsException;", None);
+        }
+        let (value, mark) = with::<Markable, _>(h, |m| (m.value.clone(), m.mark))?;
+        match &mut ev.heap.array_mut(&holder)?.data {
+            ArrData::Z(marks) => {
+                if let Some(slot) = marks.first_mut() {
+                    *slot = mark;
+                }
+            }
+            _ => return refuse(Reason::Unmodelled, "expected boolean[]"),
+        }
+        Ok(Some(value))
+    };
+    fn "set" "(Ljava/lang/Object;Z)V" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let (value, mark) = (arg(args, 1), int(args, 2)? != 0);
+        with::<Markable, _>(h, |m| *m = Markable { value, mark })?;
+        void()
+    };
+    fn "compareAndSet" | "weakCompareAndSet" "(Ljava/lang/Object;Ljava/lang/Object;ZZ)Z" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let (expected, value) = (arg(args, 1), arg(args, 2));
+        let (expected_mark, mark) = (int(args, 3)? != 0, int(args, 4)? != 0);
+        ret_bool(with::<Markable, _>(h, |m| {
+            let same = m.mark == expected_mark && same_reference(&m.value, &expected);
+            if same {
+                *m = Markable { value, mark };
+            }
+            same
+        })?)
+    };
+    fn "attemptMark" "(Ljava/lang/Object;Z)Z" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let (expected, mark) = (arg(args, 1), int(args, 2)? != 0);
+        ret_bool(with::<Markable, _>(h, |m| {
+            let same = same_reference(&m.value, &expected);
+            if same {
+                m.mark = mark;
+            }
+            same
+        })?)
+    };
+}
+
+// ---------------------------------------------------------------------------
 // CountDownLatch and the locks
 // ---------------------------------------------------------------------------
 
@@ -1471,6 +1547,7 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &THREAD_POOL_EXECUTOR,
     &SCHEDULED_THREAD_POOL_EXECUTOR,
     &LINKED_BLOCKING_QUEUE,
+    &ATOMIC_MARKABLE_REFERENCE,
     &COUNT_DOWN_LATCH,
     &REENTRANT_LOCK,
     &TIME_UNIT,

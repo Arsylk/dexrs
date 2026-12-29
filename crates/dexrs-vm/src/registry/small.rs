@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::ClassDef;
 use super::NativeHandle;
 use super::builtins::make_native;
-use super::support::{Handled, IAE, IOOBE, NPE, arg, int, ret_bool, ret_int, void, with};
+use super::support::{Handled, IAE, IOOBE, NPE, arg, int, long, ret_bool, ret_int, void, with};
 use crate::android_sandbox::AndroidObj;
 use crate::eval::Evaluator;
 use crate::refusal::{EvalResult, Reason, refuse};
@@ -240,8 +240,82 @@ fn property_number(
     }
 }
 
+/// A box's deprecated constructor: the value its `valueOf` gives, in a new object.
+pub(super) fn box_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    desc: &str,
+    args: &[EvalValue],
+) -> EvalResult<()> {
+    ev.charge(1)?;
+    let id = ev.object_id(recv)?;
+    let class = match ev.heap.get(id) {
+        Some(Obj::Uninit(class)) => Rc::clone(class),
+        _ => return refuse(Reason::Unmodelled, "constructor receiver"),
+    };
+    let mut value = args.get(1).cloned().unwrap_or(EvalValue::Null);
+    let mut params = desc.strip_suffix('V').unwrap_or(desc);
+    if params == "(Ljava/lang/String;)" {
+        // `Float` and `Double` throw a `NullPointerException`, and `Boolean` is false.
+        let parses = matches!(
+            &*class,
+            "Ljava/lang/Integer;" | "Ljava/lang/Long;" | "Ljava/lang/Short;" | "Ljava/lang/Byte;"
+        );
+        if parses && value.is_null() {
+            return ev.throw_java("Ljava/lang/NumberFormatException;", None);
+        }
+    } else if params == "(D)" && &*class == "Ljava/lang/Float;" {
+        let wide = f64::from_bits(long(args, 1)? as u64);
+        value = EvalValue::float(crate::eval::arith::canon_f32(wide as f32));
+        params = "(F)";
+    }
+    let of = format!("{params}{class}");
+    let boxed = ev.nested(|ev| ev.dispatch_member(&class, "valueOf", &of, true, &[value]))?;
+    let bits = match boxed {
+        Some(EvalValue::Ref(b)) => match ev.heap.get(b) {
+            Some(Obj::Boxed(kind, bits)) => Some((*kind, *bits)),
+            _ => None,
+        },
+        _ => None,
+    };
+    match (bits, ev.heap.get_mut(id)) {
+        (Some((kind, bits)), Some(slot)) => {
+            *slot = Obj::Boxed(kind, bits);
+            Ok(())
+        }
+        _ => refuse(Reason::Unmodelled, "box constructor"),
+    }
+}
+
+class! {
+    DOUBLE = "Ljava/lang/Double;" extends "Ljava/lang/Number;" implements ["Ljava/lang/Comparable;", "Ljava/io/Serializable;"];
+    new "(D)V" => box_init;
+    new "(Ljava/lang/String;)V" => box_init;
+}
+
+class! {
+    FLOAT = "Ljava/lang/Float;" extends "Ljava/lang/Number;" implements ["Ljava/lang/Comparable;", "Ljava/io/Serializable;"];
+    new "(F)V" => box_init;
+    new "(D)V" => box_init;
+    new "(Ljava/lang/String;)V" => box_init;
+}
+
+class! {
+    SHORT = "Ljava/lang/Short;" extends "Ljava/lang/Number;" implements ["Ljava/lang/Comparable;", "Ljava/io/Serializable;"];
+    new "(S)V" => box_init;
+    new "(Ljava/lang/String;)V" => box_init;
+}
+
+class! {
+    BYTE = "Ljava/lang/Byte;" extends "Ljava/lang/Number;" implements ["Ljava/lang/Comparable;", "Ljava/io/Serializable;"];
+    new "(B)V" => box_init;
+    new "(Ljava/lang/String;)V" => box_init;
+}
+
 class! {
     LONG = "Ljava/lang/Long;" extends "Ljava/lang/Number;" implements ["Ljava/lang/Comparable;"];
+    new "(J)V" => box_init;
+    new "(Ljava/lang/String;)V" => box_init;
     static "getLong" "(Ljava/lang/String;)Ljava/lang/Long;" => property_number;
     static "getLong" "(Ljava/lang/String;J)Ljava/lang/Long;" => property_number;
     static "getLong" "(Ljava/lang/String;Ljava/lang/Long;)Ljava/lang/Long;" => property_number;
@@ -249,6 +323,8 @@ class! {
 
 class! {
     INTEGER = "Ljava/lang/Integer;" extends "Ljava/lang/Number;" implements ["Ljava/lang/Comparable;"];
+    new "(I)V" => box_init;
+    new "(Ljava/lang/String;)V" => box_init;
     static "getInteger" "(Ljava/lang/String;)Ljava/lang/Integer;" => property_number;
     static "getInteger" "(Ljava/lang/String;I)Ljava/lang/Integer;" => property_number;
     static "getInteger" "(Ljava/lang/String;Ljava/lang/Integer;)Ljava/lang/Integer;" => property_number;
@@ -256,6 +332,8 @@ class! {
 
 class! {
     BOOLEAN = "Ljava/lang/Boolean;" extends "Ljava/lang/Object;" implements ["Ljava/lang/Comparable;", "Ljava/io/Serializable;"];
+    new "(Z)V" => box_init;
+    new "(Ljava/lang/String;)V" => box_init;
     static "getBoolean" "(Ljava/lang/String;)Z" => property_number;
 }
 
@@ -1244,6 +1322,10 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &ATOMIC_REFERENCE_ARRAY,
     &ATOMIC_INTEGER_ARRAY,
     &ATOMIC_LONG_ARRAY,
+    &DOUBLE,
+    &FLOAT,
+    &SHORT,
+    &BYTE,
     &LONG,
     &INTEGER,
     &BOOLEAN,

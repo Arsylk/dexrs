@@ -959,27 +959,39 @@ fn coll_object(
     if !matches!(other, EvalValue::Ref(_)) {
         return ret_bool(false);
     }
-    let Some(o) = ev
+    let modelled = ev
         .native_of::<Coll>(&other)
         .map(|_| ev.coll_of(&other))
         .transpose()?
-        .flatten()
-    else {
-        return ret_bool(false);
+        .flatten();
+    let same_kind = if let Some(o) = modelled {
+        (list, set) == (is_list(&o)?, is_set(&o)?)
+    } else {
+        // An app's own collection, or a wrapper of one.
+        let wanted = if list {
+            "Ljava/util/List;"
+        } else {
+            "Ljava/util/Set;"
+        };
+        ev.instance_of(&other, wanted)?
     };
-    if (list, set) != (is_list(&o)?, is_set(&o)?) || ev.coll_len(&other)? != items.len() {
+    if !same_kind {
+        return ret_bool(false);
+    }
+    let theirs = ev.coll_items(&other)?;
+    if theirs.len() != items.len() {
         return ret_bool(false);
     }
     if set {
-        for x in &items {
-            if !ev.coll_contains(&other, x)? {
+        for x in &theirs {
+            if !ev.coll_contains(&this, x)? {
                 return ret_bool(false);
             }
         }
         return ret_bool(true);
     }
-    for (x, y) in items.iter().zip(ev.coll_items(&other)?) {
-        if !ev.java_equals(x, &y)? {
+    for (x, y) in items.iter().zip(&theirs) {
+        if !ev.java_equals(x, y)? {
             return ret_bool(false);
         }
     }

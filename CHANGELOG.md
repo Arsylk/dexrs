@@ -30,6 +30,9 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Currency.getInstance(String)`. `getSymbol` knows USD, EUR, GBP and PLN in `en_US` and `pl_PL` and refuses the rest.
 - `Collator.getInstance` with `getStrength`, `setStrength`, `compare` and `equals`. It orders spaces, ASCII letters and digits in nine languages and refuses other text.
 - `ApplicationInfo.icon`, from the manifest, 0 without one.
+- The deprecated constructors of the boxes, such as `new Double("2.5")` and `new Integer(7)`.
+- `AtomicMarkableReference`.
+- `String.valueOf(Object)` and `StringBuilder.append(Object)` of a `Class`, and of a `BigDecimal` or `BigInteger` of the JVM helper.
 - `Collections.EMPTY_LIST`, `EMPTY_SET` and `EMPTY_MAP`, which `emptyList()` and its siblings now return.
 - `Context.getNoBackupFilesDir`, `createDeviceProtectedStorageContext`, `isDeviceProtectedStorage`, `getAttributionTag`, `getAttributionSource` and `PackageManager.hasSystemFeature`.
 
@@ -37,6 +40,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 
 - **Wrong results since 0.11.0:** `HashSet`, `HashMap` and other framework code that calls an app's own `hashCode`, `equals` or `toString` stopped at that call and returned its result as their own. `contains` gave the hash code instead of true or false, and `add` stored nothing.
 - The search for DEX files in native memory is much faster with the new runidbg, may take 30 s instead of 10, and says so when it fails. It dropped the files silently.
+- `equals` of `ArrayList`, `HashSet` and the other framework lists and sets compares with an app's own list or set. It was always false.
 - `Collections.unmodifiableList`, `unmodifiableSet` and `unmodifiableCollection` of an app's own collection work. The wrapper asked itself until the depth limit.
 - Any `Locale` of a language and a country can be an argument for the JVM helper, except Hebrew, Indonesian and Yiddish. A call the helper does not know is now refused by its name, not as `Locale for session`.
 - `ApplicationInfo.metaData` has the `<meta-data>` of the app. It was always empty.
