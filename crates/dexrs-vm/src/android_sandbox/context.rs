@@ -1201,6 +1201,7 @@ impl Evaluator<'_, '_> {
 
         match aobj {
             AndroidObj::Annotation(a) => self.annotation_member(a, name, desc),
+            AndroidObj::GenericType(g) => self.generic_type_member(g, name, desc),
             AndroidObj::PackageManager => self.try_package_manager_call(name, desc, args),
             AndroidObj::PackageInfo { ver_code, .. } => {
                 if name == "getLongVersionCode" && desc == "()J" {

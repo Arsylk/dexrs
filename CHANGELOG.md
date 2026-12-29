@@ -38,7 +38,9 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `getAnnotation`, `getAnnotations`, their `getDeclared` forms and `isAnnotationPresent` of `Class`, `Field`, `Method` and `Constructor`, from the annotations in the DEX file, with `@Inherited`. The annotation objects give their elements, the defaults included, and have `annotationType`, `equals`, `hashCode` and `toString`. Annotations of framework classes and members are refused.
 - `Class.isRecord`.
 - `Class.getSuperclass` of an app's classes and of every framework class dexrs knows.
-- `isSynthetic` of `Field`, `Method` and `Constructor`, and `Field.getGenericType`, `Class.getGenericSuperclass` and `getGenericInterfaces` where there is no generic signature. With one they are refused; `getGenericSuperclass` gave `null` for every class.
+- `isSynthetic` of `Field`, `Method` and `Constructor`.
+- Generic types: `Field.getGenericType`, `getGenericSuperclass` and `getGenericInterfaces` of `Class`, `getGenericReturnType` and `getGenericParameterTypes` of methods and constructors, and `getTypeParameters`, with `ParameterizedType`, `GenericArrayType`, `WildcardType` and `TypeVariable` objects as Android has them. `getGenericSuperclass` gave `null` and `getTypeParameters` an empty array for every class.
+- `Class.getTypeName` and `Class.getDeclaringClass`.
 - `android.util.JsonWriter`. `float` and `double` values are refused, as their text is everywhere.
 - `Bundle.clone`, `StatFs` of `/data` and shared storage, with the numbers native code gets from runidbg, and `PackageManager.checkPermission`.
 - `getClass()` of a `Charset`: `CharsetICU`, in the package it has on the device's Android version.
@@ -69,6 +71,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `getConstructor` and `getDeclaredConstructor` throw `NoSuchMethodException` for a constructor an app's class, an interface or an array does not have, and `Class.newInstance` throws `InstantiationException`. They were refused, or gave a constructor that does not exist.
 - `getConstructors` and `getDeclaredConstructors` of an app's class list its constructors. They gave an empty array.
 - `Class.getInterfaces` gives the interfaces a class declares, for an app's class in order. It gave an empty array for every class.
+- `Class.getEnclosingClass` gives the class a nested class is in. It gave `null` for every class.
+- The hash of a `Class` inside `Objects.hash`, `Arrays.hashCode` and similar is the one `Class.hashCode` gives. It was refused.
 - `Class.getModifiers` of an array class or a primitive has the bits ART gives it.
 - `getMethod`, `getField` and their `getDeclared` forms throw `NoSuchMethodException` or `NoSuchFieldException` for a member an app's class does not have. They were refused.
 - A missing member of a modelled class is in `missing_env`. The refusal only said "object for session".

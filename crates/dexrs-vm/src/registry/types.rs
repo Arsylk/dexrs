@@ -11,6 +11,7 @@ const CLONEABLE: &str = "Ljava/lang/Cloneable;";
 const COMPARABLE: &str = "Ljava/lang/Comparable;";
 const SERIALIZABLE: &str = "Ljava/io/Serializable;";
 const CLOSEABLE: &str = "Ljava/io/Closeable;";
+const TYPE: &str = "Ljava/lang/reflect/Type;";
 
 const fn row(
     desc: &'static str,
@@ -81,6 +82,44 @@ pub static TYPES: &[ClassDef] = &[
     iface("Ljava/io/Flushable;", &[]),
     iface("Ljava/lang/Runnable;", &[]),
     iface("Ljava/lang/reflect/InvocationHandler;", &[]),
+    iface("Ljava/lang/reflect/AnnotatedElement;", &[]),
+    iface(
+        "Ljava/lang/reflect/GenericDeclaration;",
+        &["Ljava/lang/reflect/AnnotatedElement;"],
+    ),
+    iface(TYPE, &[]),
+    iface("Ljava/lang/reflect/ParameterizedType;", &[TYPE]),
+    iface("Ljava/lang/reflect/GenericArrayType;", &[TYPE]),
+    iface("Ljava/lang/reflect/WildcardType;", &[TYPE]),
+    iface(
+        "Ljava/lang/reflect/TypeVariable;",
+        &[TYPE, "Ljava/lang/reflect/AnnotatedElement;"],
+    ),
+    class(
+        "Llibcore/reflect/ParameterizedTypeImpl;",
+        OBJECT,
+        &["Ljava/lang/reflect/ParameterizedType;"],
+    ),
+    class(
+        "Llibcore/reflect/GenericArrayTypeImpl;",
+        OBJECT,
+        &["Ljava/lang/reflect/GenericArrayType;"],
+    ),
+    class(
+        "Llibcore/reflect/WildcardTypeImpl;",
+        OBJECT,
+        &["Ljava/lang/reflect/WildcardType;"],
+    ),
+    class(
+        "Llibcore/reflect/TypeVariableImpl;",
+        OBJECT,
+        &["Ljava/lang/reflect/TypeVariable;"],
+    ),
+    class(
+        "Ljava/lang/Class;",
+        OBJECT,
+        &[SERIALIZABLE, "Ljava/lang/reflect/GenericDeclaration;", TYPE],
+    ),
     class(
         "Lcom/android/icu/charset/CharsetICU;",
         "Ljava/nio/charset/Charset;",

@@ -1703,6 +1703,11 @@ impl<'a> Evaluator<'a, '_> {
             (Some(a), Some(b)) => self.cx.program.is_subtype(a, b),
             // A type the program never names cannot be a supertype it declares.
             (Some(_), None) if !sup.starts_with('L') => dexrs_model::Subtype::No,
+            // A framework class no app can name, such as `libcore.reflect.TypeVariableImpl`, is
+            // no app's class.
+            (None, Some(b)) if self.is_program_class(b) && registry.get(sub).is_some() => {
+                dexrs_model::Subtype::No
+            }
             _ if !modelled => return refuse(Reason::Unmodelled, "subtype query"),
             _ => dexrs_model::Subtype::Unknown,
         };

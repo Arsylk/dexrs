@@ -476,6 +476,7 @@ impl Evaluator<'_, '_> {
                             | "getEnclosingMethod"
                             | "getEnclosingConstructor"
                             | "getEnclosingClass"
+                            | "getTypeName"
                             | "getDeclaredClasses"
                             | "getClasses"
                             | "getInterfaces"
@@ -608,7 +609,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// A new handle object.
-    fn handle(&mut self, handle: MemberHandle) -> EvalResult<Option<EvalValue>> {
+    pub(super) fn handle(&mut self, handle: MemberHandle) -> EvalResult<Option<EvalValue>> {
         let id = self.heap.alloc(Obj::Member {
             handle,
             accessible: false,
@@ -2057,7 +2058,7 @@ impl Evaluator<'_, '_> {
                     let c = Self::class_arg(args, 0)?;
                     self.charge(1)?;
                     if name == "getGenericSuperclass" {
-                        self.check_plain_supertypes(&c)?;
+                        return self.generic_superclass(&c).map(Some);
                     }
                     self.superclass_of(&c).map(Some)
                 })();
@@ -2069,30 +2070,40 @@ impl Evaluator<'_, '_> {
                     let c = Self::class_arg(args, 0)?;
                     self.charge(1)?;
                     if name == "getGenericInterfaces" {
-                        self.check_plain_supertypes(&c)?;
+                        return self.generic_interfaces(&c);
                     }
                     let list = self.interfaces_of(&c)?;
                     self.charge(list.len() as u64)?;
-                    let array = desc.strip_prefix("()").unwrap_or_default();
-                    jdk::new_array(self, array, ArrData::L(list))
+                    jdk::new_array(self, "[Ljava/lang/Class;", ArrData::L(list))
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }
             ("getTypeParameters", "()[Ljava/lang/reflect/TypeVariable;") => {
                 let res = (|| {
-                    let _ = Self::class_arg(args, 0)?;
+                    let c = Self::class_arg(args, 0)?;
                     self.charge(1)?;
-                    jdk::new_array(
-                        self,
-                        "[Ljava/lang/reflect/TypeVariable;",
-                        ArrData::L(Vec::new()),
-                    )
+                    self.class_type_parameters(&c)
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getEnclosingClass" | "getDeclaringClass", "()Ljava/lang/Class;") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    self.outer_class(&c, name == "getDeclaringClass").map(Some)
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getTypeName", "()Ljava/lang/String;") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    self.alloc_str(&type_name(&c)).map(Some)
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }
             ("getEnclosingMethod", "()Ljava/lang/reflect/Method;")
-            | ("getEnclosingConstructor", "()Ljava/lang/reflect/Constructor;")
-            | ("getEnclosingClass", "()Ljava/lang/Class;") => {
+            | ("getEnclosingConstructor", "()Ljava/lang/reflect/Constructor;") => {
                 let res = (|| {
                     let _ = Self::class_arg(args, 0)?;
                     self.charge(1)?;
@@ -2219,7 +2230,7 @@ impl Evaluator<'_, '_> {
 
     /// Sandbox-only member reflection on `java.lang.reflect.Field` / `Method` / `Constructor`
     /// for members not listed in the pure-fold JDK table (`Field.getDeclaringClass`,
-    /// `getModifiers` and `isSynthetic` of all three, `Field.set*`, typed primitive `Field.get*`, and the annotations).
+    /// `getModifiers` and `isSynthetic` of all three, `Field.set*`, typed primitive `Field.get*`, the generic types and the annotations).
     pub(crate) fn try_sandbox_member_reflection(
         &mut self,
         runtime: &str,
@@ -2274,14 +2285,32 @@ impl Evaluator<'_, '_> {
                     let MemberHandle::Field(f) = self.member_arg(args)?.0 else {
                         return refuse(Reason::Unmodelled, "getGenericType");
                     };
-                    let p = self.cx.program;
-                    let decl = f.id.and_then(|id| p.field_decl(id));
-                    if decl.is_none_or(|d| d.signature.is_some()) {
-                        return refuse(Reason::Reflection, "generic type of a field");
-                    }
-                    Ok(Some(EvalValue::Class(Rc::from(&*f.ty))))
+                    self.field_generic_type(&f).map(Some)
                 })()
             }
+            (
+                "Ljava/lang/reflect/Method;" | "Ljava/lang/reflect/Constructor;",
+                "getGenericParameterTypes",
+                "()[Ljava/lang/reflect/Type;",
+            )
+            | (
+                "Ljava/lang/reflect/Method;" | "Ljava/lang/reflect/Constructor;",
+                "getTypeParameters",
+                "()[Ljava/lang/reflect/TypeVariable;",
+            )
+            | (
+                "Ljava/lang/reflect/Method;",
+                "getGenericReturnType",
+                "()Ljava/lang/reflect/Type;",
+            ) => (|| {
+                self.charge(1)?;
+                let (MemberHandle::Method(m) | MemberHandle::Constructor(m)) =
+                    self.member_arg(args)?.0
+                else {
+                    return refuse(Reason::Unmodelled, "generic types of a method");
+                };
+                self.method_generic_types(&m, name)
+            })(),
             ("Ljava/lang/reflect/Field;", "setBoolean", "(Ljava/lang/Object;Z)V")
             | ("Ljava/lang/reflect/Field;", "setByte", "(Ljava/lang/Object;B)V")
             | ("Ljava/lang/reflect/Field;", "setShort", "(Ljava/lang/Object;S)V")
@@ -2353,7 +2382,7 @@ impl Evaluator<'_, '_> {
 
     /// `Class.getSuperclass()` of `class`: `null` for `Object`, an interface and a primitive
     /// class, `Object` for an array class.
-    fn superclass_of(&self, class: &str) -> EvalResult<EvalValue> {
+    pub(super) fn superclass_of(&self, class: &str) -> EvalResult<EvalValue> {
         const OBJECT: &str = "Ljava/lang/Object;";
         if class == OBJECT || class.len() == 1 {
             return Ok(EvalValue::Null);
@@ -2377,22 +2406,9 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// Refuses a class with a generic signature: the parameterized types of its supertypes are
-    /// not modelled. Without one, they are plain classes.
-    fn check_plain_supertypes(&self, class: &str) -> EvalResult<()> {
-        let p = self.cx.program;
-        let ty = p.symbols().lookup_type(class);
-        match ty.and_then(|t| p.class_decl(t)) {
-            Some(d) if d.signature.is_some() => {
-                refuse(Reason::Reflection, "generic supertypes of a class")
-            }
-            _ => Ok(()),
-        }
-    }
-
     /// `Class.getInterfaces()` of `class`: an app's in the order its DEX file lists them, a
     /// framework class's in that of the SDK stubs, which sort them by simple name.
-    fn interfaces_of(&self, class: &str) -> EvalResult<Vec<EvalValue>> {
+    pub(super) fn interfaces_of(&self, class: &str) -> EvalResult<Vec<EvalValue>> {
         let class_of = |desc: &str| EvalValue::Class(Rc::from(desc));
         if class.len() == 1 {
             return Ok(Vec::new());
@@ -2618,7 +2634,7 @@ impl Evaluator<'_, '_> {
 }
 
 /// `Class.getTypeName()` of a descriptor: `int[]`, `java.lang.String`.
-fn type_name(desc: &str) -> String {
+pub(super) fn type_name(desc: &str) -> String {
     let element = desc.trim_start_matches('[');
     let name = match element {
         "V" => "void",

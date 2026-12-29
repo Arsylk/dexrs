@@ -395,6 +395,7 @@ dependencies = [
  "dexrs-model",
  "dexrs-plugin",
  "dexrs-testkit",
+ "dexrs-types",
  "miniz_oxide",
  "sha2",
 ]

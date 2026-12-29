@@ -841,6 +841,9 @@ pub fn hash_code(host: &mut dyn Host, v: &EvalValue) -> EvalResult<i32> {
                 _ => refuse(Reason::Identity, "hashCode"),
             }
         }
+        EvalValue::Class(class) if host.is_sandbox() => {
+            Ok(crate::android_sandbox::sandbox_class_identity_hash(class))
+        }
         EvalValue::Opaque(_) => refuse(Reason::Opaque, "hashCode of opaque"),
         _ => refuse(Reason::Identity, "hashCode"),
     }

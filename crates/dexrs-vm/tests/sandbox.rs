@@ -16962,3 +16962,256 @@ fn members_and_interfaces_come_from_the_dex_file() {
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
+
+const GENERIC_SMALI: &str = r#".class public abstract Ltest/Generic;
+.super Ljava/util/ArrayList;
+.implements Ljava/lang/Comparable;
+.annotation system Ldalvik/annotation/Signature;
+    value = {
+        "<T:Ljava/lang/Number;:Ljava/lang/Comparable<",
+        "TT;>;>Ljava/util/ArrayList<TT;>;Ljava/lang/Comparable<[TT;>;"
+    }
+.end annotation
+
+.field urls:Ljava/util/Set;
+    .annotation system Ldalvik/annotation/Signature;
+        value = { "Ljava/util/Set<Ljava/lang/String;>;" }
+    .end annotation
+.end field
+.field entry:Ljava/util/Map$Entry;
+    .annotation system Ldalvik/annotation/Signature;
+        value = { "Ljava/util/Map$Entry<-TT;+[[I>;" }
+    .end annotation
+.end field
+
+.method abstract pick(Ljava/util/List;I)Ljava/lang/Object;
+    .annotation system Ldalvik/annotation/Signature;
+        value = { "<E:Ljava/lang/Object;>(Ljava/util/List<*>;I)TE;" }
+    .end annotation
+.end method
+"#;
+
+/// An app's own `Set<String>`, as gson has one.
+const OWN_TYPE_SMALI: &str = r".class public Ltest/OwnType;
+.super Ljava/lang/Object;
+.implements Ljava/lang/reflect/ParameterizedType;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public getRawType()Ljava/lang/reflect/Type;
+    .registers 2
+    const-class v0, Ljava/util/Set;
+    return-object v0
+.end method
+
+.method public getOwnerType()Ljava/lang/reflect/Type;
+    .registers 2
+    const/4 v0, 0x0
+    return-object v0
+.end method
+
+.method public getActualTypeArguments()[Ljava/lang/reflect/Type;
+    .registers 4
+    const/4 v0, 0x1
+    new-array v0, v0, [Ljava/lang/reflect/Type;
+    const/4 v1, 0x0
+    const-class v2, Ljava/lang/String;
+    aput-object v2, v0, v1
+    return-object v0
+.end method
+";
+
+const GENERIC_QUERIES_SMALI: &str = r#".class public Ltest/GenericQueries;
+.super Ljava/lang/Object;
+
+.method static line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    .registers 3
+    invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v0, "\n"
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method static list(Ljava/lang/StringBuilder;[Ljava/lang/Object;)V
+    .registers 3
+    invoke-static {p1}, Ljava/util/Arrays;->toString([Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v0
+    invoke-static {p0, v0}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method static flag(Ljava/lang/StringBuilder;Z)V
+    .registers 3
+    invoke-static {p1}, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+    move-result-object v0
+    invoke-static {p0, v0}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method static field(Ljava/lang/String;)Ljava/lang/reflect/ParameterizedType;
+    .registers 2
+    const-class v0, Ltest/Generic;
+    invoke-virtual {v0, p0}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/reflect/Field;->getGenericType()Ljava/lang/reflect/Type;
+    move-result-object v0
+    check-cast v0, Ljava/lang/reflect/ParameterizedType;
+    return-object v0
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 9
+    const/4 v7, 0x0
+    const/4 v6, 0x1
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+
+    const-string v1, "urls"
+    invoke-static {v1}, Ltest/GenericQueries;->field(Ljava/lang/String;)Ljava/lang/reflect/ParameterizedType;
+    move-result-object v1
+    invoke-static {v0, v1}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-interface {v1}, Ljava/lang/reflect/ParameterizedType;->getRawType()Ljava/lang/reflect/Type;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-interface {v1}, Ljava/lang/reflect/ParameterizedType;->getOwnerType()Ljava/lang/reflect/Type;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-interface {v1}, Ljava/lang/reflect/ParameterizedType;->getActualTypeArguments()[Ljava/lang/reflect/Type;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->list(Ljava/lang/StringBuilder;[Ljava/lang/Object;)V
+    instance-of v2, v1, Ljava/lang/Class;
+    invoke-static {v0, v2}, Ltest/GenericQueries;->flag(Ljava/lang/StringBuilder;Z)V
+    instance-of v2, v1, Ltest/OwnType;
+    invoke-static {v0, v2}, Ltest/GenericQueries;->flag(Ljava/lang/StringBuilder;Z)V
+    new-instance v2, Ltest/OwnType;
+    invoke-direct {v2}, Ltest/OwnType;-><init>()V
+    invoke-virtual {v1, v2}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->flag(Ljava/lang/StringBuilder;Z)V
+    const-string v2, "urls"
+    invoke-static {v2}, Ltest/GenericQueries;->field(Ljava/lang/String;)Ljava/lang/reflect/ParameterizedType;
+    move-result-object v2
+    invoke-virtual {v2}, Ljava/lang/Object;->hashCode()I
+    move-result v2
+    invoke-virtual {v1}, Ljava/lang/Object;->hashCode()I
+    move-result v3
+    sub-int/2addr v2, v3
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    const-string v1, "entry"
+    invoke-static {v1}, Ltest/GenericQueries;->field(Ljava/lang/String;)Ljava/lang/reflect/ParameterizedType;
+    move-result-object v1
+    invoke-interface {v1}, Ljava/lang/reflect/Type;->getTypeName()Ljava/lang/String;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-interface {v1}, Ljava/lang/reflect/ParameterizedType;->getOwnerType()Ljava/lang/reflect/Type;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-interface {v1}, Ljava/lang/reflect/ParameterizedType;->getActualTypeArguments()[Ljava/lang/reflect/Type;
+    move-result-object v1
+    aget-object v2, v1, v6
+    check-cast v2, Ljava/lang/reflect/WildcardType;
+    invoke-interface {v2}, Ljava/lang/reflect/WildcardType;->getLowerBounds()[Ljava/lang/reflect/Type;
+    move-result-object v3
+    invoke-static {v0, v3}, Ltest/GenericQueries;->list(Ljava/lang/StringBuilder;[Ljava/lang/Object;)V
+    invoke-interface {v2}, Ljava/lang/reflect/WildcardType;->getUpperBounds()[Ljava/lang/reflect/Type;
+    move-result-object v3
+    aget-object v3, v3, v7
+    check-cast v3, Ljava/lang/reflect/GenericArrayType;
+    invoke-interface {v3}, Ljava/lang/reflect/GenericArrayType;->getGenericComponentType()Ljava/lang/reflect/Type;
+    move-result-object v3
+    invoke-static {v0, v3}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    # The variable the field names is the one its class declares.
+    aget-object v2, v1, v7
+    check-cast v2, Ljava/lang/reflect/WildcardType;
+    invoke-interface {v2}, Ljava/lang/reflect/WildcardType;->getLowerBounds()[Ljava/lang/reflect/Type;
+    move-result-object v2
+    aget-object v2, v2, v7
+    check-cast v2, Ljava/lang/reflect/TypeVariable;
+    invoke-interface {v2}, Ljava/lang/reflect/TypeVariable;->getBounds()[Ljava/lang/reflect/Type;
+    move-result-object v3
+    invoke-static {v0, v3}, Ltest/GenericQueries;->list(Ljava/lang/StringBuilder;[Ljava/lang/Object;)V
+    invoke-interface {v2}, Ljava/lang/reflect/TypeVariable;->getGenericDeclaration()Ljava/lang/reflect/GenericDeclaration;
+    move-result-object v3
+    invoke-static {v0, v3}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-interface {v3}, Ljava/lang/reflect/GenericDeclaration;->getTypeParameters()[Ljava/lang/reflect/TypeVariable;
+    move-result-object v3
+    aget-object v3, v3, v7
+    invoke-virtual {v3, v2}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->flag(Ljava/lang/StringBuilder;Z)V
+
+    const-class v1, Ltest/Generic;
+    invoke-virtual {v1}, Ljava/lang/Class;->getGenericSuperclass()Ljava/lang/reflect/Type;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1}, Ljava/lang/Class;->getGenericInterfaces()[Ljava/lang/reflect/Type;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->list(Ljava/lang/StringBuilder;[Ljava/lang/Object;)V
+    # The class set has signatures too.
+    const-class v2, Ljava/util/Set;
+    invoke-virtual {v2}, Ljava/lang/Class;->getGenericInterfaces()[Ljava/lang/reflect/Type;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->list(Ljava/lang/StringBuilder;[Ljava/lang/Object;)V
+    const-class v2, [[Ljava/lang/String;
+    invoke-virtual {v2}, Ljava/lang/Class;->getTypeName()Ljava/lang/String;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    invoke-virtual {v1}, Ljava/lang/Class;->getDeclaredMethods()[Ljava/lang/reflect/Method;
+    move-result-object v1
+    aget-object v1, v1, v7
+    invoke-virtual {v1}, Ljava/lang/reflect/Method;->getGenericParameterTypes()[Ljava/lang/reflect/Type;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->list(Ljava/lang/StringBuilder;[Ljava/lang/Object;)V
+    invoke-virtual {v1}, Ljava/lang/reflect/Method;->getGenericReturnType()Ljava/lang/reflect/Type;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    check-cast v2, Ljava/lang/reflect/TypeVariable;
+    invoke-interface {v2}, Ljava/lang/reflect/TypeVariable;->getGenericDeclaration()Ljava/lang/reflect/GenericDeclaration;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/GenericQueries;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn generic_types_come_from_the_signatures() {
+    let sources = [
+        ("Generic.smali", GENERIC_SMALI),
+        ("OwnType.smali", OWN_TYPE_SMALI),
+        ("GenericQueries.smali", GENERIC_QUERIES_SMALI),
+    ];
+    let text = run_texts("Ltest/GenericQueries;", &sources);
+    let expected = [
+        "java.util.Set<java.lang.String>",
+        "interface java.util.Set",
+        "null",
+        "[class java.lang.String]",
+        "false",
+        "false",
+        "true",
+        "0java.util.Map$Entry<? super T, ? extends int[][]>",
+        "interface java.util.Map",
+        "[]",
+        "int[]",
+        "[class java.lang.Number, java.lang.Comparable<T>]",
+        "class test.Generic",
+        "true",
+        "java.util.ArrayList<T>",
+        "[java.lang.Comparable<T[]>]",
+        "[java.util.Collection<E>]",
+        "java.lang.String[][]",
+        "[java.util.List<?>, int]",
+        "E",
+        "abstract java.lang.Object test.Generic.pick(java.util.List,int)",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+}

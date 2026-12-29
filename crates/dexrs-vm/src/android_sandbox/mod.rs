@@ -183,6 +183,8 @@ pub(crate) enum AndroidObj {
     },
     /// An annotation reflection returned.
     Annotation(Rc<dexrs_model::ProgramAnnotation>),
+    /// A generic `java.lang.reflect.Type` reflection returned.
+    GenericType(Rc<crate::eval::GenericType>),
     /// Any class registered in [`crate::registry::ClassRegistry`].
     Native(crate::registry::NativeHandle),
     FileDescriptor {
@@ -1474,6 +1476,7 @@ impl Evaluator<'_, '_> {
         }
         let text = match aobj {
             AndroidObj::Annotation(a) => return Some(self.annotation_text(&a)),
+            AndroidObj::GenericType(g) => return Some(self.generic_type_text(&g)),
             AndroidObj::Uri(s) | AndroidObj::File(s) | AndroidObj::Path(s) | AndroidObj::Url(s) => {
                 s
             }
@@ -1520,6 +1523,9 @@ impl Evaluator<'_, '_> {
         }
         if let AndroidObj::Annotation(a) = &aobj {
             return Some(self.annotation_equals(a, other));
+        }
+        if let AndroidObj::GenericType(g) = &aobj {
+            return Some(self.generic_type_equals(g, other));
         }
         let other_id = match other {
             EvalValue::Ref(id) => *id,
@@ -1578,6 +1584,7 @@ impl Evaluator<'_, '_> {
         }
         let h = match aobj {
             AndroidObj::Annotation(a) => return Some(self.annotation_hash(&a)),
+            AndroidObj::GenericType(g) => return Some(self.generic_type_hash(&g)),
             AndroidObj::Signature(bytes) => java_bytes_hash_code(&bytes),
             AndroidObj::Uri(s) | AndroidObj::File(s) | AndroidObj::Path(s) | AndroidObj::Url(s) => {
                 let units: Vec<u16> = s.encode_utf16().collect();

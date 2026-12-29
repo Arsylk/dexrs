@@ -301,7 +301,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `Arrays.name(new Object[] {v})`, which goes into `v` if it is an array.
-    fn deep(&mut self, name: &str, ret: &str, v: EvalValue) -> EvalResult<EvalValue> {
+    pub(super) fn deep(&mut self, name: &str, ret: &str, v: EvalValue) -> EvalResult<EvalValue> {
         let array = self
             .heap
             .array("[Ljava/lang/Object;", ArrData::L(vec![v]))?;
