@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use dexrs_container::{Artifact, Bytes};
 use dexrs_json::JsonValue;
+use dexrs_plugin::EvalMetaValue;
 use dexrs_server::axml::{
     AxmlError, MAX_DEPTH, ManifestComponentKind, parse_axml, parse_manifest_from_artifact,
 };
@@ -43,10 +44,13 @@ const ANDROID_NS: &str = "http://schemas.android.com/apk/res/android";
 // Well-known android.R.attr IDs
 const ATTR_NAME: u32 = 0x0101_0003;
 const ATTR_PERMISSION: u32 = 0x0101_0006;
+const ATTR_ENABLED: u32 = 0x0101_000e;
 const ATTR_DEBUGGABLE: u32 = 0x0101_000f;
 const ATTR_EXPORTED: u32 = 0x0101_0010;
 const ATTR_PROCESS: u32 = 0x0101_0011;
 const ATTR_AUTHORITIES: u32 = 0x0101_001e;
+const ATTR_VALUE: u32 = 0x0101_0024;
+const ATTR_RESOURCE: u32 = 0x0101_0025;
 const ATTR_MIME_TYPE: u32 = 0x0101_0026;
 const ATTR_SCHEME: u32 = 0x0101_0027;
 const ATTR_HOST: u32 = 0x0101_0028;
@@ -872,6 +876,70 @@ fn provider_implicit_exported_on_legacy_sdk_and_late_uses_sdk() {
     assert_eq!(manifest.components.len(), 1);
     assert_eq!(manifest.components[0].exported, None);
     assert!(manifest.components[0].effective_exported);
+}
+
+#[test]
+fn meta_data_of_the_application_and_its_components() {
+    let mut b = AxmlBuilder::new(PoolEncoding::Utf8);
+    let a_name = b.add_res_attr("name", ATTR_NAME);
+    let a_enabled = b.add_res_attr("enabled", ATTR_ENABLED);
+    let a_value = b.add_res_attr("value", ATTR_VALUE);
+    let a_resource = b.add_res_attr("resource", ATTR_RESOURCE);
+    let s_ns = b.add_str(ANDROID_NS);
+    let t_manifest = b.add_str("manifest");
+    let a_package = b.add_str("package");
+    let v_pkg = b.add_str("com.acme.meta");
+    let t_app = b.add_str("application");
+    let t_service = b.add_str("service");
+    let t_meta = b.add_str("meta-data");
+    let v_service = b.add_str(".Discovery");
+    let v_text = b.add_str("text");
+
+    b.start_elem(
+        NO_INDEX,
+        t_manifest,
+        &[attr_str(NO_INDEX, a_package, v_pkg)],
+    );
+    b.start_elem(NO_INDEX, t_app, &[]);
+    let meta = |b: &mut AxmlBuilder, value: Option<AttrSpec>| {
+        let mut attrs = vec![attr_str(s_ns, a_name, v_text)];
+        attrs.extend(value);
+        b.start_elem(NO_INDEX, t_meta, &attrs);
+        b.end_elem(NO_INDEX, t_meta);
+    };
+    meta(&mut b, Some(attr_bool(s_ns, a_value, true)));
+    b.start_elem(
+        NO_INDEX,
+        t_service,
+        &[
+            attr_str(s_ns, a_name, v_service),
+            attr_ref(s_ns, a_enabled, 0x7f05_0001),
+        ],
+    );
+    meta(&mut b, Some(attr_str(s_ns, a_value, v_text)));
+    meta(&mut b, Some(attr_int(s_ns, a_value, -7)));
+    meta(&mut b, Some(attr_ref(s_ns, a_value, 0x7f03_0001)));
+    meta(&mut b, Some(attr_ref(s_ns, a_resource, 0x7f03_0002)));
+    meta(&mut b, None);
+    b.end_elem(NO_INDEX, t_service);
+    b.end_elem(NO_INDEX, t_app);
+    b.end_elem(NO_INDEX, t_manifest);
+
+    let manifest = parse_axml(&b.build()).unwrap();
+    let text = || "text".to_owned();
+    assert_eq!(manifest.meta_data, [(text(), EvalMetaValue::Bool(true))]);
+    let service = &manifest.eval_components()[0];
+    assert_eq!(service.name, "com.acme.meta.Discovery");
+    assert_eq!(service.enabled, EvalMetaValue::Resource(0x7f05_0001));
+    assert_eq!(
+        service.meta_data,
+        [
+            (text(), EvalMetaValue::Text(text())),
+            (text(), EvalMetaValue::Int(-7)),
+            (text(), EvalMetaValue::Resource(0x7f03_0001)),
+            (text(), EvalMetaValue::Int(0x7f03_0002)),
+        ]
+    );
 }
 
 #[test]

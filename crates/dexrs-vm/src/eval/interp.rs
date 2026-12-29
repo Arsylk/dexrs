@@ -1637,7 +1637,7 @@ impl<'a> Evaluator<'a, '_> {
     /// class and its JDK supertypes are; a program type, a box, an array type and the final
     /// classes the evaluator models are not (a modelled JDK class extends no program class
     /// and implements no program interface); any other framework type refuses.
-    fn jdk_instance_of(&self, class: &str, t: &str) -> EvalResult<bool> {
+    pub(super) fn jdk_instance_of(&self, class: &str, t: &str) -> EvalResult<bool> {
         if class == t || jdk::is_jdk_supertype(class, t) {
             return Ok(true);
         }
@@ -1684,7 +1684,7 @@ impl<'a> Evaluator<'a, '_> {
 
     /// Whether program class `sub` is a subtype of `sup` (descriptors), by the program's
     /// hierarchy.
-    fn subtype(&self, sub: &str, sup: &str) -> EvalResult<bool> {
+    pub(super) fn subtype(&self, sub: &str, sup: &str) -> EvalResult<bool> {
         if sub == sup {
             return Ok(true);
         }
@@ -1715,7 +1715,7 @@ impl<'a> Evaluator<'a, '_> {
     }
 
     /// Whether array type `have` is a subtype of `want`.
-    fn array_subtype(&self, have: &str, want: &str) -> EvalResult<bool> {
+    pub(super) fn array_subtype(&self, have: &str, want: &str) -> EvalResult<bool> {
         if have == want || matches!(want, "Ljava/lang/Cloneable;" | "Ljava/io/Serializable;") {
             return Ok(true);
         }

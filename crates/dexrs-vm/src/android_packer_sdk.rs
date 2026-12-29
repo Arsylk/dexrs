@@ -1133,10 +1133,11 @@ impl Evaluator<'_, '_> {
                 }
                 ("metaData", "Landroid/os/Bundle;" | "Ljava/lang/Object;") => {
                     self.charge(1)?;
-                    let b = self.alloc_android_obj(
-                        "Landroid/os/Bundle;",
-                        AndroidObj::Bundle(BTreeMap::new()),
-                    )?;
+                    let entries = self.sandbox.as_ref().and_then(|sb| sb.apk_ctx).map_or_else(
+                        Vec::new,
+                        dexrs_plugin::EvalApkContext::application_meta_data,
+                    );
+                    let b = self.meta_bundle(entries)?;
                     self.put_packer_obj_field(obj_id, "metaData", b.clone())?;
                     Ok(Some(b))
                 }
@@ -2668,6 +2669,12 @@ impl Evaluator<'_, '_> {
                     self.build_sandbox_application_info(&req_pkg).map(Some)
                 })())
             }
+            ("getServiceInfo" | "getActivityInfo" | "getReceiverInfo" | "getProviderInfo", _)
+                if desc.starts_with("(Landroid/content/ComponentName;") =>
+            {
+                let (component, flags) = (args.get(1)?.clone(), args.get(2)?.clone());
+                Some(self.component_info(name, &component, &flags))
+            }
             ("setComponentEnabledSetting", "(Landroid/content/ComponentName;II)V") => {
                 Some(self.charge(1).map(|()| None))
             }
@@ -2737,6 +2744,29 @@ impl Evaluator<'_, '_> {
                 certs,
             },
         )
+    }
+
+    /// The package and class of a `ComponentName`.
+    pub(crate) fn component_name_of(&self, v: &EvalValue) -> Option<(String, String)> {
+        match self.android_obj(v)? {
+            AndroidObj::Packer(PackerObj::ComponentName { pkg, cls }) => {
+                Some((pkg.clone(), cls.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value of a `PackageManager.ComponentInfoFlags` and the like.
+    pub(crate) fn package_manager_flags(&self, v: &EvalValue) -> Option<i64> {
+        match self.android_obj(v)? {
+            AndroidObj::Packer(PackerObj::PmFlags(flags)) => Some(*flags),
+            _ => None,
+        }
+    }
+
+    /// The `ApplicationInfo` of this app.
+    pub(crate) fn app_info_of(&mut self, package: &str) -> EvalResult<EvalValue> {
+        self.build_sandbox_application_info(package)
     }
 
     fn build_sandbox_application_info(&mut self, req_pkg: &str) -> EvalResult<EvalValue> {
@@ -3015,6 +3045,8 @@ impl Evaluator<'_, '_> {
             | "Landroid/os/PowerManager;"
             | "Landroid/app/NotificationManager;"
             | "Landroid/app/admin/DevicePolicyManager;"
+            | "Landroid/os/UserManager;"
+            | "Landroid/app/LocaleManager;"
             | "Landroid/view/accessibility/AccessibilityManager;" => class,
             _ => runtime_cls.as_deref().unwrap_or(class),
         };
@@ -3066,6 +3098,24 @@ impl Evaluator<'_, '_> {
                     _ => return None,
                 };
                 Some(self.charge(1).map(|()| Some(EvalValue::boolean(on))))
+            }
+            // The phone's only user, who has unlocked it since it started.
+            "Landroid/os/UserManager;" => {
+                let yes = match (name, desc) {
+                    ("isUserUnlocked" | "isSystemUser", "()Z") => true,
+                    ("isManagedProfile" | "isDemoUser" | "isUserAGoat", "()Z") => false,
+                    _ => return None,
+                };
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(yes))))
+            }
+            // The user picked no language for a single app.
+            "Landroid/app/LocaleManager;" => {
+                let list = match (name, desc) {
+                    ("getApplicationLocales", "()Landroid/os/LocaleList;") => "getEmptyLocaleList",
+                    ("getSystemLocales", "()Landroid/os/LocaleList;") => "getDefault",
+                    _ => return None,
+                };
+                Some(self.locale_list(list))
             }
             // A personal phone: no device admin and no owner, and an encrypted `/data`.
             "Landroid/app/admin/DevicePolicyManager;" => {

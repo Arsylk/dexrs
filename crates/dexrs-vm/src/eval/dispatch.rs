@@ -2049,6 +2049,8 @@ impl Evaluator<'_, '_> {
         let mut candidates: Vec<(TypeId, MethodId, AccessFlags)> = Vec::new();
         let mut reached = false;
         let mut framework = None;
+        // The interfaces of the classes walked, for a default method.
+        let mut interfaces: Vec<TypeId> = Vec::new();
         for c in std::iter::once(start)
             .chain(p.superclass_chain(start))
             .take(4096)
@@ -2076,8 +2078,9 @@ impl Evaluator<'_, '_> {
                         candidates.push((c, md.id, md.access));
                     }
                 }
+                None if self.is_sandbox() => interfaces.extend(cd.interfaces.iter()),
                 None if candidates.is_empty() => {
-                    // A default method of the class's interfaces: not modelled.
+                    // A default method of the class's interfaces: folding does not model it.
                     if let Some((n, pr)) = lookup {
                         let (has, visited) = self.has_default(&cd.interfaces, n, pr);
                         cost += visited;
@@ -2143,6 +2146,11 @@ impl Evaluator<'_, '_> {
             }
             (None, Some(def), true) => Ok(Selected::Program(def)),
             (None, None, true) => Ok(Selected::Framework(Rc::from(self.desc(target.class)))),
+            (None, ..) if target.interface && !interfaces.is_empty() => {
+                let (out, visited) = self.default_method(&interfaces, target, framework, lookup);
+                cost += visited;
+                out
+            }
             (None, ..) => match framework {
                 Some(f) if !target.interface => Ok(Selected::Framework(Rc::from(self.desc(f)))),
                 _ => refuse(
@@ -2204,8 +2212,63 @@ impl Evaluator<'_, '_> {
         Ok(Some(self.run_selected(selected, args, names)))
     }
 
-    /// Whether program interface `i` (or a superinterface) declares a non-abstract method
-    /// `name` with `proto`.
+    /// The default method a call of interface method `target` runs on a class that implements
+    /// `interfaces` and has no method of its own for it: the one maximally specific method of
+    /// the superinterfaces, if it has a body (JVMS §5.4.6 step 3). Also the interfaces visited.
+    fn default_method(
+        &self,
+        interfaces: &[TypeId],
+        target: &Target,
+        framework: Option<TypeId>,
+        lookup: Option<(dexrs_model::StringId, dexrs_model::ProtoId)>,
+    ) -> (EvalResult<Selected>, u64) {
+        let p = self.cx.program;
+        let s = p.symbols();
+        let mut work = interfaces.to_vec();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut declared: Vec<(TypeId, MethodId, AccessFlags)> = Vec::new();
+        while let Some(t) = work.pop() {
+            if seen.len() >= 512 {
+                return (refuse(Reason::Depth, "superinterfaces"), 512);
+            }
+            let Some(cd) = p.class(t).filter(|_| seen.insert(t)) else {
+                continue;
+            };
+            let md = lookup
+                .and_then(|(n, pr)| s.find_method(t, n, pr))
+                .and_then(|id| p.method_def(id))
+                .filter(|(def, _)| def.ty == t)
+                .and_then(|(def, i)| def.methods.get(i))
+                .filter(|md| !md.access.is_static() && !md.access.is_private());
+            declared.extend(md.map(|md| (t, md.id, md.access)));
+            work.extend(cd.interfaces.iter().copied());
+        }
+        let below = |a, b| a != b && matches!(p.is_subtype(a, b), dexrs_model::Subtype::Yes);
+        let mut specific = declared
+            .iter()
+            .filter(|(t, ..)| !declared.iter().any(|(other, ..)| below(*other, *t)))
+            .filter(|(.., access)| !access.is_abstract());
+        let out = match (specific.next(), specific.next()) {
+            (Some(&(t, id, _)), None) if t == target.class || below(t, target.class) => {
+                // A framework superclass may have the method, which would win.
+                if framework.is_none_or(|f| f == p.object_type()) {
+                    Ok(Selected::Program(id))
+                } else {
+                    refuse(
+                        Reason::Unmodelled,
+                        "default method below a framework superclass",
+                    )
+                }
+            }
+            (Some(_), _) => refuse(Reason::Unmodelled, "conflicting default methods"),
+            (None, _) => refuse(
+                Reason::Unmodelled,
+                "interface method without a class implementation",
+            ),
+        };
+        (out, seen.len() as u64)
+    }
+
     /// Whether program interface one of `interfaces` (or a superinterface) declares a
     /// non-abstract method `name` with `proto`, and the interfaces visited.
     fn has_default(
@@ -2562,7 +2625,9 @@ impl Evaluator<'_, '_> {
         match self.select(key, |_| Ok(object))? {
             Selected::Program(def) => {
                 let (access, has_code) = self.def_flags(def)?;
-                self.interpret(def, access, has_code, args)
+                // The framework method that asks goes on with the result, so it cannot leave
+                // the call to the scheduler.
+                self.without_trampoline(|ev| ev.interpret(def, access, has_code, args))
                     .map(Override::Returned)
             }
             Selected::Framework(_) => Ok(Override::Inherited),

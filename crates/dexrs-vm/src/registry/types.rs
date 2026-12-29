@@ -291,7 +291,6 @@ pub static TYPES: &[ClassDef] = &[
         "Landroid/content/pm/PackageItemInfo;",
         &[PARCELABLE],
     ),
-    class("Landroid/content/pm/ServiceInfo;", OBJECT, &[PARCELABLE]),
     class("Landroid/content/pm/SigningInfo;", OBJECT, &[PARCELABLE]),
     new("Landroid/content/pm/Signature;", OBJECT, &[PARCELABLE]),
     iface(

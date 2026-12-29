@@ -72,12 +72,12 @@ pub use apk_cert::{extract_apk_sig_block_certs, extract_pkcs7_certs};
 pub use error::{Error, Result};
 pub use eval::{
     DEFAULT_EVAL_TRACE_LIMIT, EvalApkContext, EvalArtifact, EvalArtifactKind, EvalCallerOverride,
-    EvalCapturedEvent, EvalDexSource, EvalEventKind, EvalHttpMock, EvalMethodOverride,
-    EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay, EvalPresetBundle, EvalReport, EvalRequest,
-    EvalResourceEntry, EvalResponse, EvalService, EvalSessionCallRequest, EvalSessionCloseResult,
-    EvalSessionOpenResult, EvalSetupCall, EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire,
-    JdkSession, KNOWN_EVAL_PRESETS, NativeCallLog, SessionCall, SessionReply, SessionValue,
-    VfsSeedList, expand_eval_presets,
+    EvalCapturedEvent, EvalDexSource, EvalEventKind, EvalHttpMock, EvalManifestComponent,
+    EvalMetaValue, EvalMethodOverride, EvalMissingEnv, EvalMock, EvalOptions, EvalOverlay,
+    EvalPresetBundle, EvalReport, EvalRequest, EvalResourceEntry, EvalResponse, EvalService,
+    EvalSessionCallRequest, EvalSessionCloseResult, EvalSessionOpenResult, EvalSetupCall,
+    EvalStaticChange, EvalStatus, EvalTraceEntry, EvalWire, JdkSession, KNOWN_EVAL_PRESETS,
+    NativeCallLog, SessionCall, SessionReply, SessionValue, VfsSeedList, expand_eval_presets,
 };
 pub use jdk::{JdkFailure, JdkIdentity, JdkOracle, JdkReply, JdkRequest};
 pub use naming::{Accessor, LocalNameProvider, NameProvider, NameView};

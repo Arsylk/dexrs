@@ -12939,6 +12939,18 @@ impl EvalApkContext for ServerApkContext {
         self.manifest.as_ref().and_then(|m| m.min_sdk)
     }
 
+    fn manifest_components(&self) -> Vec<dexrs_plugin::EvalManifestComponent> {
+        self.manifest
+            .as_ref()
+            .map_or_else(Vec::new, AndroidManifest::eval_components)
+    }
+
+    fn application_meta_data(&self) -> Vec<(String, dexrs_plugin::EvalMetaValue)> {
+        self.manifest
+            .as_ref()
+            .map_or_else(Vec::new, |m| m.meta_data.clone())
+    }
+
     fn extract_native_libs(&self) -> Option<bool> {
         self.manifest.as_ref().and_then(|m| m.extract_native_libs)
     }

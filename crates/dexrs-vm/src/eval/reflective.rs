@@ -511,6 +511,32 @@ impl Evaluator<'_, '_> {
                 let b = self.instance_of(o, &class)?;
                 Ok(Some(EvalValue::I32(i32::from(b))))
             }
+            ("Ljava/lang/Class;", "isAssignableFrom") if self.is_sandbox() => {
+                if args.get(1).is_some_and(EvalValue::is_null) {
+                    return self.throw_java("Ljava/lang/NullPointerException;", None);
+                }
+                let (sup, sub) = (Self::class_arg(args, 0)?, Self::class_arg(args, 1)?);
+                let yes = if sup == sub {
+                    true
+                } else if sup.len() == 1 || sub.len() == 1 {
+                    false
+                } else if &*sup == "Ljava/lang/Object;" {
+                    true
+                } else if sub.starts_with('[') {
+                    self.array_subtype(&sub, &sup)?
+                } else if self
+                    .cx
+                    .program
+                    .symbols()
+                    .lookup_type(&sub)
+                    .is_some_and(|ty| self.is_program_class(ty))
+                {
+                    self.subtype(&sub, &sup)?
+                } else {
+                    self.jdk_instance_of(&sub, &sup)?
+                };
+                Ok(Some(EvalValue::boolean(yes)))
+            }
             _ => refuse(Reason::Reflection, row.name),
         }
     }

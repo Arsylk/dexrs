@@ -802,6 +802,8 @@ struct DirApkContext<'a> {
     version_name: Option<String>,
     min_sdk: Option<u32>,
     extract_native_libs: Option<bool>,
+    components: Vec<dexrs_plugin::EvalManifestComponent>,
+    meta_data: Vec<(String, dexrs_plugin::EvalMetaValue)>,
     #[cfg(feature = "server")]
     resources: Option<dexrs_server::ResourceTable>,
 }
@@ -845,6 +847,10 @@ impl<'a> DirApkContext<'a> {
                 version_name,
                 min_sdk,
                 extract_native_libs,
+                components: manifest
+                    .as_ref()
+                    .map_or_else(Vec::new, dexrs_server::AndroidManifest::eval_components),
+                meta_data: manifest.map_or_else(Vec::new, |m| m.meta_data),
                 resources,
             }
         }
@@ -858,6 +864,8 @@ impl<'a> DirApkContext<'a> {
                 version_name: None,
                 min_sdk: None,
                 extract_native_libs: None,
+                components: Vec::new(),
+                meta_data: Vec::new(),
             }
         }
     }
@@ -924,6 +932,14 @@ impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
 
     fn min_sdk(&self) -> Option<u32> {
         self.min_sdk
+    }
+
+    fn manifest_components(&self) -> Vec<dexrs_plugin::EvalManifestComponent> {
+        self.components.clone()
+    }
+
+    fn application_meta_data(&self) -> Vec<(String, dexrs_plugin::EvalMetaValue)> {
+        self.meta_data.clone()
     }
 
     fn extract_native_libs(&self) -> Option<bool> {
@@ -1153,6 +1169,20 @@ impl dexrs_plugin::EvalApkContext for CliApkContext<'_> {
             Self::Dir(c) => c.min_sdk(),
         }
     }
+    fn manifest_components(&self) -> Vec<dexrs_plugin::EvalManifestComponent> {
+        match self {
+            Self::File(c) => c.manifest_components(),
+            Self::Dir(c) => c.manifest_components(),
+        }
+    }
+
+    fn application_meta_data(&self) -> Vec<(String, dexrs_plugin::EvalMetaValue)> {
+        match self {
+            Self::File(c) => c.application_meta_data(),
+            Self::Dir(c) => c.application_meta_data(),
+        }
+    }
+
     fn extract_native_libs(&self) -> Option<bool> {
         match self {
             Self::File(c) => c.extract_native_libs(),
@@ -1249,6 +1279,8 @@ pub struct ArtifactApkContext<'a> {
     version_name: Option<String>,
     min_sdk: Option<u32>,
     extract_native_libs: Option<bool>,
+    components: Vec<dexrs_plugin::EvalManifestComponent>,
+    meta_data: Vec<(String, dexrs_plugin::EvalMetaValue)>,
     signing_certs: std::sync::OnceLock<Vec<Vec<u8>>>,
     #[cfg(feature = "server")]
     resources: Option<dexrs_server::ResourceTable>,
@@ -1282,6 +1314,10 @@ impl<'a> ArtifactApkContext<'a> {
                 version_name,
                 min_sdk,
                 extract_native_libs,
+                components: manifest
+                    .as_ref()
+                    .map_or_else(Vec::new, dexrs_server::AndroidManifest::eval_components),
+                meta_data: manifest.map_or_else(Vec::new, |m| m.meta_data),
                 signing_certs: std::sync::OnceLock::new(),
                 resources,
             }
@@ -1295,6 +1331,8 @@ impl<'a> ArtifactApkContext<'a> {
                 version_name: None,
                 min_sdk: None,
                 extract_native_libs: None,
+                components: Vec::new(),
+                meta_data: Vec::new(),
                 signing_certs: std::sync::OnceLock::new(),
             }
         }
@@ -1382,6 +1420,14 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
 
     fn min_sdk(&self) -> Option<u32> {
         self.min_sdk
+    }
+
+    fn manifest_components(&self) -> Vec<dexrs_plugin::EvalManifestComponent> {
+        self.components.clone()
+    }
+
+    fn application_meta_data(&self) -> Vec<(String, dexrs_plugin::EvalMetaValue)> {
+        self.meta_data.clone()
     }
 
     fn extract_native_libs(&self) -> Option<bool> {

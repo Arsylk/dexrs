@@ -1483,6 +1483,25 @@ impl Evaluator<'_, '_> {
                 Some((|| {
                     self.charge(1)?;
                     if let Some(key) = self.read_str_opt(&key_arg)? {
+                        // As on a device, so that `get` gives an object of the right class.
+                        let kind = match name {
+                            "putInt" => Some(BoxKind::Int),
+                            "putLong" => Some(BoxKind::Long),
+                            "putBoolean" => Some(BoxKind::Boolean),
+                            "putFloat" => Some(BoxKind::Float),
+                            "putDouble" => Some(BoxKind::Double),
+                            _ => None,
+                        };
+                        let bits = match val_arg {
+                            EvalValue::I32(n) if name == "putFloat" => Some(i64::from(n as u32)),
+                            EvalValue::I32(n) => Some(i64::from(n)),
+                            EvalValue::I64(n) => Some(n),
+                            _ => None,
+                        };
+                        let val_arg = match kind.zip(bits) {
+                            Some((k, n)) => EvalValue::Ref(self.heap.alloc(Obj::Boxed(k, n))?),
+                            None => val_arg,
+                        };
                         if let Some(AndroidObj::Bundle(map)) = self
                             .sandbox
                             .as_mut()
@@ -1517,7 +1536,7 @@ impl Evaluator<'_, '_> {
                 Some((|| {
                     self.charge(1)?;
                     Ok(Some(
-                        self.bundle_lookup(recv_id, &key_arg)?
+                        self.bundle_string(recv_id, &key_arg)?
                             .unwrap_or(EvalValue::Null),
                     ))
                 })())
@@ -1527,7 +1546,7 @@ impl Evaluator<'_, '_> {
                 let def = args.get(2)?.clone();
                 Some((|| {
                     self.charge(1)?;
-                    Ok(Some(self.bundle_lookup(recv_id, &key_arg)?.unwrap_or(def)))
+                    Ok(Some(self.bundle_string(recv_id, &key_arg)?.unwrap_or(def)))
                 })())
             }
             ("getInt", "(Ljava/lang/String;)I") => {
@@ -1654,10 +1673,13 @@ impl Evaluator<'_, '_> {
                 let key_arg = args.get(1)?.clone();
                 Some((|| {
                     self.charge(1)?;
-                    Ok(Some(
-                        self.bundle_lookup(recv_id, &key_arg)?
-                            .unwrap_or(EvalValue::Null),
-                    ))
+                    match self.bundle_object(recv_id, &key_arg)? {
+                        // An intent's extra, whose type is not known any more.
+                        Some(EvalValue::I32(_) | EvalValue::I64(_)) => {
+                            refuse(Reason::Unmodelled, "Bundle.get of an Intent's number")
+                        }
+                        value => Ok(Some(value.unwrap_or(EvalValue::Null))),
+                    }
                 })())
             }
             ("containsKey", "(Ljava/lang/String;)Z") => {
@@ -1711,11 +1733,50 @@ impl Evaluator<'_, '_> {
                 };
                 Ok(Some(EvalValue::boolean(empty)))
             })()),
+            ("keySet", "()Ljava/util/Set;") => Some((|| {
+                self.charge(1)?;
+                let keys = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::Bundle(map)) => map.keys().cloned().collect(),
+                    _ => Vec::new(),
+                };
+                self.bundle_keys(keys).map(Some)
+            })()),
             _ => None,
         }
     }
 
+    /// The value of a key for `getInt` and the like, without its box.
     pub(super) fn bundle_lookup(
+        &mut self,
+        recv_id: ObjId,
+        key_arg: &EvalValue,
+    ) -> EvalResult<Option<EvalValue>> {
+        let value = self.bundle_object(recv_id, key_arg)?;
+        Ok(value.map(|v| self.without_box(v)))
+    }
+
+    fn without_box(&self, value: EvalValue) -> EvalValue {
+        match &value {
+            EvalValue::Ref(id) => match self.heap.get(*id) {
+                Some(Obj::Boxed(BoxKind::Long | BoxKind::Double, bits)) => EvalValue::I64(*bits),
+                Some(Obj::Boxed(_, bits)) => EvalValue::I32(*bits as i32),
+                _ => value,
+            },
+            _ => value,
+        }
+    }
+
+    /// `getString`, which takes a value of another type for a missing one.
+    fn bundle_string(
+        &mut self,
+        recv_id: ObjId,
+        key_arg: &EvalValue,
+    ) -> EvalResult<Option<EvalValue>> {
+        let value = self.bundle_object(recv_id, key_arg)?;
+        Ok(value.filter(|v| matches!(self.heap.str_of(v), Ok(Some(_)))))
+    }
+
+    fn bundle_object(
         &mut self,
         recv_id: ObjId,
         key_arg: &EvalValue,
@@ -2035,10 +2096,11 @@ impl Evaluator<'_, '_> {
         let Some(key) = self.read_str_opt(key_arg)? else {
             return Ok(None);
         };
-        Ok(match self.android_obj_by_id(recv_id) {
+        let value = match self.android_obj_by_id(recv_id) {
             Some(AndroidObj::Intent { extras, .. }) => extras.get(&key).cloned(),
             _ => None,
-        })
+        };
+        Ok(value.map(|v| self.without_box(v)))
     }
 
     // =========================================================================

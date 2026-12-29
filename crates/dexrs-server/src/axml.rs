@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use dexrs_container::{Artifact, ZipEntry, ZipLimits};
 use dexrs_json::JsonValue;
+use dexrs_plugin::{EvalManifestComponent, EvalMetaValue};
 
 /// Maximum input size accepted by [`parse_axml`] (128 MiB). Droppers pad the manifest with
 /// 55 to 65 MB chunks of an unknown type, which the platform (and this parser) skips.
@@ -63,15 +64,20 @@ const TYPE_FLOAT: u8 = 0x04;
 const TYPE_INT_DEC: u8 = 0x10;
 const TYPE_INT_HEX: u8 = 0x11;
 const TYPE_INT_BOOLEAN: u8 = 0x12;
+/// The last of the integer types, which end with the colours.
+const TYPE_LAST_INT: u8 = 0x1f;
 
 // Well-known `android.R.attr` resource IDs.
 const ATTR_LABEL: u32 = 0x0101_0001;
 const ATTR_NAME: u32 = 0x0101_0003;
 const ATTR_PERMISSION: u32 = 0x0101_0006;
+const ATTR_ENABLED: u32 = 0x0101_000e;
 const ATTR_DEBUGGABLE: u32 = 0x0101_000f;
 const ATTR_EXPORTED: u32 = 0x0101_0010;
 const ATTR_PROCESS: u32 = 0x0101_0011;
 const ATTR_AUTHORITIES: u32 = 0x0101_001e;
+const ATTR_VALUE: u32 = 0x0101_0024;
+const ATTR_RESOURCE: u32 = 0x0101_0025;
 const ATTR_MIME_TYPE: u32 = 0x0101_0026;
 const ATTR_SCHEME: u32 = 0x0101_0027;
 const ATTR_HOST: u32 = 0x0101_0028;
@@ -323,6 +329,8 @@ pub struct ManifestComponent {
     pub exported: Option<bool>,
     /// Effective exported state following Android's default-exported semantics.
     pub effective_exported: bool,
+    /// `android:enabled`: a boolean, or the resource that holds it.
+    pub enabled: EvalMetaValue,
     /// Required caller permission (`android:permission`), if declared.
     pub permission: Option<Box<str>>,
     /// Dedicated process name (`android:process`), if declared.
@@ -331,6 +339,8 @@ pub struct ManifestComponent {
     pub authorities: Option<Box<str>>,
     /// Child `<intent-filter>` declarations.
     pub intent_filters: Vec<IntentFilter>,
+    /// Child `<meta-data>` declarations, by name.
+    pub meta_data: Vec<(String, EvalMetaValue)>,
 }
 
 impl ManifestComponent {
@@ -395,11 +405,30 @@ pub struct AndroidManifest {
     pub declared_permissions: Vec<Box<str>>,
     /// Application components declared inside `<application>`.
     pub components: Vec<ManifestComponent>,
+    /// The `<meta-data>` of `<application>`, by name.
+    pub meta_data: Vec<(String, EvalMetaValue)>,
     /// Non-fatal anomalies observed while parsing (e.g. stripped attribute names recovered via resource IDs).
     pub anomalies: Vec<Box<str>>,
 }
 
 impl AndroidManifest {
+    /// The components as the evaluator takes them.
+    pub fn eval_components(&self) -> Vec<EvalManifestComponent> {
+        self.components
+            .iter()
+            .map(|c| EvalManifestComponent {
+                kind: c.kind.as_str(),
+                name: c.name.to_string(),
+                exported: c.effective_exported,
+                enabled: c.enabled.clone(),
+                permission: c.permission.as_deref().map(str::to_owned),
+                process: c.process.as_deref().map(str::to_owned),
+                authorities: c.authorities.as_deref().map(str::to_owned),
+                meta_data: c.meta_data.clone(),
+            })
+            .collect()
+    }
+
     /// Returns activities (including `<activity-alias>`) with an `<intent-filter>`
     /// containing both `android.intent.action.MAIN` and `android.intent.category.LAUNCHER`.
     pub fn launcher_activities(&self) -> Vec<&ManifestComponent> {
@@ -1096,6 +1125,9 @@ enum KnownAttr {
     UsesCleartextTraffic,
     NetworkSecurityConfig,
     ExtractNativeLibs,
+    Enabled,
+    Value,
+    Resource,
 }
 
 impl KnownAttr {
@@ -1106,8 +1138,11 @@ impl KnownAttr {
             ATTR_PERMISSION => Some(Self::Permission),
             ATTR_DEBUGGABLE => Some(Self::Debuggable),
             ATTR_EXPORTED => Some(Self::Exported),
+            ATTR_ENABLED => Some(Self::Enabled),
             ATTR_PROCESS => Some(Self::Process),
             ATTR_AUTHORITIES => Some(Self::Authorities),
+            ATTR_VALUE => Some(Self::Value),
+            ATTR_RESOURCE => Some(Self::Resource),
             ATTR_MIME_TYPE => Some(Self::MimeType),
             ATTR_SCHEME => Some(Self::Scheme),
             ATTR_HOST => Some(Self::Host),
@@ -1137,8 +1172,11 @@ impl KnownAttr {
             Self::Permission => "permission",
             Self::Debuggable => "debuggable",
             Self::Exported => "exported",
+            Self::Enabled => "enabled",
             Self::Process => "process",
             Self::Authorities => "authorities",
+            Self::Value => "value",
+            Self::Resource => "resource",
             Self::MimeType => "mimeType",
             Self::Scheme => "scheme",
             Self::Host => "host",
@@ -1167,8 +1205,11 @@ impl KnownAttr {
             "permission" => Some(Self::Permission),
             "debuggable" => Some(Self::Debuggable),
             "exported" => Some(Self::Exported),
+            "enabled" => Some(Self::Enabled),
             "process" => Some(Self::Process),
             "authorities" => Some(Self::Authorities),
+            "value" => Some(Self::Value),
+            "resource" => Some(Self::Resource),
             "mimeType" => Some(Self::MimeType),
             "scheme" => Some(Self::Scheme),
             "host" => Some(Self::Host),
@@ -1203,10 +1244,12 @@ struct ComponentBuilder {
     kind: ManifestComponentKind,
     raw_name: Box<str>,
     exported: Option<bool>,
+    enabled: EvalMetaValue,
     permission: Option<Box<str>>,
     process: Option<Box<str>>,
     authorities: Option<Box<str>>,
     intent_filters: Vec<IntentFilter>,
+    meta_data: Vec<(String, EvalMetaValue)>,
 }
 
 enum ElementFrame {
@@ -1243,6 +1286,7 @@ enum TagKind {
     Action,
     Category,
     Data,
+    MetaData,
     Other,
 }
 
@@ -1263,6 +1307,7 @@ impl TagKind {
             "action" => Self::Action,
             "category" => Self::Category,
             "data" => Self::Data,
+            "meta-data" => Self::MetaData,
             _ => Self::Other,
         }
     }
@@ -1292,6 +1337,7 @@ struct ParserState {
     permissions: Vec<Box<str>>,
     declared_permissions: Vec<Box<str>>,
     components: Vec<ComponentBuilder>,
+    meta_data: Vec<(String, EvalMetaValue)>,
     anomalies: Vec<Box<str>>,
     noted_stripped_attr: bool,
     noted_lossy_string: bool,
@@ -1323,6 +1369,7 @@ impl ParserState {
             permissions: Vec::new(),
             declared_permissions: Vec::new(),
             components: Vec::new(),
+            meta_data: Vec::new(),
             anomalies: Vec::new(),
             noted_stripped_attr: false,
             noted_lossy_string: false,
@@ -1548,11 +1595,13 @@ impl ParserState {
                     raw_name: comp.raw_name,
                     descriptor,
                     exported: comp.exported,
+                    enabled: comp.enabled,
                     effective_exported,
                     permission: comp.permission,
                     process: comp.process,
                     authorities: comp.authorities,
                     intent_filters: comp.intent_filters,
+                    meta_data: comp.meta_data,
                 }
             })
             .collect();
@@ -1576,6 +1625,7 @@ impl ParserState {
             permissions: self.permissions,
             declared_permissions: self.declared_permissions,
             components,
+            meta_data: self.meta_data,
             anomalies: self.anomalies,
         })
     }
@@ -2212,10 +2262,12 @@ fn parse_start_element(
                     kind,
                     raw_name: Box::from(""),
                     exported: None,
+                    enabled: EvalMetaValue::Bool(true),
                     permission: None,
                     process: None,
                     authorities: None,
                     intent_filters: Vec::new(),
+                    meta_data: Vec::new(),
                 };
                 for &attr in &attrs {
                     match attr.known {
@@ -2226,6 +2278,13 @@ fn parse_start_element(
                         }
                         Some(KnownAttr::Exported) => {
                             builder.exported = state.attr_as_bool(attr);
+                        }
+                        Some(KnownAttr::Enabled) => {
+                            builder.enabled = if attr.data_type == TYPE_REFERENCE {
+                                EvalMetaValue::Resource(attr.data)
+                            } else {
+                                EvalMetaValue::Bool(state.attr_as_bool(attr).unwrap_or(true))
+                            };
                         }
                         Some(KnownAttr::Permission) => {
                             builder.permission =
@@ -2244,6 +2303,11 @@ fn parse_start_element(
                 }
                 ElementFrame::Component(builder)
             } else {
+                if tag_kind == TagKind::MetaData {
+                    if let Some(entry) = meta_data(state, &attrs)? {
+                        state.meta_data.push(entry);
+                    }
+                }
                 ElementFrame::Other
             }
         }
@@ -2251,6 +2315,12 @@ fn parse_start_element(
             if tag_kind == TagKind::IntentFilter {
                 ElementFrame::IntentFilter(IntentFilter::default())
             } else {
+                if tag_kind == TagKind::MetaData {
+                    let entry = meta_data(state, &attrs)?;
+                    if let Some(ElementFrame::Component(c)) = state.stack.last_mut() {
+                        c.meta_data.extend(entry);
+                    }
+                }
                 ElementFrame::Other
             }
         }
@@ -2321,6 +2391,34 @@ fn parse_start_element(
 
     state.stack.push(frame);
     Ok(())
+}
+
+/// A `<meta-data>`, `None` without a name or a value.
+fn meta_data(
+    state: &mut ParserState,
+    attrs: &[DecodedAttr],
+) -> Result<Option<(String, EvalMetaValue)>, AxmlError> {
+    let Some(name) = find_attr_string(state, attrs, KnownAttr::Name)? else {
+        return Ok(None);
+    };
+    let find = |known| attrs.iter().copied().find(|a| a.known == Some(known));
+    let value = if let Some(id) = find(KnownAttr::Resource).and_then(ParserState::attr_as_res_id) {
+        EvalMetaValue::Int(id as i32)
+    } else if let Some(attr) = find(KnownAttr::Value) {
+        match attr.data_type {
+            TYPE_REFERENCE => EvalMetaValue::Resource(attr.data),
+            TYPE_FLOAT => EvalMetaValue::Float(attr.data),
+            TYPE_INT_BOOLEAN => EvalMetaValue::Bool(attr.data != 0),
+            TYPE_INT_DEC..=TYPE_LAST_INT => EvalMetaValue::Int(attr.data as i32),
+            _ => match state.attr_as_string(attr)? {
+                Some(text) => EvalMetaValue::Text(text),
+                None => return Ok(None),
+            },
+        }
+    } else {
+        return Ok(None);
+    };
+    Ok(Some((name, value)))
 }
 
 fn identify_attr(state: &mut ParserState, ns_idx: u32, name_idx: u32) -> Option<KnownAttr> {

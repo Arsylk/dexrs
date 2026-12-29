@@ -47,7 +47,7 @@ All existing `JdkOracle` (Protocol v1) types remain unchanged. `dexrs-plugin` ad
    - `JdkSession`: `open_session()`, `call(session, &SessionCall)`, `close_session(session)`.
 2. **Server-neutral evaluation bridge (`EvalService`)**:
    - `EvalRequest { method, args, mocks, max_fuel, max_depth, use_jdk_helper, trace_calls, caller }` (`max_depth` bounded by `MAX_EVAL_DEPTH = 64` / `dexrs_vm::MAX_SANDBOX_DEPTH = 64`).
-   - `EvalApkContext` trait methods: `package_name(&self) -> Option<&str>`, `version_code(&self) -> Option<i64>`, `string_resource(&self, res_id: u32) -> Option<String>`, `resource_entry(&self, res_id: u32) -> Option<EvalResourceEntry>` (package, type, name and value of any resource, for `Resources.getResourceName`, `getBoolean`, `getInteger`), `read_asset(&self, path: &str) -> Option<Vec<u8>>`.
+   - `EvalApkContext` trait methods: `package_name(&self) -> Option<&str>`, `version_code(&self) -> Option<i64>`, `string_resource(&self, res_id: u32) -> Option<String>`, `resource_entry(&self, res_id: u32) -> Option<EvalResourceEntry>` (package, type, name and value of any resource, for `Resources.getResourceName`, `getBoolean`, `getInteger`), `read_asset(&self, path: &str) -> Option<Vec<u8>>`, `manifest_components(&self) -> Vec<EvalManifestComponent>` and `application_meta_data(&self) -> Vec<(String, EvalMetaValue)>` (what `PackageManager.getServiceInfo` and its siblings, and `ApplicationInfo.metaData`, answer from).
    - `EvalResponse { status, value, threw_class, threw_message, stack_trace, refusal, trace, mutated_statics, fuel_used }`.
    - `EvalService::eval_method(program, lift, apk_ctx, &EvalRequest) -> EvalResponse`.
    - `dexrs-server::HookFactory::eval_service(&self) -> Option<&dyn EvalService>` (defaulting to `None`).

@@ -259,6 +259,16 @@ class! {
     static "getBoolean" "(Ljava/lang/String;)Z" => property_number;
 }
 
+class! {
+    CHARSET = "Ljava/nio/charset/Charset;" extends "Ljava/lang/Object;" implements ["Ljava/lang/Comparable;"];
+    // Always UTF-8 on Android.
+    static "defaultCharset" "()Ljava/nio/charset/Charset;" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        let id = ev.heap.alloc(Obj::Charset(crate::value::CharsetKind::Utf8))?;
+        Ok(Some(EvalValue::Ref(id)))
+    };
+}
+
 // ---------------------------------------------------------------------------
 // ClassValue
 // ---------------------------------------------------------------------------
@@ -641,6 +651,220 @@ impl Evaluator<'_, '_> {
     }
 }
 
+/// `ServiceInfo`, `ActivityInfo` or `ProviderInfo` of a component in the manifest.
+#[derive(Debug)]
+pub struct ComponentInfo {
+    class: &'static str,
+    of: dexrs_plugin::EvalManifestComponent,
+    /// The bundle, if the caller asked for it and there is something in it.
+    meta_data: EvalValue,
+}
+
+native_object!(ComponentInfo, s => s.class);
+
+const NAME_NOT_FOUND: &str = "Landroid/content/pm/PackageManager$NameNotFoundException;";
+
+fn component_field(
+    ev: &mut Evaluator<'_, '_>,
+    h: &NativeHandle,
+    name: &str,
+    _: &str,
+) -> EvalResult<Option<EvalValue>> {
+    ev.charge(1)?;
+    let (of, meta_data) = with::<ComponentInfo, _>(h, |c| (c.of.clone(), c.meta_data.clone()))?;
+    let package = ev.effective_package_name();
+    let text = match name {
+        "metaData" => return Ok(Some(meta_data)),
+        "exported" => return Ok(Some(EvalValue::boolean(of.exported))),
+        "enabled" => return Ok(Some(EvalValue::boolean(ev.component_enabled(&of)?))),
+        "applicationInfo" => {
+            let info = ev.app_info_of(&package)?;
+            return Ok(Some(info));
+        }
+        "name" => Some(of.name),
+        "packageName" => Some(package),
+        "processName" => Some(match of.process {
+            Some(p) if p.starts_with(':') => format!("{package}{p}"),
+            Some(p) => p,
+            None => package,
+        }),
+        "authority" => of.authorities,
+        // `permission`, and the two a provider can also set apart
+        _ => of.permission,
+    };
+    match text {
+        Some(t) => ev.alloc_str(&t).map(Some),
+        None => Ok(Some(EvalValue::Null)),
+    }
+}
+
+class! {
+    COMPONENT_INFO = "Landroid/content/pm/ComponentInfo;" extends "Landroid/content/pm/PackageItemInfo;" implements [];
+    iget "name" "Ljava/lang/String;" => component_field;
+    iget "packageName" "Ljava/lang/String;" => component_field;
+    iget "processName" "Ljava/lang/String;" => component_field;
+    iget "metaData" "Landroid/os/Bundle;" => component_field;
+    iget "exported" "Z" => component_field;
+    iget "enabled" "Z" => component_field;
+    iget "applicationInfo" "Landroid/content/pm/ApplicationInfo;" => component_field;
+}
+
+class! {
+    SERVICE_INFO = "Landroid/content/pm/ServiceInfo;" extends "Landroid/content/pm/ComponentInfo;" implements ["Landroid/os/Parcelable;"];
+    iget "permission" "Ljava/lang/String;" => component_field;
+}
+
+class! {
+    ACTIVITY_INFO = "Landroid/content/pm/ActivityInfo;" extends "Landroid/content/pm/ComponentInfo;" implements ["Landroid/os/Parcelable;"];
+    iget "permission" "Ljava/lang/String;" => component_field;
+}
+
+class! {
+    PROVIDER_INFO = "Landroid/content/pm/ProviderInfo;" extends "Landroid/content/pm/ComponentInfo;" implements ["Landroid/os/Parcelable;"];
+    iget "authority" "Ljava/lang/String;" => component_field;
+    iget "readPermission" "Ljava/lang/String;" => component_field;
+    iget "writePermission" "Ljava/lang/String;" => component_field;
+}
+
+impl Evaluator<'_, '_> {
+    /// `PackageManager.getServiceInfo(component, flags)` and its siblings.
+    pub(crate) fn component_info(
+        &mut self,
+        member: &str,
+        component: &EvalValue,
+        flags: &EvalValue,
+    ) -> Handled {
+        const GET_META_DATA: i64 = 0x80;
+        const MATCH_DISABLED_COMPONENTS: i64 = 0x200;
+        self.charge(1)?;
+        self.object_id(component)?;
+        let Some((package, class)) = self.component_name_of(component) else {
+            return refuse(Reason::Unmodelled, "component name");
+        };
+        let flags = match flags {
+            EvalValue::Ref(_) => self.package_manager_flags(flags).unwrap_or(GET_META_DATA),
+            other => i64::from(other.as_i32().unwrap_or(0)),
+        };
+        let (kinds, info): (&[&str], _) = match member {
+            "getServiceInfo" => (&["service"], SERVICE_INFO.desc),
+            "getReceiverInfo" => (&["receiver"], ACTIVITY_INFO.desc),
+            "getProviderInfo" => (&["provider"], PROVIDER_INFO.desc),
+            _ => (&["activity", "activity-alias"], ACTIVITY_INFO.desc),
+        };
+        let declared = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.apk_ctx)
+            .map_or_else(Vec::new, dexrs_plugin::EvalApkContext::manifest_components);
+        let own = package == self.effective_package_name();
+        let found = declared
+            .into_iter()
+            .find(|c| own && kinds.contains(&c.kind) && c.name == class);
+        let found = match found {
+            Some(of)
+                if flags & MATCH_DISABLED_COMPONENTS != 0 || self.component_enabled(&of)? =>
+            {
+                Some(of)
+            }
+            _ => None,
+        };
+        let Some(of) = found else {
+            let message = format!("ComponentInfo{{{package}/{class}}}");
+            return self.throw_java(NAME_NOT_FOUND, Some(&message));
+        };
+        let meta_data = if flags & GET_META_DATA == 0 || of.meta_data.is_empty() {
+            EvalValue::Null
+        } else {
+            self.meta_bundle(of.meta_data.clone())?
+        };
+        self.alloc_native(make_native(ComponentInfo {
+            class: info,
+            of,
+            meta_data,
+        }))
+        .map(Some)
+    }
+
+    /// Whether the manifest has the component switched on.
+    fn component_enabled(&mut self, of: &dexrs_plugin::EvalManifestComponent) -> EvalResult<bool> {
+        match of.enabled {
+            dexrs_plugin::EvalMetaValue::Resource(id) => {
+                match self.resource(id).and_then(|r| r.value).as_deref() {
+                    Some("true") => Ok(true),
+                    Some("false") => Ok(false),
+                    _ => refuse(Reason::Unmodelled, "android:enabled resource"),
+                }
+            }
+            dexrs_plugin::EvalMetaValue::Bool(on) => Ok(on),
+            _ => Ok(true),
+        }
+    }
+
+    /// `Bundle.keySet()`, in the order of the `ArrayMap` a bundle holds its values in.
+    pub(crate) fn bundle_keys(&mut self, keys: Vec<String>) -> EvalResult<EvalValue> {
+        let mut keys: Vec<(i32, Vec<u16>)> = keys
+            .into_iter()
+            .map(|k| k.encode_utf16().collect::<Vec<_>>())
+            .map(|k| (crate::jdk::java_hash(&k), k))
+            .collect();
+        keys.sort_by_key(|(hash, _)| *hash);
+        let set = self.java_new("Ljava/util/LinkedHashSet;", "()V", &[])?;
+        for (_, key) in keys {
+            let key = self.alloc_str(&String::from_utf16_lossy(&key))?;
+            self.java_call(&set, "add", "(Ljava/lang/Object;)Z", &[key])?;
+        }
+        Ok(set)
+    }
+
+    /// The `Bundle` of a manifest's `<meta-data>` entries.
+    pub(crate) fn meta_bundle(
+        &mut self,
+        entries: Vec<(String, dexrs_plugin::EvalMetaValue)>,
+    ) -> EvalResult<EvalValue> {
+        use dexrs_plugin::EvalMetaValue as Meta;
+        let mut map = std::collections::BTreeMap::new();
+        for (name, value) in entries {
+            self.charge(1)?;
+            let value = match value {
+                // `PackageParser` reads the resource, once.
+                Meta::Resource(id) => match self
+                    .resource(id)
+                    .and_then(|r| Some((r.type_name, r.value?)))
+                {
+                    Some((ty, text)) => match (ty.as_str(), text.as_str()) {
+                        ("bool", b) => Meta::Bool(b == "true"),
+                        ("integer" | "color", n) => {
+                            let hex = n.strip_prefix("0x").or_else(|| n.strip_prefix('#'));
+                            let n = match hex {
+                                Some(h) => u32::from_str_radix(h, 16).map(|n| n as i32).ok(),
+                                None => n.parse().ok(),
+                            };
+                            match n {
+                                Some(n) => Meta::Int(n),
+                                None => continue,
+                            }
+                        }
+                        _ => Meta::Text(text),
+                    },
+                    None => continue,
+                },
+                value => value,
+            };
+            let mut boxed =
+                |kind, bits| self.heap.alloc(Obj::Boxed(kind, bits)).map(EvalValue::Ref);
+            let value = match value {
+                Meta::Int(n) => boxed(BoxKind::Int, i64::from(n))?,
+                Meta::Float(bits) => boxed(BoxKind::Float, i64::from(bits))?,
+                Meta::Bool(b) => boxed(BoxKind::Boolean, i64::from(b))?,
+                Meta::Text(text) => self.alloc_str(&text)?,
+                Meta::Resource(_) => continue,
+            };
+            map.insert(name, value);
+        }
+        self.alloc_android_obj("Landroid/os/Bundle;", AndroidObj::Bundle(map))
+    }
+}
+
 /// `Settings.Secure.getUriFor(name)` and its siblings.
 fn settings_uri(
     ev: &mut Evaluator<'_, '_>,
@@ -829,6 +1053,19 @@ pub struct Locales(Vec<EvalValue>);
 
 native_object!(Locales, _s => "Landroid/os/LocaleList;");
 
+impl Evaluator<'_, '_> {
+    /// The list a static getter of `LocaleList` gives.
+    pub(crate) fn locale_list(&mut self, getter: &str) -> Handled {
+        if getter == "getEmptyLocaleList" {
+            self.charge(1)?;
+            return self
+                .alloc_native(make_native(Locales(Vec::new())))
+                .map(Some);
+        }
+        locale_list(self)
+    }
+}
+
 fn locale_list(ev: &mut Evaluator<'_, '_>) -> Handled {
     let now = ev.locale_now()?.unwrap_or(EvalValue::Null);
     ev.alloc_native(make_native(Locales(vec![now]))).map(Some)
@@ -846,10 +1083,7 @@ class! {
         ev.init_native_obj(recv, make_native(Locales(list)))
     };
     static "getDefault" | "getAdjustedDefault" "()Landroid/os/LocaleList;" => |ev, _, _, _, _| locale_list(ev);
-    static "getEmptyLocaleList" "()Landroid/os/LocaleList;" => |ev, _, _, _, _| {
-        ev.charge(1)?;
-        ev.alloc_native(make_native(Locales(Vec::new()))).map(Some)
-    };
+    static "getEmptyLocaleList" "()Landroid/os/LocaleList;" => |ev, _, _, _, _| ev.locale_list("getEmptyLocaleList");
     fn "get" "(I)Ljava/util/Locale;" => |ev, _, h, _, _, args| {
         ev.charge(1)?;
         let i = int(args, 1)?;
@@ -943,7 +1177,8 @@ class! {
     };
     fn "detectAll" | "permitAll" | "penaltyLog" | "penaltyDeath" | "penaltyDialog" | "penaltyDropBox"
         | "penaltyFlashScreen" | "penaltyDeathOnNetwork" | "detectDiskReads" | "detectDiskWrites"
-        | "detectNetwork" | "detectCustomSlowCalls" | "detectResourceMismatches" | "permitDiskReads"
+        | "detectNetwork" | "detectUnbufferedIo" | "permitUnbufferedIo" | "detectExplicitGc"
+        | "permitExplicitGc" | "permitResourceMismatches" | "detectCustomSlowCalls" | "detectResourceMismatches" | "permitDiskReads"
         | "permitDiskWrites" | "permitNetwork" | "permitCustomSlowCalls"
         "()Landroid/os/StrictMode$ThreadPolicy$Builder;" => policy_builder;
     fn "build" "()Landroid/os/StrictMode$ThreadPolicy;" => |ev, _, _, _, _, _| {
@@ -1012,6 +1247,7 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &LONG,
     &INTEGER,
     &BOOLEAN,
+    &CHARSET,
     &CLASS_VALUE,
     &NETWORK_REQUEST,
     &NETWORK_REQUEST_BUILDER,
@@ -1026,6 +1262,10 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &PREFERENCE_MANAGER,
     &WEB_VIEW,
     &APP_OPS_MANAGER,
+    &COMPONENT_INFO,
+    &SERVICE_INFO,
+    &ACTIVITY_INFO,
+    &PROVIDER_INFO,
     &CONFIGURATION,
     &LOCALE_LIST,
     &STRICT_MODE,

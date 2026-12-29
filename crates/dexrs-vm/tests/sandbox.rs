@@ -13209,3 +13209,298 @@ fn classes_apps_need_at_startup_work_without_the_jvm() {
     })
     .expect("smali test ran");
 }
+
+const KEY_SMALI: &str = r#".class public Ltest/Key;
+.super Ljava/lang/Object;
+.field private final id:I
+
+.method public constructor <init>(I)V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput p1, p0, Ltest/Key;->id:I
+    return-void
+.end method
+
+.method public hashCode()I
+    .registers 2
+    const/4 v0, 0x7
+    return v0
+.end method
+
+.method public equals(Ljava/lang/Object;)Z
+    .registers 4
+    check-cast p1, Ltest/Key;
+    iget v0, p0, Ltest/Key;->id:I
+    iget v1, p1, Ltest/Key;->id:I
+    if-ne v0, v1, :no
+    const/4 v0, 0x1
+    return v0
+    :no
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public toString()Ljava/lang/String;
+    .registers 2
+    const-string v0, "key"
+    return-object v0
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 5
+    new-instance v0, Ljava/util/HashSet;
+    invoke-direct {v0}, Ljava/util/HashSet;-><init>()V
+    new-instance v1, Ltest/Key;
+    const/4 v2, 0x1
+    invoke-direct {v1, v2}, Ltest/Key;-><init>(I)V
+    invoke-interface {v0, v1}, Ljava/util/Set;->add(Ljava/lang/Object;)Z
+    new-instance v3, Ljava/lang/StringBuilder;
+    invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v1, Ltest/Key;
+    invoke-direct {v1, v2}, Ltest/Key;-><init>(I)V
+    invoke-interface {v0, v1}, Ljava/util/Set;->contains(Ljava/lang/Object;)Z
+    move-result v2
+    invoke-virtual {v3, v2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    new-instance v1, Ltest/Key;
+    const/4 v2, 0x2
+    invoke-direct {v1, v2}, Ltest/Key;-><init>(I)V
+    invoke-interface {v0, v1}, Ljava/util/Set;->contains(Ljava/lang/Object;)Z
+    move-result v2
+    invoke-virtual {v3, v2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+/// The framework goes on with what an app's `hashCode`, `equals` or `toString` returned.
+#[test]
+fn collections_use_the_overrides_of_app_objects() {
+    with_smali(&[("Key.smali", KEY_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, "Ltest/Key;", "run", "()Ljava/lang/String;");
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let rep = sess.call(&base_req(run, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "truefalse[key]"
+        );
+    })
+    .expect("smali test ran");
+}
+
+/// The most specific default method runs, and a superclass method wins over it.
+#[test]
+fn default_methods_of_app_interfaces_run() {
+    let method = |name: &str, text: &str| {
+        format!(
+            ".method public {name}()Ljava/lang/String;\n.registers 2\nconst-string v0, \"{text}\"\nreturn-object v0\n.end method\n"
+        )
+    };
+    let interface = |name: &str, extends: &str, body: String| {
+        format!(
+            ".class public interface abstract Ltest/{name};\n.super Ljava/lang/Object;\n{extends}\n{body}"
+        )
+    };
+    let class = |name: &str, parent: &str, implements: &str, body: String| {
+        format!(
+            ".class public Ltest/{name};\n.super {parent}\n{implements}\n.method public constructor <init>()V\n.registers 1\ninvoke-direct {{p0}}, {parent}-><init>()V\nreturn-void\n.end method\n{body}"
+        )
+    };
+    let top = interface("Top", "", method("a", "top a") + &method("b", "top b"));
+    let sub = interface("Sub", ".implements Ltest/Top;", method("a", "sub a"));
+    let base = class("Base", "Ljava/lang/Object;", "", method("b", "base b"));
+    let call = |name: &str| {
+        format!(
+            ".method public static {name}()Ljava/lang/String;\n.registers 1\nnew-instance v0, Ltest/Leaf;\ninvoke-direct {{v0}}, Ltest/Leaf;-><init>()V\ninvoke-interface {{v0}}, Ltest/Top;->{0}()Ljava/lang/String;\nmove-result-object v0\nreturn-object v0\n.end method\n",
+            &name[4..]
+        )
+    };
+    let leaf = class(
+        "Leaf",
+        "Ltest/Base;",
+        ".implements Ltest/Top;\n.implements Ltest/Sub;",
+        call("run_a") + &call("run_b"),
+    );
+    let files = [
+        ("Top.smali", &*top),
+        ("Sub.smali", &*sub),
+        ("Base.smali", &*base),
+        ("Leaf.smali", &*leaf),
+    ];
+    with_smali(&files, |p| {
+        let lift = lift_fn(p);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        for (name, expected) in [("run_a", "sub a"), ("run_b", "base b")] {
+            let run = find_method(p, "Ltest/Leaf;", name, "()Ljava/lang/String;");
+            let rep = sess.call(&base_req(run, vec![]));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), expected);
+        }
+    })
+    .expect("smali test ran");
+}
+
+const ASSIGNABLE_SMALI: &str = r".class public Ltest/Assignable;
+.super Ljava/util/ArrayList;
+
+.method public static run(Ljava/lang/String;Ljava/lang/String;)Z
+    .registers 3
+    invoke-static {p0}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v0
+    invoke-static {p1}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object p1
+    invoke-virtual {v0, p1}, Ljava/lang/Class;->isAssignableFrom(Ljava/lang/Class;)Z
+    move-result v0
+    return v0
+.end method
+";
+
+#[test]
+fn is_assignable_from_follows_the_hierarchy() {
+    with_smali(&[("Assignable.smali", ASSIGNABLE_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(
+            p,
+            "Ltest/Assignable;",
+            "run",
+            "(Ljava/lang/String;Ljava/lang/String;)Z",
+        );
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        for (sup, sub, expected) in [
+            ("test.Assignable", "test.Assignable", true),
+            ("java.util.List", "test.Assignable", true),
+            ("test.Assignable", "java.util.ArrayList", false),
+            ("java.util.Collection", "java.util.ArrayList", true),
+            ("java.util.ArrayList", "java.util.List", false),
+            ("java.lang.Object", "java.util.List", true),
+        ] {
+            let args = vec![WireValue::string(sup), WireValue::string(sub)];
+            let rep = sess.call(&base_req(run, args));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(
+                rep.response.value,
+                Some(WireValue::Boolean(expected)),
+                "{sup} from {sub}"
+            );
+        }
+    })
+    .expect("smali test ran");
+}
+
+const COMPONENT_INFO_SMALI: &str = r#".class public Ltest/Discovery;
+.super Ljava/lang/Object;
+
+.method public static run(Ljava/lang/String;I)Ljava/lang/String;
+    .registers 8
+    invoke-static {}, Landroid/app/AppGlobals;->getInitialApplication()Landroid/app/Application;
+    move-result-object v0
+    invoke-virtual {v0}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
+    move-result-object v1
+    new-instance v2, Landroid/content/ComponentName;
+    invoke-direct {v2, v0, p0}, Landroid/content/ComponentName;-><init>(Landroid/content/Context;Ljava/lang/String;)V
+    :try_start
+    invoke-virtual {v1, v2, p1}, Landroid/content/pm/PackageManager;->getServiceInfo(Landroid/content/ComponentName;I)Landroid/content/pm/ServiceInfo;
+    move-result-object v0
+    :try_end
+    .catch Landroid/content/pm/PackageManager$NameNotFoundException; {:try_start .. :try_end} :missing
+    iget-object v0, v0, Landroid/content/pm/ServiceInfo;->metaData:Landroid/os/Bundle;
+    if-nez v0, :bundle
+    const-string v0, "no bundle"
+    return-object v0
+    :bundle
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v0}, Landroid/os/Bundle;->keySet()Ljava/util/Set;
+    move-result-object v2
+    invoke-interface {v2}, Ljava/util/Set;->iterator()Ljava/util/Iterator;
+    move-result-object v2
+    :next
+    invoke-interface {v2}, Ljava/util/Iterator;->hasNext()Z
+    move-result v3
+    if-eqz v3, :done
+    invoke-interface {v2}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+    move-result-object v3
+    check-cast v3, Ljava/lang/String;
+    invoke-virtual {v0, v3}, Landroid/os/Bundle;->get(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v4
+    invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v3}, Landroid/os/Bundle;->getString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v1, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    goto :next
+    :done
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :missing
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+struct DiscoveryApk;
+
+impl EvalApkContext for DiscoveryApk {
+    fn package_name(&self) -> Option<&str> {
+        Some("com.acme")
+    }
+    fn version_code(&self) -> Option<i64> {
+        None
+    }
+    fn string_resource(&self, _res_id: u32) -> Option<String> {
+        None
+    }
+    fn read_asset(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn manifest_components(&self) -> Vec<dexrs_plugin::EvalManifestComponent> {
+        use dexrs_plugin::EvalMetaValue::{Bool, Int, Text};
+        let service = |name: &str, enabled| dexrs_plugin::EvalManifestComponent {
+            kind: "service",
+            name: name.to_owned(),
+            exported: false,
+            enabled: Bool(enabled),
+            permission: None,
+            process: None,
+            authorities: None,
+            meta_data: vec![
+                ("b".to_owned(), Text("x".to_owned())),
+                ("a".to_owned(), Int(7)),
+            ],
+        };
+        vec![service("com.acme.On", true), service("com.acme.Off", false)]
+    }
+}
+
+#[test]
+fn service_info_comes_from_the_manifest() {
+    with_smali(&[("Discovery.smali", COMPONENT_INFO_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(
+            p,
+            "Ltest/Discovery;",
+            "run",
+            "(Ljava/lang/String;I)Ljava/lang/String;",
+        );
+        let apk = DiscoveryApk;
+        let mut sess = SandboxSession::new(p, &lift, None, Some(&apk), SandboxPolicy::default());
+        for (class, flags, expected) in [
+            ("com.acme.On", 0x80, "a7nullbxx"),
+            ("com.acme.On", 0, "no bundle"),
+            ("com.acme.Off", 0x80, "ComponentInfo{com.acme/com.acme.Off}"),
+            ("com.acme.Off", 0x280, "a7nullbxx"),
+        ] {
+            let args = vec![WireValue::string(class), WireValue::Int(flags)];
+            let rep = sess.call(&base_req(run, args));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), expected);
+        }
+    })
+    .expect("smali test ran");
+}

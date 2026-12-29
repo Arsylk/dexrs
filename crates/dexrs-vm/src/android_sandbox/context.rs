@@ -1048,13 +1048,20 @@ impl Evaluator<'_, '_> {
                 let known = super::SYSTEM_SERVICES
                     .iter()
                     .find(|(_, class)| **class == *wanted);
-                Some(self.charge(1).and_then(|()| match known {
-                    Some((name, _)) => {
-                        let name = self.alloc_str(name)?;
-                        let desc = "(Ljava/lang/String;)Ljava/lang/Object;";
-                        self.java_call(&recv, "getSystemService", desc, &[name])
+                Some(self.charge(1).and_then(|()| {
+                    match known {
+                        Some((name, _)) => {
+                            let name = self.alloc_str(name)?;
+                            let desc = "(Ljava/lang/String;)Ljava/lang/Object;";
+                            self.java_call(&recv, "getSystemService", desc, &[name])
+                        }
+                        // Not `null`, which would say that the phone has no such service: what the
+                        // app asks of it is refused by name.
+                        None if wanted.starts_with("Landroid/") => self
+                            .alloc_android_obj(&wanted, AndroidObj::SystemService)
+                            .map(Some),
+                        None => Ok(Some(EvalValue::Null)),
                     }
-                    None => Ok(Some(EvalValue::Null)),
                 }))
             }
             ("getString", "(I)Ljava/lang/String;") => Some(self.handle_get_string_res(args)),

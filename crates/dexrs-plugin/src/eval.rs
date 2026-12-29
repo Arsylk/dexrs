@@ -746,6 +746,43 @@ pub struct EvalResourceEntry {
     pub value: Option<String>,
 }
 
+/// The value of a manifest `<meta-data>`, for [`EvalManifestComponent::meta_data`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvalMetaValue {
+    /// A string.
+    Text(String),
+    /// An integer or a colour, or the id an `android:resource` names.
+    Int(i32),
+    /// The bits of a `float`.
+    Float(u32),
+    /// A boolean.
+    Bool(bool),
+    /// An `android:value` that refers to a resource, whose value counts.
+    Resource(u32),
+}
+
+/// One `<activity>`, `<service>`, `<receiver>` or `<provider>` of the manifest, for
+/// [`EvalApkContext::manifest_components`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalManifestComponent {
+    /// The tag: `"activity"`, `"activity-alias"`, `"service"`, `"receiver"` or `"provider"`.
+    pub kind: &'static str,
+    /// The full class name, with dots.
+    pub name: String,
+    /// Whether other apps may reach it.
+    pub exported: bool,
+    /// `android:enabled`: a boolean, or the resource that holds it.
+    pub enabled: EvalMetaValue,
+    /// `android:permission`.
+    pub permission: Option<String>,
+    /// `android:process`, as written.
+    pub process: Option<String>,
+    /// `android:authorities`.
+    pub authorities: Option<String>,
+    /// Its `<meta-data>`, by name.
+    pub meta_data: Vec<(String, EvalMetaValue)>,
+}
+
 /// Read-only APK metadata and resources exposed to interactive sandbox evaluation
 /// (`docs/VM.md` §2–§3).
 pub trait EvalApkContext: Send + Sync {
@@ -803,6 +840,16 @@ pub trait EvalApkContext: Send + Sync {
     /// `true`: the installer copies the libraries out of the APK.
     fn extract_native_libs(&self) -> Option<bool> {
         None
+    }
+
+    /// The components the manifest declares.
+    fn manifest_components(&self) -> Vec<EvalManifestComponent> {
+        Vec::new()
+    }
+
+    /// The `<meta-data>` of the manifest's `<application>` itself.
+    fn application_meta_data(&self) -> Vec<(String, EvalMetaValue)> {
+        Vec::new()
     }
 
     /// Reads a raw resource (e.g. `res/raw/*`) by its 32-bit Android resource ID, bounded to a
