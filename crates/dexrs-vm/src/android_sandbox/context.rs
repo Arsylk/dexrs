@@ -871,8 +871,7 @@ impl Evaluator<'_, '_> {
     ) -> Option<EvalResult<Option<EvalValue>>> {
         let recv = args.first()?.clone();
         match (name, desc) {
-            ("<init>", "()V" | "(Landroid/content/Context;)V")
-            | ("onCreate", "()V")
+            ("<init>" | "onCreate", "()V")
             | (
                 "registerActivityLifecycleCallbacks" | "unregisterActivityLifecycleCallbacks",
                 "(Landroid/app/Application$ActivityLifecycleCallbacks;)V",
@@ -881,16 +880,9 @@ impl Evaluator<'_, '_> {
                 "registerComponentCallbacks" | "unregisterComponentCallbacks",
                 "(Landroid/content/ComponentCallbacks;)V",
             ) => Some(self.charge(1).map(|()| None)),
-            ("attachBaseContext", "(Landroid/content/Context;)V") => {
-                let base = args.get(1).cloned();
-                Some((|| {
-                    self.charge(1)?;
-                    if let (EvalValue::Ref(id), Some(b)) = (&recv, base) {
-                        let stored = if b.is_null() { EvalValue::Null } else { b };
-                        self.put_packer_obj_field(*id, "mBase", stored)?;
-                    }
-                    Ok(None)
-                })())
+            ("<init>" | "attachBaseContext", "(Landroid/content/Context;)V") => {
+                let base = args.get(1)?.clone();
+                Some(self.set_base_context(&recv, base))
             }
             ("getPackageName", "()Ljava/lang/String;") => {
                 let pkg = self.effective_package_name();
@@ -941,10 +933,14 @@ impl Evaluator<'_, '_> {
                 }))
             }
             ("getResources", "()Landroid/content/res/Resources;") => {
-                Some(self.charge(1).and_then(|()| {
-                    self.alloc_android_obj("Landroid/content/res/Resources;", AndroidObj::Resources)
-                        .map(Some)
-                }))
+                Some(self.context_resources(&recv))
+            }
+            (
+                "createConfigurationContext",
+                "(Landroid/content/res/Configuration;)Landroid/content/Context;",
+            ) => {
+                let config = args.get(1)?.clone();
+                Some(self.create_configuration_context(&config))
             }
             ("getAssets", "()Landroid/content/res/AssetManager;") => {
                 Some(self.app_assets().map(Some))
@@ -1115,6 +1111,69 @@ impl Evaluator<'_, '_> {
             ("getString", "(I)Ljava/lang/String;") => Some(self.handle_get_string_res(args)),
             _ => self.try_packer_context_call(name, desc, args),
         }
+    }
+
+    /// Stores what context `recv` wraps.
+    fn set_base_context(
+        &mut self,
+        recv: &EvalValue,
+        base: EvalValue,
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        if let EvalValue::Ref(id) = recv {
+            let stored = if base.is_null() {
+                EvalValue::Null
+            } else {
+                base
+            };
+            self.put_packer_obj_field(*id, "mBase", stored)?;
+        }
+        Ok(None)
+    }
+
+    /// `Context.getResources()`: those of the context `recv` wraps, which are the app's own
+    /// unless `createConfigurationContext` made it.
+    fn context_resources(&mut self, recv: &EvalValue) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        if let EvalValue::Ref(id) = recv {
+            let made = self.is_context_impl(recv);
+            let field = if made { "mResources" } else { "mBase" };
+            let known = self
+                .sandbox
+                .as_ref()
+                .and_then(|sb| sb.android.packer.obj_fields.get(&(*id, field.to_owned())))
+                .cloned();
+            match known {
+                Some(resources) if made => return Ok(Some(resources)),
+                Some(base @ EvalValue::Ref(_)) => {
+                    let desc = "()Landroid/content/res/Resources;";
+                    return self.java_call(&base, "getResources", desc, &[]);
+                }
+                _ => {}
+            }
+        }
+        self.alloc_android_obj("Landroid/content/res/Resources;", AndroidObj::Resources)
+            .map(Some)
+    }
+
+    /// `Context.createConfigurationContext(config)`: a new `ContextImpl` of the app, whose
+    /// resources have the device's configuration with what `config` sets.
+    fn create_configuration_context(
+        &mut self,
+        config: &EvalValue,
+    ) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        if config.is_null() {
+            return self.throw_java(
+                "Ljava/lang/IllegalArgumentException;",
+                Some("overrideConfiguration must not be null"),
+            );
+        }
+        let resources = crate::registry::small::configured_resources(self, config)?;
+        let context = self.alloc_android_obj("Landroid/app/ContextImpl;", AndroidObj::Context)?;
+        let id = self.object_id(&context)?;
+        self.put_packer_obj_field(id, "mResources", resources)?;
+        Ok(Some(context))
     }
 
     pub(super) fn handle_get_string_res(

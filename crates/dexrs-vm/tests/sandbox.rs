@@ -17953,3 +17953,149 @@ fn system_resources_have_the_devices_locale_and_no_app_resources() {
     })
     .expect("smali test ran");
 }
+
+const CONFIG_CONTEXT_SMALI: &str = r#"
+.class public Ltest/ConfigContext;
+.super Ljava/lang/Object;
+
+.method private static locale(Landroid/content/Context;)Ljava/lang/String;
+    .registers 3
+    invoke-virtual {p0}, Landroid/content/Context;->getResources()Landroid/content/res/Resources;
+    move-result-object v0
+    invoke-virtual {v0}, Landroid/content/res/Resources;->getConfiguration()Landroid/content/res/Configuration;
+    move-result-object v0
+    invoke-virtual {v0}, Landroid/content/res/Configuration;->getLocales()Landroid/os/LocaleList;
+    move-result-object v0
+    const/4 v1, 0x0
+    invoke-virtual {v0, v1}, Landroid/os/LocaleList;->get(I)Ljava/util/Locale;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/util/Locale;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static run(Landroid/content/Context;)Ljava/lang/String;
+    .registers 8
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const/16 v6, 0x20
+
+    new-instance v1, Landroid/content/res/Configuration;
+    invoke-direct {v1}, Landroid/content/res/Configuration;-><init>()V
+    const-string v2, "pl-PL"
+    invoke-static {v2}, Ljava/util/Locale;->forLanguageTag(Ljava/lang/String;)Ljava/util/Locale;
+    move-result-object v2
+    invoke-virtual {v1, v2}, Landroid/content/res/Configuration;->setLocale(Ljava/util/Locale;)V
+    invoke-virtual {p0, v1}, Landroid/content/Context;->createConfigurationContext(Landroid/content/res/Configuration;)Landroid/content/Context;
+    move-result-object v3
+
+    # Neither the default locale nor the given object changes the new context.
+    sget-object v2, Ljava/util/Locale;->JAPAN:Ljava/util/Locale;
+    invoke-static {v2}, Ljava/util/Locale;->setDefault(Ljava/util/Locale;)V
+    invoke-virtual {v1, v2}, Landroid/content/res/Configuration;->setLocale(Ljava/util/Locale;)V
+    invoke-static {v3}, Ltest/ConfigContext;->locale(Landroid/content/Context;)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+    invoke-static {p0}, Ltest/ConfigContext;->locale(Landroid/content/Context;)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+
+    # A wrapper has the resources of what it wraps.
+    new-instance v2, Ltest/ConfigWrapper;
+    invoke-direct {v2, v3}, Ltest/ConfigWrapper;-><init>(Landroid/content/Context;)V
+    invoke-static {v2}, Ltest/ConfigContext;->locale(Landroid/content/Context;)Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+
+    # An empty configuration is the device's, also on a context that has its own.
+    new-instance v1, Landroid/content/res/Configuration;
+    invoke-direct {v1}, Landroid/content/res/Configuration;-><init>()V
+    invoke-virtual {v2, v1}, Ltest/ConfigWrapper;->createConfigurationContext(Landroid/content/res/Configuration;)Landroid/content/Context;
+    move-result-object v2
+    invoke-static {v2}, Ltest/ConfigContext;->locale(Landroid/content/Context;)Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+
+    # The screen is the device's, and the rest is the app's.
+    invoke-virtual {v3}, Landroid/content/Context;->getResources()Landroid/content/res/Resources;
+    move-result-object v1
+    invoke-virtual {v1}, Landroid/content/res/Resources;->getConfiguration()Landroid/content/res/Configuration;
+    move-result-object v2
+    iget v2, v2, Landroid/content/res/Configuration;->densityDpi:I
+    invoke-virtual {v1}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+    move-result-object v4
+    iget v4, v4, Landroid/util/DisplayMetrics;->densityDpi:I
+    sub-int/2addr v2, v4
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const v2, 0x7f010001
+    invoke-virtual {v1, v2}, Landroid/content/res/Resources;->getString(I)Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+    invoke-virtual {v3}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v3}, Landroid/content/Context;->getApplicationContext()Landroid/content/Context;
+    move-result-object v2
+    instance-of v2, v2, Landroid/app/Application;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+const CONFIG_WRAPPER_SMALI: &str = r"
+.class public Ltest/ConfigWrapper;
+.super Landroid/content/ContextWrapper;
+
+.method public constructor <init>(Landroid/content/Context;)V
+    .registers 2
+    invoke-direct {p0, p1}, Landroid/content/ContextWrapper;-><init>(Landroid/content/Context;)V
+    return-void
+.end method
+";
+
+#[test]
+fn configuration_context_keeps_its_own_locale() {
+    let sources = [
+        ("ConfigContext.smali", CONFIG_CONTEXT_SMALI),
+        ("ConfigWrapper.smali", CONFIG_WRAPPER_SMALI),
+    ];
+    with_smali(&sources, |p| {
+        let lift = lift_fn(p);
+        let ctx = FakeApkCtx {
+            pkg: "com.test.config".to_owned(),
+            strings: HashMap::from([(0x7f01_0001, "text".to_owned())]),
+            assets: HashMap::new(),
+        };
+        let method = find_method(
+            p,
+            "Ltest/ConfigContext;",
+            "run",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+        );
+        let mut sess = SandboxSession::new(p, &lift, None, Some(&ctx), SandboxPolicy::default());
+        let context = "Landroid/content/Context;";
+        let rep = sess.call_with_constructed_args(
+            &base_req(
+                method,
+                vec![WireValue::Unknown {
+                    ty: context.into(),
+                    receiver: false,
+                }],
+            ),
+            &[(0, context.to_owned())],
+        );
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "pl_PL en_US pl_PL en_US 0text com.test.configtrue"
+        );
+    })
+    .expect("smali test ran");
+}

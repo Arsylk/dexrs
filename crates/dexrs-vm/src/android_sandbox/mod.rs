@@ -1271,7 +1271,7 @@ impl Evaluator<'_, '_> {
             }
             match (name, desc) {
                 ("getConfiguration", "()Landroid/content/res/Configuration;") => {
-                    return Some(crate::registry::small::configuration(self));
+                    return Some(crate::registry::small::configuration(self, recv));
                 }
                 ("getDimensionPixelSize" | "getDimensionPixelOffset", "(I)I")
                 | ("getDimension", "(I)F") => {

@@ -13,6 +13,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `PackageManager.getServiceInfo`, `getActivityInfo`, `getReceiverInfo` and `getProviderInfo` answer from the manifest, with the component's `<meta-data>`. Firebase finds its parts this way. `Bundle.keySet`.
 - `Resources.getSystem` with the device's configuration and screen. Its other members are refused, as they would need the framework's own resources.
 - `new Configuration()` and its copy constructor. `Locale.setDefault` no longer changes the locale of a `Configuration`.
+- `Context.createConfigurationContext`, with resources that have the locale of the given `Configuration`. Strings still come from the APK's default configuration. An app's `ContextWrapper` keeps the base its constructor gets, and has the resources of its base.
 - `UserManager`, of a phone with one user who has unlocked it, `LocaleManager`, `Class.isAssignableFrom`.
 - Default methods of an app's interfaces run.
 - `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.

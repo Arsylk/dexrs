@@ -1647,9 +1647,41 @@ class! {
     };
 }
 
-/// `Resources.getConfiguration()`.
-pub(crate) fn configuration(ev: &mut Evaluator<'_, '_>) -> Handled {
+/// The app's `Resources` with a configuration of their own, from `createConfigurationContext`.
+#[derive(Debug)]
+pub struct ConfiguredResources {
+    /// The one `Configuration` object `getConfiguration` returns.
+    config: EvalValue,
+}
+
+native_object!(ConfiguredResources, _s => "Landroid/content/res/Resources;");
+
+/// The app's `Resources` with the device's configuration and what `overrides` sets, as
+/// `Configuration.updateFrom` merges them. Later changes of `overrides` have no effect.
+pub(crate) fn configured_resources(
+    ev: &mut Evaluator<'_, '_>,
+    overrides: &EvalValue,
+) -> EvalResult<EvalValue> {
     ev.charge(1)?;
+    let Some(h) = ev.native_of::<Config>(overrides) else {
+        return refuse(Reason::Unmodelled, "Configuration argument");
+    };
+    // An app can set nothing else: every other value is undefined or the device's.
+    let config = with::<Config, _>(&h, |c| Config {
+        empty: false,
+        locale: c.locale.clone().filter(|l| !l.is_null()),
+        layout_direction: c.layout_direction.max(0),
+    })?;
+    let config = ev.alloc_native(make_native(config))?;
+    ev.alloc_native(make_native(ConfiguredResources { config }))
+}
+
+/// `getConfiguration()` of `Resources` object `recv`.
+pub(crate) fn configuration(ev: &mut Evaluator<'_, '_>, recv: &EvalValue) -> Handled {
+    ev.charge(1)?;
+    if let Some(h) = ev.native_of::<ConfiguredResources>(recv) {
+        return with::<ConfiguredResources, _>(&h, |r| r.config.clone()).map(Some);
+    }
     ev.alloc_native(make_native(Config::DEVICE)).map(Some)
 }
 
