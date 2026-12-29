@@ -149,6 +149,11 @@ impl Zone {
     }
 }
 
+/// The id of the zone `TimeZone.getTimeZone(id)` answers, `None` for one without data here.
+pub(super) fn named_id(id: &str) -> Option<String> {
+    Zone::named(id).map(|z| z.id)
+}
+
 fn new_zone(ev: &mut Evaluator<'_, '_>, id: &str) -> Handled {
     ev.charge(1)?;
     match Zone::named(id) {

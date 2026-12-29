@@ -94,6 +94,7 @@ pub mod accounts;
 pub mod android;
 pub mod assets;
 pub mod builtins;
+pub mod clock;
 pub mod collections;
 pub mod concurrent;
 pub mod crypto;
@@ -244,6 +245,7 @@ static MODULES: &[&[&ClassDef]] = &[
     accounts::ALL_CLASSES,
     android::ALL_CLASSES,
     assets::ALL_CLASSES,
+    clock::ALL_CLASSES,
     files::ALL_CLASSES,
     scanner::ALL_CLASSES,
     service_loader::ALL_CLASSES,

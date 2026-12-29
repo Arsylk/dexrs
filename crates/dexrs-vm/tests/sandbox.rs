@@ -19167,3 +19167,114 @@ fn accessibility_is_off_and_keeps_listeners() {
     })
     .expect("smali test ran");
 }
+
+const CLOCK_SMALI: &str = r#".class public Ltest/Clock;
+.super Ljava/lang/Object;
+
+.method private static add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    .registers 3
+    invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v0, " "
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 8
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    # Every read of the clock takes 1 ms.
+    invoke-static {}, Ljava/time/Clock;->systemDefaultZone()Ljava/time/Clock;
+    move-result-object v1
+    invoke-static {}, Ljava/lang/System;->currentTimeMillis()J
+    move-result-wide v2
+    invoke-virtual {v1}, Ljava/time/Clock;->millis()J
+    move-result-wide v4
+    sub-long/2addr v4, v2
+    invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/time/Clock;->instant()Ljava/time/Instant;
+    move-result-object v4
+    invoke-virtual {v4}, Ljava/time/Instant;->toEpochMilli()J
+    move-result-wide v4
+    sub-long/2addr v4, v2
+    invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    # R8's null check.
+    invoke-virtual {v1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v4
+    invoke-virtual {v4}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v4
+    invoke-static {v0, v4}, Ltest/Clock;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-static {v0, v1}, Ltest/Clock;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1}, Ljava/time/Clock;->getZone()Ljava/time/ZoneId;
+    move-result-object v4
+    invoke-static {}, Ljava/time/ZoneId;->systemDefault()Ljava/time/ZoneId;
+    move-result-object v5
+    invoke-virtual {v4, v5}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v4
+    invoke-virtual {v4}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v4
+    invoke-static {v0, v4}, Ltest/Clock;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    # 2024-02-29T12:00:00.007Z
+    const-wide v2, 0x18df4bc5607L
+    invoke-static {v2, v3}, Ljava/time/Instant;->ofEpochMilli(J)Ljava/time/Instant;
+    move-result-object v2
+    const-string v3, "UTC"
+    invoke-static {v3}, Ljava/time/ZoneId;->of(Ljava/lang/String;)Ljava/time/ZoneId;
+    move-result-object v3
+    invoke-static {v2, v3}, Ljava/time/Clock;->fixed(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/Clock;
+    move-result-object v1
+    invoke-static {v0, v1}, Ltest/Clock;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1}, Ljava/time/Clock;->instant()Ljava/time/Instant;
+    move-result-object v4
+    invoke-virtual {v4, v2}, Ljava/time/Instant;->equals(Ljava/lang/Object;)Z
+    move-result v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    # A clock in the zone it has is itself; `ZoneOffset.UTC` is not the region `UTC`.
+    invoke-virtual {v1, v3}, Ljava/time/Clock;->withZone(Ljava/time/ZoneId;)Ljava/time/Clock;
+    move-result-object v4
+    if-ne v4, v1, :end
+    sget-object v3, Ljava/time/ZoneOffset;->UTC:Ljava/time/ZoneOffset;
+    invoke-virtual {v1, v3}, Ljava/time/Clock;->withZone(Ljava/time/ZoneId;)Ljava/time/Clock;
+    move-result-object v4
+    invoke-virtual {v1, v4}, Ljava/time/Clock;->equals(Ljava/lang/Object;)Z
+    move-result v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+
+    invoke-static {v3}, Ljava/time/Clock;->system(Ljava/time/ZoneId;)Ljava/time/Clock;
+    move-result-object v1
+    invoke-static {}, Ljava/time/Clock;->systemUTC()Ljava/time/Clock;
+    move-result-object v4
+    invoke-virtual {v1, v4}, Ljava/time/Clock;->equals(Ljava/lang/Object;)Z
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/time/Clock;->hashCode()I
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-static {v3}, Ljava/time/Clock;->tickMinutes(Ljava/time/ZoneId;)Ljava/time/Clock;
+    move-result-object v1
+    invoke-static {v0, v1}, Ltest/Clock;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1}, Ljava/time/Clock;->instant()Ljava/time/Instant;
+    move-result-object v1
+    invoke-virtual {v1}, Ljava/time/Instant;->toString()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :end
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn clocks_follow_the_time_and_zone_of_the_device() {
+    assert_eq!(
+        run_text("Ltest/Clock;", CLOCK_SMALI),
+        "12java.time.Clock$SystemClock SystemClock[America/New_York] \
+         truejava.time.ZoneRegion FixedClock[2024-02-29T12:00:00.007Z,UTC] \
+         truefalsetrue1TickClock[SystemClock[Z],PT1M] 2025-01-01T00:00:00Z"
+    );
+}

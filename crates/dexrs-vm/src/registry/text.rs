@@ -8,7 +8,7 @@ use super::support::{
     Handled, IAE, NPE, arg, int, long, lost_state, ret_bool, ret_int, void, with,
 };
 use super::timezone::{DAY, HOUR, MINUTE, civil_from};
-use super::{ClassDef, NativeHandle};
+use super::{ClassDef, NativeHandle, NativeObject};
 use crate::eval::Evaluator;
 use crate::refusal::{EvalResult, Reason, refuse};
 use crate::value::{EvalValue, Obj, ObjId};
@@ -42,9 +42,22 @@ impl Evaluator<'_, '_> {
 
 /// An `Instant` in whole milliseconds since 1970.
 #[derive(Debug)]
-pub struct Instant(i64);
+pub struct Instant(pub(super) i64);
 
 native_object!(Instant, _s => "Ljava/time/Instant;",
+    // Other years have a sign.
+    fn to_java_string(&self) -> Option<String> {
+        let (year, month, day) = civil_from(self.0.div_euclid(DAY));
+        let of_day = self.0.rem_euclid(DAY);
+        let (h, m, s) = (of_day / HOUR, of_day / MINUTE % 60, of_day / 1000 % 60);
+        let fraction = match of_day % 1000 {
+            0 => String::new(),
+            ms => format!(".{ms:03}"),
+        };
+        (0..=9999).contains(&year).then(|| {
+            format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}{fraction}Z")
+        })
+    }
     fn java_equals(&self, other: &dyn super::NativeObject) -> Option<bool> {
         Some(other.as_any().downcast_ref::<Self>().is_some_and(|o| o.0 == self.0))
     }
@@ -67,6 +80,11 @@ impl Instant {
 class! {
     INSTANT = "Ljava/time/Instant;" extends "Ljava/lang/Object;"
         implements ["Ljava/io/Serializable;", "Ljava/lang/Comparable;"];
+    static "now" "()Ljava/time/Instant;" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        let now = ev.sandbox.as_mut().ok_or_else(lost_state)?.next_wall_ms();
+        ev.alloc_native(make_native(Instant(now))).map(Some)
+    };
     static "ofEpochMilli" "(J)Ljava/time/Instant;" => |ev, _, _, _, args| {
         ev.charge(1)?;
         ev.alloc_native(make_native(Instant(long(args, 0)?))).map(Some)
@@ -92,8 +110,12 @@ class! {
         ev.charge(1)?;
         ret_int(with::<Instant, _>(h, |i| i.parts().1)?)
     };
-    fn "toString" "()Ljava/lang/String;" => |_, _, _, _, _, _| {
-        refuse(Reason::Unmodelled, "Instant.toString")
+    fn "toString" "()Ljava/lang/String;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        match with::<Instant, _>(h, |i| i.to_java_string())? {
+            Some(text) => ev.alloc_str(&text).map(Some),
+            None => refuse(Reason::Unmodelled, "Instant.toString of this year"),
+        }
     };
 }
 
@@ -113,6 +135,11 @@ native_object!(Utc, _s => "Ljava/time/ZoneOffset;",
     }
 );
 
+/// `ZoneOffset.UTC`.
+pub(super) fn utc_offset(ev: &mut Evaluator<'_, '_>) -> EvalResult<EvalValue> {
+    ev.singleton("java.time:UTC", |ev| ev.alloc_native(make_native(Utc)))
+}
+
 /// An `OffsetDateTime` or `LocalDateTime` in UTC: its instant and its class.
 #[derive(Debug)]
 pub struct DateTime(i64, &'static str);
@@ -130,7 +157,7 @@ class! {
         implements ["Ljava/lang/Comparable;"];
     sget "UTC" "Ljava/time/ZoneOffset;" => |ev, _, _, _| {
         ev.charge(1)?;
-        ev.singleton("java.time:UTC", |ev| ev.alloc_native(make_native(Utc)))
+        utc_offset(ev)
     };
 }
 

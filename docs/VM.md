@@ -113,7 +113,7 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `concurrent`, `thread` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Message`, `Messenger`, `LockSupport` |
 | `accounts` | `Account`, `AccountManager` with a store that starts empty. The app may manage accounts of every type, as if it had the authenticator for each, but no authenticator runs: `blockingGetAuthToken` without a stored token gives `null`, `getAuthToken` is refused, `removeAccount` always succeeds. An `AccountManagerCallback` is refused |
 | `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
-| `text`, `timezone` | `Date`, `Instant` (its numbers and its ISO date in UTC), `SimpleDateFormat` (formatting only), `TimeZone` |
+| `text`, `timezone`, `clock` | `Date`, `Instant` (its numbers, its text and its ISO date in UTC), `Clock` (without `offset` and `tick`), `ZoneId` (its id, no rules), `SimpleDateFormat` (formatting only), `TimeZone` |
 | `uri` | `android.net.Uri` and `Uri.Builder` with Android's encoding and parsing. A `Uri` is its text: `build()` refuses the few parts the text would read back differently, such as an empty query or a path that starts with `//` without an authority |
 | `net` | `URLEncoder.encode` and `URLDecoder.decode` with a charset name or the default UTF-8. The overloads with a `Charset` are not modelled |
 | `service_loader` | `java.util.ServiceLoader` over the `META-INF/services` files of the APK, without `stream` and `findFirst` |
@@ -165,9 +165,9 @@ A class of a dynamically loaded DEX is visible only through the loader that hold
 - **Process.** pid 10420 (also the main thread's tid), ppid 1000, uid 10123 and the same gid, for `Os`, `Process`, `UserHandle`, `Binder` and `ApplicationInfo`. A second Java thread has a tid of its own.
 - **System properties.** `DeviceProfile::system_properties` derives them from the table for `SystemProperties` and `getprop`. A property the phone has not, or that SELinux denies an untrusted app, reads as empty: `ro.serialno`, `ro.arch`, and on these Android versions `ro.debuggable` and `ro.secure`. (On Android 13 an app that targets API 30 or lower may still read the last two; the sandbox does not model that.) `vfs.setProperty` in a script sets a property for both sides.
 - **Environment.** What init exports plus the `TMPDIR` of `ActivityThread`. The class path variables (`BOOTCLASSPATH` and its relatives) are missing.
-- **Clock.** `VmClock` starts at 2025-01-01 00:00 UTC with one hour of uptime, and moves when it is read (1 ms) or slept on. `currentTimeMillis` is its wall time; `nanoTime`, `elapsedRealtime` and `uptimeMillis` are its uptime.
+- **Clock.** `VmClock` starts at 2025-01-01 00:00 UTC with one hour of uptime, and moves when it is read (1 ms) or slept on. `currentTimeMillis` and `java.time.Clock` give its wall time; `nanoTime`, `elapsedRealtime` and `uptimeMillis` are its uptime.
 - **Heap.** `Runtime.maxMemory()` is `dalvik.vm.heapgrowthlimit`, 256 MiB. `android:largeHeap` is not read.
-- **Time zones.** `TimeZone` knows the zones of the presets and some common ones with the daylight-saving rules since 2007, and refuses others.
+- **Time zones.** `TimeZone` knows the zones of the presets and some common ones with the daylight-saving rules since 2007, and refuses others. `ZoneId` has the same ids, without rules.
 
 ### Files
 
