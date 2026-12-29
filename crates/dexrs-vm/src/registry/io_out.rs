@@ -3,8 +3,10 @@
 //! target empty here too).
 
 use super::builtins::make_native;
-use super::support::{Handled, IAE, IO_EXCEPTION, NPE, arg, int, long, ret_int, void, with};
-use super::zip::{Deflater, ZipEntry, write};
+use super::support::{
+    Handled, IAE, IO_EXCEPTION, NPE, arg, int, long, lost_state, ret_int, void, with,
+};
+use super::zip::{Deflater, Inflater, ZipEntry, open_inflater, write};
 use super::{ClassDef, NativeHandle};
 use crate::android_sandbox::AndroidObj;
 use crate::eval::Evaluator;
@@ -50,6 +52,12 @@ pub(crate) enum Out {
     Gzip(DeflaterOut, u32),
     /// `ZipOutputStream`.
     Zip(ZipOut),
+    /// `InflaterOutputStream`; `owns` when `finish()` ends the inflater.
+    Inflater {
+        inf: EvalValue,
+        size: usize,
+        owns: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -217,6 +225,7 @@ fn native_write(
         Cipher(EvalValue, EvalValue),
         Deflate,
         Zip,
+        Inflate,
     }
     ev.charge(1 + b.len() as u64)?;
     if with::<OutStream, _>(h, |s| matches!(s.kind, Out::Bytes(_)))? {
@@ -252,6 +261,7 @@ fn native_write(
             Step::Deflate
         }
         Out::Zip(_) => Step::Zip,
+        Out::Inflater { .. } => Step::Inflate,
     })?;
     match step {
         Step::Done => Ok(()),
@@ -287,6 +297,7 @@ fn native_write(
         }
         Step::Deflate => deflate_write(ev, h, b),
         Step::Zip => zip_write(ev, h, b),
+        Step::Inflate => inflate_write(ev, h, b),
     }
 }
 
@@ -366,6 +377,100 @@ fn deflate_finish(ev: &mut Evaluator<'_, '_>, h: &NativeHandle) -> EvalResult<()
             return Ok(());
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// InflaterOutputStream
+// ---------------------------------------------------------------------------
+
+/// `out`, the inflater, the buffer size and whether the stream owns the inflater; a closed stream
+/// throws.
+fn inflater_parts(
+    ev: &mut Evaluator<'_, '_>,
+    h: &NativeHandle,
+) -> EvalResult<(EvalValue, NativeHandle, usize, bool)> {
+    zip_open(ev, h)?;
+    let (out, inf, size, owns) = with::<OutStream, _>(h, |s| match &s.kind {
+        Out::Inflater { inf, size, owns } => Some((s.output.clone(), inf.clone(), *size, *owns)),
+        _ => None,
+    })?
+    .ok_or_else(lost_state)?;
+    let inf = ev
+        .native_of::<Inflater>(&inf)
+        .ok_or(Refusal::new(Reason::Unmodelled, "Inflater subclass"))?;
+    Ok((out, inf, size, owns))
+}
+
+/// Inflates up to `size` bytes into `out`; whether there were any.
+fn inflate_piece(
+    ev: &mut Evaluator<'_, '_>,
+    out: &EvalValue,
+    inf: &NativeHandle,
+    size: usize,
+) -> EvalResult<bool> {
+    open_inflater(ev, inf)?;
+    match with::<Inflater, _>(inf, |i| i.inflate(size))? {
+        Err(msg) => ev.throw_java(ZIP_EXCEPTION, Some(msg)),
+        Ok(piece) if piece.is_empty() => Ok(false),
+        Ok(piece) => {
+            ev.charge(piece.len() as u64)?;
+            ev.out_write(out, &piece)?;
+            Ok(true)
+        }
+    }
+}
+
+fn inflate_write(ev: &mut Evaluator<'_, '_>, h: &NativeHandle, b: &[u8]) -> EvalResult<()> {
+    let (out, inf, size, _) = inflater_parts(ev, h)?;
+    if b.is_empty() {
+        return Ok(());
+    }
+    let mut parts = b.chunks(512);
+    loop {
+        if with::<Inflater, _>(&inf, |i| i.remaining() == 0)? {
+            let Some(part) = parts.next() else {
+                return Ok(());
+            };
+            with::<Inflater, _>(&inf, |i| i.set_input(part.to_vec()))?;
+        }
+        while inflate_piece(ev, &out, &inf, size)? {}
+        let (finished, needs_dict) = with::<Inflater, _>(&inf, |i| (i.finished, i.needs_dict))?;
+        if finished {
+            return Ok(());
+        }
+        if needs_dict {
+            return ev.throw_java(ZIP_EXCEPTION, Some("ZLIB dictionary missing"));
+        }
+    }
+}
+
+/// `flush()`: nothing at all, not even `out.flush()`, once the data ended.
+fn inflate_flush(ev: &mut Evaluator<'_, '_>, h: &NativeHandle) -> EvalResult<()> {
+    let (out, inf, size, _) = inflater_parts(ev, h)?;
+    if with::<Inflater, _>(&inf, |i| i.finished)? {
+        return Ok(());
+    }
+    while with::<Inflater, _>(&inf, |i| !i.finished && i.remaining() != 0)?
+        && inflate_piece(ev, &out, &inf, size)?
+    {}
+    ev.out_flush(&out)
+}
+
+fn inflate_finish(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    h: &NativeHandle,
+    _: &str,
+    _: &str,
+    _: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let (_, inf, _, owns) = inflater_parts(ev, h)?;
+    ev.out_flush(&EvalValue::Ref(id))?;
+    if owns {
+        with::<Inflater, _>(&inf, Inflater::end)?;
+    }
+    void()
 }
 
 // ---------------------------------------------------------------------------
@@ -645,6 +750,9 @@ fn write_array(
 
 fn flush_native(ev: &mut Evaluator<'_, '_>, h: &NativeHandle) -> EvalResult<()> {
     ev.charge(1)?;
+    if with::<OutStream, _>(h, |s| matches!(s.kind, Out::Inflater { .. }))? {
+        return inflate_flush(ev, h);
+    }
     let (out, held, sync) = with::<OutStream, _>(h, |s| match &mut s.kind {
         Out::Base | Out::Bytes(_) => (EvalValue::Null, Vec::new(), false),
         Out::Buffered { buf, .. } => (s.output.clone(), std::mem::take(buf), false),
@@ -684,6 +792,24 @@ fn flush(
     void()
 }
 
+/// `try { done } finally { out.close(); }`.
+fn close_after(
+    ev: &mut Evaluator<'_, '_>,
+    h: &NativeHandle,
+    done: EvalResult<()>,
+) -> EvalResult<()> {
+    if done.as_ref().is_err_and(|r| r.reason != Reason::Throws) {
+        return done;
+    }
+    let pending = ev.pending_exception.take();
+    let out = output(h)?;
+    ev.out_close(&out)?;
+    if done.is_err() {
+        ev.pending_exception = pending;
+    }
+    done
+}
+
 fn close(
     ev: &mut Evaluator<'_, '_>,
     id: ObjId,
@@ -698,6 +824,7 @@ fn close(
         Cipher(EvalValue),
         Deflater,
         Zip,
+        Inflater,
     }
     ev.charge(1)?;
     let (how, again) = with::<OutStream, _>(h, |s| {
@@ -706,6 +833,7 @@ fn close(
             Out::Cipher(c) => How::Cipher(c.clone()),
             Out::Deflater(_) | Out::Gzip(..) => How::Deflater,
             Out::Zip(_) => How::Zip,
+            Out::Inflater { .. } => How::Inflater,
             _ => How::Filter,
         };
         (how, s.closed)
@@ -719,17 +847,14 @@ fn close(
             // `FilterOutputStream.close()`: flush (virtually), then close `out` either way.
             with::<OutStream, _>(h, |s| s.closed = true)?;
             let flushed = ev.out_flush(&EvalValue::Ref(id));
-            if flushed.as_ref().is_err_and(|r| r.reason != Reason::Throws) {
-                flushed?;
-                return void();
-            }
-            let pending = ev.pending_exception.take();
-            let out = output(h)?;
-            ev.out_close(&out)?;
-            if flushed.is_err() {
-                ev.pending_exception = pending;
-                flushed?;
-            }
+            close_after(ev, h, flushed)?;
+            return void();
+        }
+        How::Inflater => {
+            let finished = ev.java_call(&EvalValue::Ref(id), "finish", "()V", &[]);
+            let closed = close_after(ev, h, finished.map(|_| ()));
+            with::<OutStream, _>(h, |s| s.closed = true)?;
+            closed?;
             return void();
         }
         How::Cipher(cipher) => {
@@ -875,6 +1000,7 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &DEFLATER_OUTPUT_STREAM,
     &GZIP_OUTPUT_STREAM,
     &ZIP_OUTPUT_STREAM,
+    &INFLATER_OUTPUT_STREAM,
 ];
 
 class! {
@@ -1234,4 +1360,46 @@ class! {
         with_zip(h, |z| z.comment = c.into_bytes())?;
         void()
     };
+}
+
+fn inflater_stream_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    desc: &str,
+    args: &[EvalValue],
+) -> EvalResult<()> {
+    if arg(args, 1).is_null() {
+        return ev.throw_java(NPE, Some("Null output"));
+    }
+    let owns = desc == "(Ljava/io/OutputStream;)V";
+    let inf = if owns {
+        ev.alloc_native(make_native(Inflater::new(false)))?
+    } else {
+        arg(args, 2)
+    };
+    if inf.is_null() {
+        return ev.throw_java(NPE, Some("Null inflater"));
+    }
+    let size = if desc.ends_with("I)V") {
+        int(args, 3)?
+    } else {
+        512
+    };
+    if size <= 0 {
+        return ev.throw_java(IAE, Some("Buffer size < 1"));
+    }
+    let size = size as usize;
+    if size > crate::jdk::MAX_SIZE_ARG {
+        return refuse(Reason::Size, "stream buffer size");
+    }
+    let kind = Out::Inflater { inf, size, owns };
+    wrap(ev, recv, args, "Ljava/util/zip/InflaterOutputStream;", kind)
+}
+
+class! {
+    INFLATER_OUTPUT_STREAM = "Ljava/util/zip/InflaterOutputStream;" extends "Ljava/io/FilterOutputStream;" implements [];
+    new "(Ljava/io/OutputStream;)V" => inflater_stream_init;
+    new "(Ljava/io/OutputStream;Ljava/util/zip/Inflater;)V" => inflater_stream_init;
+    new "(Ljava/io/OutputStream;Ljava/util/zip/Inflater;I)V" => inflater_stream_init;
+    fn "finish" "()V" => inflate_finish;
 }

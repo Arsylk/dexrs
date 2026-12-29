@@ -13575,3 +13575,95 @@ fn loggers_follow_their_parents() {
     })
     .expect("smali test ran");
 }
+
+/// Runs `run()Ljava/lang/String;` of `class`, the one class in `smali`.
+fn run_text(class: &str, smali: &str) -> String {
+    with_smali(&[("Main.smali", smali)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, class, "run", "()Ljava/lang/String;");
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let rep = sess.call(&base_req(run, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        wire_text(rep.response.value.as_ref().unwrap())
+    })
+    .expect("smali test ran")
+}
+
+const INFLATER_OUT_SMALI: &str = r#".class public Ltest/InflaterOut;
+.super Ljava/lang/Object;
+
+.method private static add(Ljava/io/OutputStream;Ljava/lang/Throwable;)V
+    .registers 3
+    invoke-virtual {p1}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/String;->getBytes()[B
+    move-result-object v0
+    invoke-virtual {p0, v0}, Ljava/io/OutputStream;->write([B)V
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 7
+    const-string v0, "hello hello hello"
+    invoke-virtual {v0}, Ljava/lang/String;->getBytes()[B
+    move-result-object v0
+    new-instance v1, Ljava/io/ByteArrayOutputStream;
+    invoke-direct {v1}, Ljava/io/ByteArrayOutputStream;-><init>()V
+    new-instance v2, Ljava/util/zip/DeflaterOutputStream;
+    invoke-direct {v2, v1}, Ljava/util/zip/DeflaterOutputStream;-><init>(Ljava/io/OutputStream;)V
+    invoke-virtual {v2, v0}, Ljava/io/OutputStream;->write([B)V
+    invoke-virtual {v2}, Ljava/io/OutputStream;->close()V
+    invoke-virtual {v1}, Ljava/io/ByteArrayOutputStream;->toByteArray()[B
+    move-result-object v0
+
+    new-instance v1, Ljava/io/ByteArrayOutputStream;
+    invoke-direct {v1}, Ljava/io/ByteArrayOutputStream;-><init>()V
+    new-instance v3, Ljava/util/zip/Inflater;
+    invoke-direct {v3}, Ljava/util/zip/Inflater;-><init>()V
+    new-instance v2, Ljava/util/zip/InflaterOutputStream;
+    const/4 v4, 0x3
+    invoke-direct {v2, v1, v3, v4}, Ljava/util/zip/InflaterOutputStream;-><init>(Ljava/io/OutputStream;Ljava/util/zip/Inflater;I)V
+    const/4 v4, 0x0
+    aget-byte v5, v0, v4
+    invoke-virtual {v2, v5}, Ljava/util/zip/InflaterOutputStream;->write(I)V
+    const/4 v4, 0x1
+    array-length v5, v0
+    add-int/lit8 v5, v5, -0x1
+    invoke-virtual {v2, v0, v4, v5}, Ljava/util/zip/InflaterOutputStream;->write([BII)V
+    invoke-virtual {v2}, Ljava/util/zip/InflaterOutputStream;->close()V
+    invoke-virtual {v2}, Ljava/util/zip/InflaterOutputStream;->close()V
+    :closed_start
+    invoke-virtual {v2}, Ljava/util/zip/InflaterOutputStream;->flush()V
+    :closed_end
+    .catch Ljava/io/IOException; {:closed_start .. :closed_end} :closed
+    :bad
+    new-instance v2, Ljava/util/zip/InflaterOutputStream;
+    invoke-direct {v2, v1}, Ljava/util/zip/InflaterOutputStream;-><init>(Ljava/io/OutputStream;)V
+    const/4 v0, 0x4
+    new-array v0, v0, [B
+    :zip_start
+    invoke-virtual {v2, v0}, Ljava/io/OutputStream;->write([B)V
+    :zip_end
+    .catch Ljava/util/zip/ZipException; {:zip_start .. :zip_end} :zip
+    :done
+    invoke-virtual {v1}, Ljava/io/ByteArrayOutputStream;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :closed
+    move-exception v0
+    invoke-static {v1, v0}, Ltest/InflaterOut;->add(Ljava/io/OutputStream;Ljava/lang/Throwable;)V
+    goto :bad
+    :zip
+    move-exception v0
+    invoke-static {v1, v0}, Ltest/InflaterOut;->add(Ljava/io/OutputStream;Ljava/lang/Throwable;)V
+    goto :done
+.end method
+"#;
+
+#[test]
+fn inflater_output_stream_writes_inflated_data() {
+    assert_eq!(
+        run_text("Ltest/InflaterOut;", INFLATER_OUT_SMALI),
+        "hello hello helloStream closedunknown compression method"
+    );
+}

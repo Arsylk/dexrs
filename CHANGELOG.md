@@ -13,6 +13,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `UserManager`, of a phone with one user who has unlocked it, `LocaleManager`, `Class.isAssignableFrom`.
 - Default methods of an app's interfaces run.
 - `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.
+- `InflaterOutputStream`.
 
 ### Fixes
 

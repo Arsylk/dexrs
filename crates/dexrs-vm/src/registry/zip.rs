@@ -34,8 +34,8 @@ pub struct Inflater {
     nowrap: bool,
     input: Vec<u8>,
     pos: usize,
-    finished: bool,
-    needs_dict: bool,
+    pub(super) finished: bool,
+    pub(super) needs_dict: bool,
     total_in: u64,
     total_out: u64,
     ended: bool,
@@ -44,7 +44,7 @@ pub struct Inflater {
 native_object!(Inflater, _s => "Ljava/util/zip/Inflater;");
 
 impl Inflater {
-    fn new(nowrap: bool) -> Self {
+    pub(super) fn new(nowrap: bool) -> Self {
         Self {
             state: Box::new(Inflate::new(nowrap)),
             nowrap,
@@ -58,11 +58,11 @@ impl Inflater {
         }
     }
 
-    fn remaining(&self) -> usize {
+    pub(super) fn remaining(&self) -> usize {
         self.input.len() - self.pos
     }
 
-    fn set_input(&mut self, input: Vec<u8>) {
+    pub(super) fn set_input(&mut self, input: Vec<u8>) {
         self.input = input;
         self.pos = 0;
     }
@@ -74,8 +74,13 @@ impl Inflater {
         rest
     }
 
+    pub(super) fn end(&mut self) {
+        self.ended = true;
+        self.set_input(Vec::new());
+    }
+
     /// `inflate` into a buffer of `len` bytes.
-    fn inflate(&mut self, len: usize) -> Result<Vec<u8>, &'static str> {
+    pub(super) fn inflate(&mut self, len: usize) -> Result<Vec<u8>, &'static str> {
         // No input inflates past 1032 times its size, so a large buffer is not allocated for
         // the little one call can produce; the decoder holds at most 8 bytes and one match.
         let cap = (self.remaining() + 8).saturating_mul(1032) + 258;
@@ -92,7 +97,7 @@ impl Inflater {
     }
 }
 
-fn open_inflater(ev: &mut Evaluator<'_, '_>, h: &NativeHandle) -> EvalResult<()> {
+pub(super) fn open_inflater(ev: &mut Evaluator<'_, '_>, h: &NativeHandle) -> EvalResult<()> {
     ev.charge(1)?;
     if with::<Inflater, _>(h, |i| i.ended)? {
         return ev.throw_java(NPE, Some("Inflater has been closed"));
@@ -198,10 +203,7 @@ class! {
     };
     fn "end" "()V" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
-        with::<Inflater, _>(h, |i| {
-            i.ended = true;
-            i.set_input(Vec::new());
-        })?;
+        with::<Inflater, _>(h, Inflater::end)?;
         void()
     };
 }
