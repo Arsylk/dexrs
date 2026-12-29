@@ -1890,6 +1890,29 @@ impl Evaluator<'_, '_> {
             })();
             return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
         }
+        if name == "cast" && desc == "(Ljava/lang/Object;)Ljava/lang/Object;" {
+            let res = (|| {
+                self.charge(1)?;
+                let class = Self::class_arg(args, 0)?;
+                let o = args
+                    .get(1)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "argument count"))?;
+                if o.is_null() {
+                    return Ok(Some(EvalValue::Null));
+                }
+                if class.len() != 1 && self.instance_of(o, &class)? {
+                    return Ok(Some(o.clone()));
+                }
+                let from = self.heap.runtime_desc(o).unwrap_or_default();
+                let msg = format!(
+                    "Cannot cast {} to {}",
+                    binary_name(&from).unwrap_or_default(),
+                    binary_name(&class).unwrap_or_default()
+                );
+                self.throw_java("Ljava/lang/ClassCastException;", Some(&msg))
+            })();
+            return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+        }
         match (name, desc) {
             (
                 "getAnnotations" | "getDeclaredAnnotations",

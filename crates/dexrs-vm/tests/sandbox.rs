@@ -13731,3 +13731,41 @@ const SPLIT_NAMES_SMALI: &str = r#".class public Ltest/SplitNames;
 fn split_names_are_null_without_splits() {
     assert_eq!(run_text("Ltest/SplitNames;", SPLIT_NAMES_SMALI), "one APK");
 }
+
+const CLASS_CAST_SMALI: &str = r#".class public Ltest/ClassCast;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 5
+    const-class v0, Ljava/lang/CharSequence;
+    const/4 v1, 0x0
+    invoke-virtual {v0, v1}, Ljava/lang/Class;->cast(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v1
+    if-nez v1, :wrong
+    const-string v1, "text"
+    invoke-virtual {v0, v1}, Ljava/lang/Class;->cast(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v2
+    if-ne v1, v2, :wrong
+    const-class v0, [Ltest/ClassCast;
+    :start
+    invoke-virtual {v0, v1}, Ljava/lang/Class;->cast(Ljava/lang/Object;)Ljava/lang/Object;
+    :end
+    .catch Ljava/lang/ClassCastException; {:start .. :end} :caught
+    :wrong
+    const-string v0, "wrong"
+    return-object v0
+    :caught
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn class_cast_checks_the_object() {
+    assert_eq!(
+        run_text("Ltest/ClassCast;", CLASS_CAST_SMALI),
+        "Cannot cast java.lang.String to [Ltest.ClassCast;"
+    );
+}
