@@ -19081,3 +19081,89 @@ fn the_keyguard_has_no_secure_lock() {
     })
     .expect("smali test ran");
 }
+
+const ACCESSIBILITY_SMALI: &str = r#"
+.class public Ltest/Accessibility;
+.super Ljava/lang/Object;
+.implements Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;
+.implements Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public onAccessibilityStateChanged(Z)V
+    .registers 2
+    return-void
+.end method
+
+.method public onTouchExplorationStateChanged(Z)V
+    .registers 2
+    return-void
+.end method
+
+.method public static run(Landroid/content/Context;)Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v3, Ltest/Accessibility;
+    invoke-direct {v3}, Ltest/Accessibility;-><init>()V
+    const-string v1, "accessibility"
+    invoke-virtual {p0, v1}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Landroid/view/accessibility/AccessibilityManager;
+    invoke-virtual {v1}, Landroid/view/accessibility/AccessibilityManager;->isEnabled()Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Landroid/view/accessibility/AccessibilityManager;->isTouchExplorationEnabled()Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v3}, Landroid/view/accessibility/AccessibilityManager;->addAccessibilityStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v3}, Landroid/view/accessibility/AccessibilityManager;->removeTouchExplorationStateChangeListener(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;)Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v3}, Landroid/view/accessibility/AccessibilityManager;->removeAccessibilityStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v3}, Landroid/view/accessibility/AccessibilityManager;->removeAccessibilityStateChangeListener(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v3}, Landroid/view/accessibility/AccessibilityManager;->addTouchExplorationStateChangeListener(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;)Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v3}, Landroid/view/accessibility/AccessibilityManager;->removeTouchExplorationStateChangeListener(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;)Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const/16 v2, 0x7d0
+    const/4 v4, 0x4
+    invoke-virtual {v1, v2, v4}, Landroid/view/accessibility/AccessibilityManager;->getRecommendedTimeoutMillis(II)I
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn accessibility_is_off_and_keeps_listeners() {
+    with_smali(&[("Accessibility.smali", ACCESSIBILITY_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let desc = "(Landroid/content/Context;)Ljava/lang/String;";
+        let run = find_method(p, "Ltest/Accessibility;", "run", desc);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let context = WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+        let rep = sess.call(&base_req(run, vec![context]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        let text = wire_text(rep.response.value.as_ref().unwrap());
+        assert_eq!(text, "001010112000");
+    })
+    .expect("smali test ran");
+}

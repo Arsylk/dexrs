@@ -23,6 +23,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Resources.getString(int, Object...)` and `Context.getString(int, Object...)`, with the locale of the resources' configuration.
 - `String.format`: `%f` in the sandbox, and `%d` for more languages with ASCII digits. Without a `Locale` argument it follows `Locale.setDefault`. A bad format string or a missing argument throws an exception the app can catch.
 - `KeyguardManager`, of an unlocked phone without a PIN, pattern or password. `newKeyguardLock` and `requestDismissKeyguard` are missing.
+- `AccessibilityManager`: adding and removing state and touch exploration listeners, which are never called as accessibility stays off, and `getRecommendedTimeoutMillis`.
 - `LockSupport`: `park`, `parkNanos`, `parkUntil` and `unpark`, on the thread scheduler.
 - `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.
 - `InflaterOutputStream`.

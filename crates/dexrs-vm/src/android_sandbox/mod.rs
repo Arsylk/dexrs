@@ -294,6 +294,9 @@ pub(crate) struct AndroidSandboxState {
     pub channels: BTreeMap<String, EvalValue>,
     /// The package `NotificationManager.setNotificationDelegate` set.
     pub notification_delegate: Option<String>,
+    /// The listeners of the `AccessibilityManager`: whether for touch exploration, and which
+    /// object (`None` for `null`).
+    pub accessibility_listeners: BTreeSet<(bool, Option<ObjId>)>,
     /// The version (`PRAGMA user_version`) of each database file, by path.
     pub databases: BTreeMap<String, i32>,
     /// The loggers of `java.util.logging`.

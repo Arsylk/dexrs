@@ -263,7 +263,22 @@ pub(crate) fn packer_builtin_method_sig(
             "Landroid/view/accessibility/AccessibilityManager;",
             "isEnabled" | "isTouchExplorationEnabled",
             "()",
+        )
+        | (
+            "Landroid/view/accessibility/AccessibilityManager;",
+            "addAccessibilityStateChangeListener" | "removeAccessibilityStateChangeListener",
+            "(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)",
+        )
+        | (
+            "Landroid/view/accessibility/AccessibilityManager;",
+            "addTouchExplorationStateChangeListener" | "removeTouchExplorationStateChangeListener",
+            "(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;)",
         ) => ("Z", false),
+        (
+            "Landroid/view/accessibility/AccessibilityManager;",
+            "getRecommendedTimeoutMillis",
+            "(II)",
+        ) => ("I", false),
         (
             "Landroid/view/accessibility/AccessibilityManager;",
             "getEnabledAccessibilityServiceList",
@@ -3222,7 +3237,7 @@ impl Evaluator<'_, '_> {
                 Some(self.charge(1).map(|()| Some(value)))
             }
             "Landroid/view/accessibility/AccessibilityManager;" => {
-                self.try_accessibility_manager_call(name, desc)
+                self.try_accessibility_manager_call(name, desc, args)
             }
             _ => None,
         }
@@ -4388,10 +4403,12 @@ impl Evaluator<'_, '_> {
         }
     }
 
+    /// A phone without accessibility services. That never changes, so no listener is called.
     fn try_accessibility_manager_call(
         &mut self,
         name: &str,
         desc: &str,
+        args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
         match (name, desc) {
             ("isEnabled" | "isTouchExplorationEnabled", "()Z") => {
@@ -4401,6 +4418,41 @@ impl Evaluator<'_, '_> {
                 self.charge(1)?;
                 self.new_list(Vec::new()).map(Some)
             })()),
+            // The user set no longer timeout, which leaves the app's own.
+            ("getRecommendedTimeoutMillis", "(II)I") => {
+                let original = args.get(1)?.clone();
+                Some(self.charge(1).map(|()| Some(original)))
+            }
+            (
+                "addAccessibilityStateChangeListener" | "removeAccessibilityStateChangeListener",
+                "(Landroid/view/accessibility/AccessibilityManager$AccessibilityStateChangeListener;)Z",
+            )
+            | (
+                "addTouchExplorationStateChangeListener"
+                | "removeTouchExplorationStateChangeListener",
+                "(Landroid/view/accessibility/AccessibilityManager$TouchExplorationStateChangeListener;)Z",
+            ) => {
+                let listener = match args.get(1)? {
+                    EvalValue::Ref(id) => Some(*id),
+                    v if v.is_null() => None,
+                    _ => return None,
+                };
+                let key = (name.contains("TouchExploration"), listener);
+                Some(self.charge(1).map(|()| {
+                    let kept = self
+                        .sandbox
+                        .as_mut()
+                        .map(|sb| &mut sb.android.accessibility_listeners);
+                    // Adding always succeeds; removing tells whether the listener was there.
+                    let done = if name.starts_with("add") {
+                        kept.map(|k| k.insert(key));
+                        true
+                    } else {
+                        kept.is_some_and(|k| k.remove(&key))
+                    };
+                    Some(EvalValue::boolean(done))
+                }))
+            }
             _ => None,
         }
     }
