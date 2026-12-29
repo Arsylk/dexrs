@@ -5,7 +5,7 @@ use super::{
     AndroidObj, ArrData, BTreeMap, EvalResult, EvalValue, Evaluator, MissingEnvKind, Obj, ObjId,
     PrefValue, Reason, Refusal, bytes_to_lower_hex, decode_hex_bytes, make_app_info,
     parse_android_prop_bool, parse_android_prop_i32, parse_android_prop_i64, refuse,
-    system_service_class, uri_percent_decode, uri_percent_encode,
+    system_service_class,
 };
 use crate::device::{DeviceProfile, START_UPTIME_MS, START_WALL_MS};
 use crate::registry::collections::Kind;
@@ -320,37 +320,6 @@ impl Evaluator<'_, '_> {
                         radio => self.alloc_str(radio).map(Some),
                     }),
             ),
-            ("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;") => {
-                let arg = args.first()?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let raw = self.read_str_req(&arg, "Uri.parse(null)")?;
-                    self.alloc_android_obj("Landroid/net/Uri;", AndroidObj::Uri(raw))
-                        .map(Some)
-                })())
-            }
-            ("Landroid/net/Uri;", "encode", "(Ljava/lang/String;)Ljava/lang/String;") => {
-                let arg = args.first()?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let Some(raw) = self.read_str_opt(&arg)? else {
-                        return Ok(Some(EvalValue::Null));
-                    };
-                    let encoded = uri_percent_encode(&raw);
-                    self.alloc_str(&encoded).map(Some)
-                })())
-            }
-            ("Landroid/net/Uri;", "decode", "(Ljava/lang/String;)Ljava/lang/String;") => {
-                let arg = args.first()?.clone();
-                Some((|| {
-                    self.charge(1)?;
-                    let Some(raw) = self.read_str_opt(&arg)? else {
-                        return Ok(Some(EvalValue::Null));
-                    };
-                    let decoded = uri_percent_decode(&raw);
-                    self.alloc_str(&decoded).map(Some)
-                })())
-            }
             // Malware environment essentials: Debug, Process, SystemProperties, virtual clock,
             // Thread.sleep, Looper, ClassLoader.getSystemClassLoader, DexFile.loadDex, Class.forName/3.
             ("Landroid/os/Debug;", "isDebuggerConnected" | "waitingForDebugger", "()Z") => {

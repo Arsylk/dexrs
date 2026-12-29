@@ -2247,15 +2247,11 @@ struct ParsedUri<'a> {
     port: i32,
     path: Option<&'a str>,
     query: Option<&'a str>,
-    fragment: Option<&'a str>,
 }
 
 impl<'a> ParsedUri<'a> {
     fn parse(raw: &'a str) -> Self {
-        let (before_frag, fragment) = match raw.split_once('#') {
-            Some((a, f)) => (a, Some(f)),
-            None => (raw, None),
-        };
+        let before_frag = raw.split_once('#').map_or(raw, |(a, _)| a);
         let (before_query, query) = match before_frag.split_once('?') {
             Some((a, q)) => (a, Some(q)),
             None => (before_frag, None),
@@ -2290,7 +2286,6 @@ impl<'a> ParsedUri<'a> {
             port,
             path,
             query,
-            fragment,
         }
     }
 }
@@ -2341,45 +2336,6 @@ fn parse_host_port(auth: &str) -> (Option<&str>, i32) {
         }
     }
     (Some(hostport), -1)
-}
-
-fn uri_percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'%' {
-            if let (Some(&h), Some(&l)) = (bytes.get(i + 1), bytes.get(i + 2)) {
-                if let (Some(hi), Some(lo)) = (hex_nibble(h), hex_nibble(l)) {
-                    out.push((hi << 4) | lo);
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        out.push(b);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn uri_percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'_' | b'-' | b'!' | b'.' | b'~' | b'\'' | b'(' | b')' | b'*'
-            )
-        {
-            out.push(char::from(b));
-        } else {
-            out.push('%');
-            out.push(hex_digit(b >> 4, true));
-            out.push(hex_digit(b & 0x0F, true));
-        }
-    }
-    out
 }
 
 fn normalize_file_path(raw: &str) -> String {

@@ -1,11 +1,10 @@
-//! `JSONObject`, `JSONArray`, `Bundle`, `Intent`, and `Uri` sandbox models.
+//! `JSONObject`, `JSONArray`, `Bundle`, and `Intent` sandbox models.
 
 use super::{
     AndroidObj, BTreeMap, BoxKind, EvalResult, EvalValue, Evaluator, JsonValue,
-    MAX_ANDROID_JSON_NODES, Obj, ObjId, ParsedUri, Reason, Refusal, bytes_to_lower_hex,
-    count_json_nodes, count_json_nodes_iter, format_json_f64, json_coerce_bool, json_coerce_f64,
-    json_coerce_i32, json_coerce_i64, json_coerce_string, json_object_to_value, refuse,
-    uri_percent_decode,
+    MAX_ANDROID_JSON_NODES, Obj, ObjId, Reason, Refusal, bytes_to_lower_hex, count_json_nodes,
+    count_json_nodes_iter, format_json_f64, json_coerce_bool, json_coerce_f64, json_coerce_i32,
+    json_coerce_i64, json_coerce_string, json_object_to_value, refuse,
 };
 
 impl Evaluator<'_, '_> {
@@ -2114,69 +2113,7 @@ impl Evaluator<'_, '_> {
         Ok(value.map(|v| self.without_box(v)))
     }
 
-    // =========================================================================
-    // android.net.Uri
-    // =========================================================================
-
-    pub(super) fn try_uri_call(
-        &mut self,
-        raw: &str,
-        name: &str,
-        desc: &str,
-        args: &[EvalValue],
-    ) -> Option<EvalResult<Option<EvalValue>>> {
-        let parsed = ParsedUri::parse(raw);
-        match (name, desc) {
-            ("getScheme", "()Ljava/lang/String;") => Some(self.opt_str_result(parsed.scheme)),
-            ("getAuthority", "()Ljava/lang/String;") => {
-                Some(self.opt_str_result(parsed.authority.map(uri_percent_decode).as_deref()))
-            }
-            ("getHost", "()Ljava/lang/String;") => Some(self.opt_str_result(parsed.host)),
-            ("getPort", "()I") => Some(self.charge(1).map(|()| Some(EvalValue::I32(parsed.port)))),
-            ("getPath", "()Ljava/lang/String;") => {
-                Some(self.opt_str_result(parsed.path.map(uri_percent_decode).as_deref()))
-            }
-            ("getLastPathSegment", "()Ljava/lang/String;") => {
-                let seg = parsed.path.and_then(|p| {
-                    let dec = uri_percent_decode(p);
-                    dec.rsplit('/').find(|s| !s.is_empty()).map(str::to_owned)
-                });
-                Some(self.opt_str_result(seg.as_deref()))
-            }
-            ("getQuery", "()Ljava/lang/String;") => {
-                Some(self.opt_str_result(parsed.query.map(uri_percent_decode).as_deref()))
-            }
-            ("getEncodedQuery", "()Ljava/lang/String;") => Some(self.opt_str_result(parsed.query)),
-            ("getFragment", "()Ljava/lang/String;") => {
-                Some(self.opt_str_result(parsed.fragment.map(uri_percent_decode).as_deref()))
-            }
-            ("getQueryParameter", "(Ljava/lang/String;)Ljava/lang/String;") => {
-                let key_arg = args.get(1)?.clone();
-                let query_owned = parsed.query.map(str::to_owned);
-                Some((|| {
-                    self.charge(1)?;
-                    let key = self.read_str_req(&key_arg, "Uri.getQueryParameter(null)")?;
-                    let Some(q) = query_owned else {
-                        return Ok(Some(EvalValue::Null));
-                    };
-                    for pair in q.split('&') {
-                        if pair.is_empty() {
-                            continue;
-                        }
-                        let (k_raw, v_raw) = pair.split_once('=').unwrap_or((pair, ""));
-                        if uri_percent_decode(k_raw) == key {
-                            let val = uri_percent_decode(v_raw);
-                            return self.alloc_str(&val).map(Some);
-                        }
-                    }
-                    Ok(Some(EvalValue::Null))
-                })())
-            }
-            _ => None,
-        }
-    }
-
-    pub(super) fn opt_str_result(&mut self, s: Option<&str>) -> EvalResult<Option<EvalValue>> {
+    pub(crate) fn opt_str_result(&mut self, s: Option<&str>) -> EvalResult<Option<EvalValue>> {
         self.charge(1)?;
         match s {
             Some(text) => self.alloc_str(text).map(Some),

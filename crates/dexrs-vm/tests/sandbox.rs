@@ -18347,3 +18347,169 @@ fn a_proxy_hands_its_calls_to_the_handler() {
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
+
+const URI_BUILDER_SMALI: &str = r#"
+.class public Ltest/Uris;
+.super Ljava/lang/Object;
+
+.method private static add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    .registers 3
+    invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const/16 v0, 0xa
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(C)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 8
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+
+    new-instance v1, Landroid/net/Uri$Builder;
+    invoke-direct {v1}, Landroid/net/Uri$Builder;-><init>()V
+    const-string v2, "https"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->scheme(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    move-result-object v1
+    const-string v2, "example.com"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->authority(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    move-result-object v1
+    const-string v2, "a b"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->appendPath(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    move-result-object v1
+    const-string v2, "k"
+    const-string v3, "v"
+    invoke-virtual {v1, v2, v3}, Landroid/net/Uri$Builder;->appendQueryParameter(Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri$Builder;
+    move-result-object v1
+    invoke-virtual {v1}, Landroid/net/Uri$Builder;->build()Landroid/net/Uri;
+    move-result-object v4
+    invoke-virtual {v4}, Landroid/net/Uri;->toString()Ljava/lang/String;
+    move-result-object v4
+    invoke-static {v0, v4}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    # A segment encodes its slash, encoded text stays, and null is the text "null".
+    const-string v2, "c/ł"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->appendPath(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    const-string v2, "d%20e/f"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->appendEncodedPath(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    const-string v2, "x&y"
+    const/4 v3, 0x0
+    invoke-virtual {v1, v2, v3}, Landroid/net/Uri$Builder;->appendQueryParameter(Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri$Builder;
+    const-string v2, "p q"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->fragment(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    invoke-static {v0, v1}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1}, Landroid/net/Uri$Builder;->build()Landroid/net/Uri;
+    move-result-object v4
+    invoke-virtual {v4}, Landroid/net/Uri;->getPathSegments()Ljava/util/List;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v4}, Landroid/net/Uri;->getLastPathSegment()Ljava/lang/String;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v4, v2}, Landroid/net/Uri;->getQueryParameter(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    # buildUpon of a parsed Uri: a relative path becomes absolute, null clears a part.
+    const-string v2, "content://u%40v@[::1]:80?q=1+2#f"
+    invoke-static {v2}, Landroid/net/Uri;->parse(Ljava/lang/String;)Landroid/net/Uri;
+    move-result-object v4
+    invoke-virtual {v4}, Landroid/net/Uri;->getUserInfo()Ljava/lang/String;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v4}, Landroid/net/Uri;->getHost()Ljava/lang/String;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    const-string v2, "q"
+    invoke-virtual {v4, v2}, Landroid/net/Uri;->getQueryParameter(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v4}, Landroid/net/Uri;->buildUpon()Landroid/net/Uri$Builder;
+    move-result-object v1
+    const-string v2, "a b/c:d"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->path(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    const-string v2, "z=%2F"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->encodedQuery(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    invoke-virtual {v1, v3}, Landroid/net/Uri$Builder;->encodedFragment(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    invoke-virtual {v1}, Landroid/net/Uri$Builder;->build()Landroid/net/Uri;
+    move-result-object v4
+    invoke-static {v0, v4}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1}, Landroid/net/Uri$Builder;->clearQuery()Landroid/net/Uri$Builder;
+    const-string v2, "h:1"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->authority(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    const-string v2, "i:1"
+    invoke-static {v0, v1}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->encodedAuthority(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    invoke-static {v0, v1}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    # Opaque URIs.
+    const-string v2, "a@b.c"
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->opaquePart(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    invoke-static {v0, v1}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1, v2}, Landroid/net/Uri$Builder;->encodedOpaquePart(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    invoke-virtual {v1}, Landroid/net/Uri$Builder;->build()Landroid/net/Uri;
+    move-result-object v4
+    invoke-static {v0, v4}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v4}, Landroid/net/Uri;->getPath()Ljava/lang/String;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1, v3}, Landroid/net/Uri$Builder;->scheme(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    :try_start
+    invoke-virtual {v1}, Landroid/net/Uri$Builder;->build()Landroid/net/Uri;
+    :try_end
+    .catch Ljava/lang/UnsupportedOperationException; {:try_start .. :try_end} :thrown
+    :done
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :thrown
+    move-exception v2
+    invoke-static {v0, v2}, Ltest/Uris;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    goto :done
+.end method
+
+.method public static hidden()Landroid/net/Uri;
+    .registers 2
+    new-instance v0, Landroid/net/Uri$Builder;
+    invoke-direct {v0}, Landroid/net/Uri$Builder;-><init>()V
+    const-string v1, "//not/authority"
+    invoke-virtual {v0, v1}, Landroid/net/Uri$Builder;->path(Ljava/lang/String;)Landroid/net/Uri$Builder;
+    invoke-virtual {v0}, Landroid/net/Uri$Builder;->build()Landroid/net/Uri;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn uri_builder_encodes_as_android_does() {
+    let text = with_smali(&[("Uris.smali", URI_BUILDER_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        // The text of this one would read back with an authority.
+        let method = find_method(p, "Ltest/Uris;", "hidden", "()Landroid/net/Uri;");
+        let rep = sess.call(&base_req(method, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Refused, "{rep:?}");
+        let method = find_method(p, "Ltest/Uris;", "run", "()Ljava/lang/String;");
+        let rep = sess.call(&base_req(method, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        wire_text(rep.response.value.as_ref().unwrap())
+    })
+    .expect("smali test ran");
+    let expected = [
+        "https://example.com/a%20b?k=v",
+        "https://example.com/a%20b/c%2F%C5%82/d%20e/f?k=v&x%26y=null#p%20q",
+        "[a b, c/ł, d e, f]",
+        "f",
+        "null",
+        "u@v",
+        "[::1]",
+        "1 2",
+        "content://u%40v@[::1]:80/a%20b/c%3Ad?z=%2F",
+        "content://h%3A1/a%20b/c%3Ad",
+        "content://i:1/a%20b/c%3Ad",
+        "content:a%40b.c",
+        "content:a@b.c",
+        "null",
+        "java.lang.UnsupportedOperationException: An opaque URI must have a scheme.",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+}

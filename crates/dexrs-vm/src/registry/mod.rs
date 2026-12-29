@@ -120,6 +120,7 @@ pub mod thread;
 pub(crate) mod throwable;
 pub mod timezone;
 pub mod types;
+pub mod uri;
 pub mod zip;
 
 use std::any::Any;
@@ -264,6 +265,7 @@ static MODULES: &[&[&ClassDef]] = &[
     sun_misc::ALL_CLASSES,
     logging::ALL_CLASSES,
     text::ALL_CLASSES,
+    uri::ALL_CLASSES,
 ];
 
 /// Indexed, read-only registry built once from the modules' `ALL_CLASSES`.

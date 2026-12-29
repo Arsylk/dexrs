@@ -402,7 +402,6 @@ pub static TYPES: &[ClassDef] = &[
     new("Landroid/util/SparseBooleanArray;", OBJECT, &[CLONEABLE]),
     new("Landroid/util/DisplayMetrics;", OBJECT, &[]),
     new("Landroid/util/Pair;", OBJECT, &[]),
-    class("Landroid/net/Uri;", OBJECT, &[PARCELABLE, COMPARABLE]),
     class("Landroid/net/ConnectivityManager;", OBJECT, &[]),
     class("Landroid/net/Network;", OBJECT, &[PARCELABLE]),
     class("Landroid/net/NetworkInfo;", OBJECT, &[PARCELABLE]),
