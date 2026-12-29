@@ -43,14 +43,6 @@ pub struct MatcherObj {
 
 native_object!(MatcherObj, _s => "Ljava/util/regex/Matcher;");
 
-fn compile(ev: &mut Evaluator<'_, '_>, source: &[u16], flags: i32) -> EvalResult<Rc<Regex>> {
-    ev.charge(1 + source.len() as u64)?;
-    match Regex::new(source, flags) {
-        Ok(re) => Ok(Rc::new(re)),
-        Err(_) => refuse(Reason::Unmodelled, "regular expression"),
-    }
-}
-
 fn search(
     ev: &mut Evaluator<'_, '_>,
     re: &Regex,
@@ -283,12 +275,26 @@ pub(crate) fn string_member(
 
 fn new_pattern(
     ev: &mut Evaluator<'_, '_>,
+    desc: &str,
+    args: &[EvalValue],
     source: &EvalValue,
     flags: i32,
-) -> EvalResult<EvalValue> {
+) -> Handled {
     let source = ev.units_of(source)?;
-    let re = compile(ev, &source, flags)?;
-    ev.alloc_native(make_native(PatternObj { source, flags, re }))
+    ev.charge(1 + source.len() as u64)?;
+    match Regex::new(&source, flags) {
+        Ok(re) => ev
+            .alloc_native(make_native(PatternObj {
+                source,
+                flags,
+                re: Rc::new(re),
+            }))
+            .map(Some),
+        Err(RegexError::Unsupported) if ev.has_sandbox_session() => {
+            ev.session_member("Ljava/util/regex/Pattern;", "compile", desc, args)
+        }
+        Err(_) => refuse(Reason::Unmodelled, "regular expression"),
+    }
 }
 
 fn pattern_call(
@@ -331,15 +337,22 @@ fn pattern_call(
 
 class! {
     PATTERN = "Ljava/util/regex/Pattern;" extends "Ljava/lang/Object;" implements ["Ljava/io/Serializable;"];
-    static "compile" "(Ljava/lang/String;)Ljava/util/regex/Pattern;" => |ev, _, _, _, args| {
-        new_pattern(ev, &arg(args, 0), 0).map(Some)
+    static "compile" "(Ljava/lang/String;)Ljava/util/regex/Pattern;" => |ev, _, _, desc, args| {
+        new_pattern(ev, desc, args, &arg(args, 0), 0)
     };
-    static "compile" "(Ljava/lang/String;I)Ljava/util/regex/Pattern;" => |ev, _, _, _, args| {
-        new_pattern(ev, &arg(args, 0), int(args, 1)?).map(Some)
+    static "compile" "(Ljava/lang/String;I)Ljava/util/regex/Pattern;" => |ev, _, _, desc, args| {
+        new_pattern(ev, desc, args, &arg(args, 0), int(args, 1)?)
     };
-    static "matches" "(Ljava/lang/String;Ljava/lang/CharSequence;)Z" => |ev, _, _, _, args| {
+    static "matches" "(Ljava/lang/String;Ljava/lang/CharSequence;)Z" => |ev, _, _, desc, args| {
         let source = ev.units_of(&arg(args, 0))?;
-        let re = compile(ev, &source, 0)?;
+        ev.charge(1 + source.len() as u64)?;
+        let re = match Regex::new(&source, 0) {
+            Ok(re) => re,
+            Err(RegexError::Unsupported) if ev.has_sandbox_session() => {
+                return ev.session_member("Ljava/util/regex/Pattern;", "matches", desc, args);
+            }
+            Err(_) => return refuse(Reason::Unmodelled, "regular expression"),
+        };
         let input = arg(args, 1);
         ev.object_id(&input)?;
         let text = ev.display(&input)?;

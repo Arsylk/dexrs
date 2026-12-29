@@ -248,6 +248,7 @@ final class SessionStore {
         String name = row.name;
         if (name.equals("getInstance") || name.equals("generateSecret")
                 || name.equals("generatePublic") || name.equals("generatePrivate")
+                || name.equals("compile") || name.equals("matcher")
                 || name.equals("valueOf") || name.equals("iterator")
                 || name.equals("subList") || name.equals("getNextEntry")) {
             return true;
@@ -296,7 +297,9 @@ final class SessionStore {
                 }
                 return v.v;
             case STRING:
-                if (!paramDesc.equals("Ljava/lang/String;") && !paramDesc.equals("Ljava/lang/Object;")) {
+                if (!paramDesc.equals("Ljava/lang/String;")
+                        && !paramDesc.equals("Ljava/lang/CharSequence;")
+                        && !paramDesc.equals("Ljava/lang/Object;")) {
                     throw new Wire.Refusal("a string where " + paramDesc + " is declared");
                 }
                 return v.v;
@@ -352,8 +355,60 @@ final class SessionStore {
                 return invokeCrypto(row, target, args, session);
             case COLLECTIONS:
                 return invokeCollection(row, target, args, session);
+            case REGEX:
+                if (row.cls.equals("Ljava/util/regex/Pattern;")
+                        || row.cls.equals("Ljava/util/regex/Matcher;")) {
+                    return invokeRegexSession(row, target, args);
+                }
+                return Exec.apply(row, target, args, session.api);
             default:
                 return Exec.apply(row, target, args, session.api);
+        }
+    }
+
+    private static Object invokeRegexSession(Whitelist.Row row, Object target, Object[] args)
+            throws Wire.Refusal, Exec.Threw {
+        Object[] callArgs = args.clone();
+        if (row.cls.equals("Ljava/util/regex/Pattern;")) {
+            if (row.name.equals("compile") || row.name.equals("matches")) {
+                if (callArgs[0] instanceof String && ((String) callArgs[0]).length() > Regex.MAX_PATTERN) {
+                    throw new Wire.Refusal("pattern longer than " + Regex.MAX_PATTERN + " characters");
+                }
+            }
+            if (row.name.equals("matches") && callArgs[1] instanceof CharSequence) {
+                CharSequence cs = (CharSequence) callArgs[1];
+                if (cs.length() > Regex.MAX_INPUT) {
+                    throw new Wire.Refusal("input longer than " + Regex.MAX_INPUT + " characters");
+                }
+                callArgs[1] = new Regex.Budgeted(cs.toString(), Regex.BUDGET);
+            } else if ((row.name.equals("matcher") || row.name.equals("split"))
+                    && callArgs[0] instanceof CharSequence) {
+                CharSequence cs = (CharSequence) callArgs[0];
+                if (cs.length() > Regex.MAX_INPUT) {
+                    throw new Wire.Refusal("input longer than " + Regex.MAX_INPUT + " characters");
+                }
+                callArgs[0] = new Regex.Budgeted(cs.toString(), Regex.BUDGET);
+            }
+        } else if (row.cls.equals("Ljava/util/regex/Matcher;")) {
+            if (row.name.equals("reset") && callArgs.length == 1 && callArgs[0] instanceof CharSequence) {
+                CharSequence cs = (CharSequence) callArgs[0];
+                if (cs.length() > Regex.MAX_INPUT) {
+                    throw new Wire.Refusal("input longer than " + Regex.MAX_INPUT + " characters");
+                }
+                callArgs[0] = new Regex.Budgeted(cs.toString(), Regex.BUDGET);
+            }
+        }
+        try {
+            Object res = Exec.reflect(row, target, callArgs);
+            if (res instanceof String && ((String) res).length() > Exec.MAX_SIZE) {
+                throw new Wire.Refusal("regex result exceeds size limit");
+            }
+            if (res instanceof String[] && ((String[]) res).length > MAX_COLLECTION_SIZE) {
+                throw new Wire.Refusal("regex split exceeds collection limit");
+            }
+            return res;
+        } catch (Regex.BudgetExceeded e) {
+            throw new Wire.Refusal(e.getMessage());
         }
     }
 
@@ -1646,6 +1701,39 @@ final class SessionStore {
                 recordCheck(r, Json.write(Wire.prim("J", 0L))
                         .equals(Json.write("value".equals(crcZero.get("reply")) ? crcZero.get("value") : null)),
                         "session CRC32 after reset equals 0: " + crcZero);
+            }
+
+            // Pattern.compile("\\p{L}+") -> matcher("abc123") -> find() -> group() through SessionStore.
+            Map<String, Object> patReply = selfTestCall(store, sid,
+                    "Ljava/util/regex/Pattern;", "compile",
+                    "(Ljava/lang/String;)Ljava/util/regex/Pattern;",
+                    null, Wire.string("\\p{L}+"));
+            Object patHandle = "value".equals(patReply.get("reply")) ? patReply.get("value") : null;
+            recordCheck(r, patHandle instanceof Map
+                    && "handle".equals(((Map<?, ?>) patHandle).get("t"))
+                    && "Ljava/util/regex/Pattern;".equals(((Map<?, ?>) patHandle).get("class")),
+                    "session Pattern.compile returns Pattern handle: " + patReply);
+            if (patHandle != null) {
+                Map<String, Object> matReply = selfTestCall(store, sid,
+                        "Ljava/util/regex/Pattern;", "matcher",
+                        "(Ljava/lang/CharSequence;)Ljava/util/regex/Matcher;",
+                        patHandle, Wire.string("abc123"));
+                Object matHandle = "value".equals(matReply.get("reply")) ? matReply.get("value") : null;
+                recordCheck(r, matHandle instanceof Map
+                        && "Ljava/util/regex/Matcher;".equals(((Map<?, ?>) matHandle).get("class")),
+                        "session Pattern.matcher returns Matcher handle: " + matReply);
+                if (matHandle != null) {
+                    Map<String, Object> findReply = selfTestCall(store, sid,
+                            "Ljava/util/regex/Matcher;", "find", "()Z", matHandle);
+                    recordCheck(r, Json.write(Wire.prim("Z", Boolean.TRUE))
+                            .equals(Json.write("value".equals(findReply.get("reply")) ? findReply.get("value") : null)),
+                            "session Matcher.find returns true: " + findReply);
+                    Map<String, Object> grpReply = selfTestCall(store, sid,
+                            "Ljava/util/regex/Matcher;", "group", "()Ljava/lang/String;", matHandle);
+                    recordCheck(r, Json.write(Wire.string("abc"))
+                            .equals(Json.write("value".equals(grpReply.get("reply")) ? grpReply.get("value") : null)),
+                            "session Matcher.group returns abc: " + grpReply);
+                }
             }
         } finally {
             store.closeAll();

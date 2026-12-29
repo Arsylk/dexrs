@@ -258,6 +258,7 @@ const SYSTEM_FILES: &[SystemFile] = &[
     SystemFile("/system/framework/framework.jar", 49_754_670, 0o644, 0),
     SystemFile("/system/fonts/Roboto-Regular.ttf", 2_371_712, 0o644, 0),
     SystemFile("/system/lib64/libandroid_runtime.so", 2_146_304, 0o644, 0),
+    SystemFile("/system/lib64/libselinux.so", 145_592, 0o644, 0),
     SystemFile("/system/lib64/libandroid.so", 178_176, 0o644, 0),
     SystemFile("/system/lib64/liblog.so", 78_848, 0o644, 0),
     SystemFile("/system/lib64/libz.so", 110_592, 0o644, 0),
@@ -1184,6 +1185,7 @@ mod tests {
             "mappings overlap"
         );
         assert!(read("/proc/self/maps").contains(&install.base_apk()));
+        assert!(read("/proc/self/maps").contains("/system/lib64/libselinux.so"));
 
         let status = read("/proc/10420/status");
         let field = |name: &str| {
