@@ -112,6 +112,7 @@ pub mod scanner;
 pub mod service_loader;
 pub mod small;
 pub mod sqlite;
+pub mod stream;
 pub mod sun_misc;
 pub(crate) mod support;
 pub mod text;
@@ -259,6 +260,7 @@ static MODULES: &[&[&ClassDef]] = &[
     regex::ALL_CLASSES,
     small::ALL_CLASSES,
     sqlite::ALL_CLASSES,
+    stream::ALL_CLASSES,
     sun_misc::ALL_CLASSES,
     logging::ALL_CLASSES,
     text::ALL_CLASSES,

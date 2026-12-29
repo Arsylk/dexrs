@@ -831,6 +831,12 @@ impl Evaluator<'_, '_> {
                 let array = args.first()?.clone();
                 Some(self.arrays_as_list(&array))
             }
+            (
+                "Ljava/util/Arrays;",
+                "stream",
+                "([Ljava/lang/Object;)Ljava/util/stream/Stream;"
+                | "([Ljava/lang/Object;II)Ljava/util/stream/Stream;",
+            ) => Some(self.arrays_stream(args)),
             ("Ljava/net/InetAddress;", _, _) => self.try_inet_address_static_call(name, desc, args),
             ("Ljava/lang/Runtime;", "getRuntime", "()Ljava/lang/Runtime;") => {
                 Some(self.charge(1).and_then(|()| {

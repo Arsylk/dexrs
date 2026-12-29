@@ -43,6 +43,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Class.getTypeName` and `Class.getDeclaringClass`.
 - `sun.misc.Unsafe`, through `theUnsafe` or `getUnsafe()`: `allocateInstance`, which Gson uses for classes without a constructor it can call, field and array offsets, and `int`, `long`, `boolean` and object access. The rest is missing, `compareAndSwap*` included.
 - `java.util.ServiceLoader`: `load`, `loadInstalled`, `iterator`, `forEach` and `reload`, with the providers the APK lists in `META-INF/services`. `stream` and `findFirst` are missing.
+- `java.util.stream.Stream` from `Arrays.stream` of an object array and from the framework's collections: `filter`, `map`, `limit`, `skip`, `anyMatch`, `allMatch`, `noneMatch`, `forEach`, `count`, `findFirst`, `toArray`, and `collect` with `Collectors.toList` or `toSet`. It is lazy and stops early, as Java's is. `Optional`. The primitive streams are missing.
 - `android.util.JsonWriter`. `float` and `double` values are refused, as their text is everywhere.
 - `Bundle.clone`, `StatFs` of `/data` and shared storage, with the numbers native code gets from runidbg, and `PackageManager.checkPermission`.
 - `getClass()` of a `Charset`: `CharsetICU`, in the package it has on the device's Android version.

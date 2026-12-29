@@ -224,7 +224,6 @@ pub static TYPES: &[ClassDef] = &[
     ),
     iface("Ljava/util/Iterator;", &[]),
     iface("Ljava/util/Enumeration;", &[]),
-    iface("Ljava/util/Collection;", &["Ljava/lang/Iterable;"]),
     iface("Ljava/util/Set;", &["Ljava/util/Collection;"]),
     iface("Ljava/util/SortedSet;", &["Ljava/util/Set;"]),
     iface("Ljava/util/NavigableSet;", &["Ljava/util/SortedSet;"]),

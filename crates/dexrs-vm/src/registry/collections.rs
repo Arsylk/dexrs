@@ -196,7 +196,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Collection `v` with any unmodifiable wrappers taken off.
-    fn unwrapped(&mut self, v: &EvalValue) -> EvalResult<EvalValue> {
+    pub(super) fn unwrapped(&mut self, v: &EvalValue) -> EvalResult<EvalValue> {
         self.object_id(v)?;
         let mut v = v.clone();
         while let Some(h) = self.native_of::<Coll>(&v) {
@@ -316,7 +316,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `modCount` of the object that holds the elements of `v`.
-    fn coll_mods(&mut self, v: &EvalValue) -> EvalResult<u32> {
+    pub(super) fn coll_mods(&mut self, v: &EvalValue) -> EvalResult<u32> {
         let Some(h) = self.coll_of(v)? else {
             return Ok(0);
         };

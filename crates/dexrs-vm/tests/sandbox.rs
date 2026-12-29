@@ -17626,3 +17626,211 @@ fn service_loader_makes_the_providers_the_apk_lists() {
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
+
+/// A lambda for `StreamUse`: `log` lists the elements it got, and it matches `key`.
+const STREAM_FN_SMALI: &str = r".class public final Ltest/StreamFn;
+.super Ljava/lang/Object;
+.implements Ljava/util/function/Predicate;
+.implements Ljava/util/function/Function;
+.implements Ljava/util/function/Consumer;
+.implements Ljava/util/function/IntFunction;
+
+.field static final log:Ljava/lang/StringBuilder;
+.field final key:Ljava/lang/String;
+
+.method static constructor <clinit>()V
+    .registers 1
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    sput-object v0, Ltest/StreamFn;->log:Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public constructor <init>(Ljava/lang/String;)V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, Ltest/StreamFn;->key:Ljava/lang/String;
+    return-void
+.end method
+
+.method public accept(Ljava/lang/Object;)V
+    .registers 3
+    sget-object v0, Ltest/StreamFn;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public test(Ljava/lang/Object;)Z
+    .registers 3
+    invoke-virtual {p0, p1}, Ltest/StreamFn;->accept(Ljava/lang/Object;)V
+    iget-object v0, p0, Ltest/StreamFn;->key:Ljava/lang/String;
+    invoke-virtual {v0, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    return v0
+.end method
+
+.method public apply(Ljava/lang/Object;)Ljava/lang/Object;
+    .registers 3
+    check-cast p1, Ljava/lang/String;
+    invoke-virtual {p1}, Ljava/lang/String;->toUpperCase()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {p0, v0}, Ltest/StreamFn;->accept(Ljava/lang/Object;)V
+    return-object v0
+.end method
+
+.method public apply(I)Ljava/lang/Object;
+    .registers 3
+    new-array v0, p1, [Ljava/lang/String;
+    return-object v0
+.end method
+";
+
+const STREAM_USE_SMALI: &str = r#".class public Ltest/StreamUse;
+.super Ljava/lang/Object;
+
+.method static line(Ljava/lang/Object;)V
+    .registers 3
+    sget-object v0, Ltest/StreamFn;->log:Ljava/lang/StringBuilder;
+    const-string v1, " "
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v1, "\n"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method static line(Z)V
+    .registers 2
+    invoke-static {p0}, Ljava/lang/String;->valueOf(Z)Ljava/lang/String;
+    move-result-object v0
+    invoke-static {v0}, Ltest/StreamUse;->line(Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method static f(Ljava/lang/String;)Ltest/StreamFn;
+    .registers 2
+    new-instance v0, Ltest/StreamFn;
+    invoke-direct {v0, p0}, Ltest/StreamFn;-><init>(Ljava/lang/String;)V
+    return-object v0
+.end method
+
+.method static two([Ljava/lang/Object;)Ljava/util/stream/Stream;
+    .registers 3
+    invoke-static {p0}, Ljava/util/Arrays;->stream([Ljava/lang/Object;)Ljava/util/stream/Stream;
+    move-result-object v0
+    const-wide/16 v1, 0x2
+    invoke-interface {v0, v1, v2}, Ljava/util/stream/Stream;->limit(J)Ljava/util/stream/Stream;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 8
+    const-string v0, "a,b,c"
+    const-string v1, ","
+    invoke-virtual {v0, v1}, Ljava/lang/String;->split(Ljava/lang/String;)[Ljava/lang/String;
+    move-result-object v0
+    const-string v1, "a"
+    invoke-static {v1}, Ltest/StreamUse;->f(Ljava/lang/String;)Ltest/StreamFn;
+    move-result-object v1
+    const-string v2, "c"
+    invoke-static {v2}, Ltest/StreamUse;->f(Ljava/lang/String;)Ltest/StreamFn;
+    move-result-object v2
+
+    # The limit ends the first one, the match the second.
+    invoke-static {v0}, Ltest/StreamUse;->two([Ljava/lang/Object;)Ljava/util/stream/Stream;
+    move-result-object v3
+    invoke-interface {v3, v2}, Ljava/util/stream/Stream;->anyMatch(Ljava/util/function/Predicate;)Z
+    move-result v4
+    invoke-static {v4}, Ltest/StreamUse;->line(Z)V
+    invoke-static {v0}, Ltest/StreamUse;->two([Ljava/lang/Object;)Ljava/util/stream/Stream;
+    move-result-object v4
+    invoke-interface {v4, v1}, Ljava/util/stream/Stream;->anyMatch(Ljava/util/function/Predicate;)Z
+    move-result v4
+    invoke-static {v4}, Ltest/StreamUse;->line(Z)V
+    invoke-static {v0}, Ltest/StreamUse;->two([Ljava/lang/Object;)Ljava/util/stream/Stream;
+    move-result-object v4
+    invoke-interface {v4, v1}, Ljava/util/stream/Stream;->allMatch(Ljava/util/function/Predicate;)Z
+    move-result v4
+    invoke-static {v4}, Ltest/StreamUse;->line(Z)V
+
+    # A stream works once.
+    :try
+    invoke-interface {v3}, Ljava/util/stream/Stream;->count()J
+    :end
+    .catch Ljava/lang/IllegalStateException; {:try .. :end} :used
+    goto :after
+    :used
+    move-exception v3
+    invoke-virtual {v3}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v3
+    invoke-static {v3}, Ltest/StreamUse;->line(Ljava/lang/Object;)V
+    :after
+
+    # A list: each element goes through `filter` and `map` before the next one is read.
+    new-instance v3, Ljava/util/ArrayList;
+    invoke-static {v0}, Ljava/util/Arrays;->asList([Ljava/lang/Object;)Ljava/util/List;
+    move-result-object v4
+    invoke-direct {v3, v4}, Ljava/util/ArrayList;-><init>(Ljava/util/Collection;)V
+    invoke-interface {v3, v4}, Ljava/util/List;->addAll(Ljava/util/Collection;)Z
+    invoke-interface {v3}, Ljava/util/List;->stream()Ljava/util/stream/Stream;
+    move-result-object v4
+    invoke-interface {v4, v1}, Ljava/util/stream/Stream;->filter(Ljava/util/function/Predicate;)Ljava/util/stream/Stream;
+    move-result-object v4
+    invoke-interface {v4, v1}, Ljava/util/stream/Stream;->map(Ljava/util/function/Function;)Ljava/util/stream/Stream;
+    move-result-object v4
+    invoke-interface {v4, v1}, Ljava/util/stream/Stream;->toArray(Ljava/util/function/IntFunction;)[Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, [Ljava/lang/String;
+    invoke-static {v4}, Ljava/util/Arrays;->toString([Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v4
+    invoke-static {v4}, Ltest/StreamUse;->line(Ljava/lang/Object;)V
+
+    # The rest of a range, an unmodifiable view into a set, and the first match.
+    const/4 v4, 0x1
+    const/4 v5, 0x3
+    invoke-static {v0, v4, v5}, Ljava/util/Arrays;->stream([Ljava/lang/Object;II)Ljava/util/stream/Stream;
+    move-result-object v4
+    invoke-interface {v4, v1}, Ljava/util/stream/Stream;->forEach(Ljava/util/function/Consumer;)V
+    invoke-static {v3}, Ljava/util/Collections;->unmodifiableCollection(Ljava/util/Collection;)Ljava/util/Collection;
+    move-result-object v4
+    invoke-interface {v4}, Ljava/util/Collection;->stream()Ljava/util/stream/Stream;
+    move-result-object v4
+    invoke-static {}, Ljava/util/stream/Collectors;->toSet()Ljava/util/stream/Collector;
+    move-result-object v5
+    invoke-interface {v4, v5}, Ljava/util/stream/Stream;->collect(Ljava/util/stream/Collector;)Ljava/lang/Object;
+    move-result-object v4
+    invoke-static {v4}, Ltest/StreamUse;->line(Ljava/lang/Object;)V
+    invoke-interface {v3}, Ljava/util/List;->stream()Ljava/util/stream/Stream;
+    move-result-object v4
+    invoke-interface {v4, v2}, Ljava/util/stream/Stream;->filter(Ljava/util/function/Predicate;)Ljava/util/stream/Stream;
+    move-result-object v4
+    invoke-interface {v4}, Ljava/util/stream/Stream;->findFirst()Ljava/util/Optional;
+    move-result-object v4
+    invoke-static {v4}, Ltest/StreamUse;->line(Ljava/lang/Object;)V
+
+    sget-object v0, Ltest/StreamFn;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn streams_are_lazy_and_stop_early() {
+    let sources = [
+        ("StreamFn.smali", STREAM_FN_SMALI),
+        ("StreamUse.smali", STREAM_USE_SMALI),
+    ];
+    let text = run_texts("Ltest/StreamUse;", &sources);
+    let expected = [
+        "ab false",
+        "a true",
+        "ab false",
+        " stream has already been operated upon or closed",
+        "aAbcaAbc [A, A]",
+        "bc [a, b, c]",
+        "abc Optional[c]",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+}
