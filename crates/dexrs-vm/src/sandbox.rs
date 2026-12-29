@@ -744,8 +744,17 @@ fn program_value_to_eval(
     desc: &str,
     v: &ProgramValue,
 ) -> EvalResult<EvalValue> {
+    Ok(scalar_value(ev, desc, v)?.unwrap_or_else(|| default_eval_of(desc)))
+}
+
+/// The primitive, string or class literal `v` of type `desc`, `None` for another value.
+pub(crate) fn scalar_value(
+    ev: &mut Evaluator<'_, '_>,
+    desc: &str,
+    v: &ProgramValue,
+) -> EvalResult<Option<EvalValue>> {
     let s = ev.cx.program.symbols();
-    Ok(match (desc, v) {
+    Ok(Some(match (desc, v) {
         ("Z", ProgramValue::Boolean(b)) => EvalValue::I32(i32::from(*b)),
         ("B", ProgramValue::Byte(b)) => EvalValue::I32(i32::from(*b)),
         ("S", ProgramValue::Short(x)) => EvalValue::I32(i32::from(*x)),
@@ -765,8 +774,8 @@ fn program_value_to_eval(
         }
         ("Ljava/lang/Class;", ProgramValue::Type(t)) => EvalValue::Class(Rc::from(s.type_desc(*t))),
         (_, ProgramValue::Null) => EvalValue::Null,
-        _ => default_eval_of(desc),
-    })
+        _ => return Ok(None),
+    }))
 }
 
 /// Default zero/null [`EvalValue`] for field descriptor `desc`.

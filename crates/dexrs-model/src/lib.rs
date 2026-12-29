@@ -91,8 +91,8 @@ mod xrefs;
 pub use callsite::{CallSiteSym, HandleTarget, MethodHandleSym};
 pub use classset::ClassSet;
 pub use decl::{
-    ClassDecl, Enclosing, FieldDecl, FrameworkMethod, MAX_DECL_TEXT, MethodDecl, ParamDecl,
-    ProgramAnnotation, ProgramValue,
+    Annotated, ClassDecl, Enclosing, FieldDecl, FrameworkMethod, MAX_DECL_TEXT, MethodDecl,
+    ParamDecl, ProgramAnnotation, ProgramValue,
 };
 pub use error::{Error, Result};
 pub use hierarchy::{ChainEnd, Lub, Subtype, SuperclassChain};

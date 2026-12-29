@@ -35,7 +35,9 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Object.clone()` of an app's own object: a shallow copy if its class is `Cloneable`, `CloneNotSupportedException` otherwise.
 - `PowerManager.newWakeLock` with a `WakeLock` that counts and times out, `NotificationManager.setNotificationDelegate` and `getNotificationDelegate`, `ActivityManager.getMyMemoryState`.
 - `Date.toInstant` and an `Instant` that gives its seconds, nanoseconds and milliseconds, and its ISO date in UTC through `atOffset`. The rest of `java.time` is refused.
-- `Class.getAnnotation`, `getDeclaredAnnotation` and `isAnnotationPresent`, from the annotations in the DEX file, with `@Inherited`. An annotation that is there cannot be read yet and is refused.
+- `getAnnotation`, `getAnnotations`, their `getDeclared` forms and `isAnnotationPresent` of `Class`, `Field`, `Method` and `Constructor`, from the annotations in the DEX file, with `@Inherited`. The annotation objects give their elements, the defaults included, and have `annotationType`, `equals`, `hashCode` and `toString`. Annotations of framework classes and members are refused.
+- `Class.isRecord`.
+- `android.util.JsonWriter`. `float` and `double` values are refused, as their text is everywhere.
 - `Bundle.clone`, `StatFs` of `/data` and shared storage, with the numbers native code gets from runidbg, and `PackageManager.checkPermission`.
 - `getClass()` of a `Charset`: `CharsetICU`, in the package it has on the device's Android version.
 - `Context.checkSelfPermission` and `checkCallingOrSelfPermission`: granted for the app's own permissions and those Android grants at install, if the manifest asks for them, and denied otherwise. Refused without a manifest.
@@ -61,7 +63,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `isEmpty` and `containsAll` that an app's own collection inherits ask its `size` and `contains`, as in Java. They ran its iterator, which recursed without end when the iterator called `isEmpty`. Such a list equals itself.
 - `clone()` of an array through `Object`, which `values()` of an enum uses, works.
 - `dexrs unpack` reports the first phase that failed. It said `void` when only a later phase was fine.
-- `Class.getAnnotations` and `getDeclaredAnnotations` no longer leave out annotations silently. They gave an empty array for every class; now a class that has some, or a framework class, is refused.
+- `Class.getAnnotations` and `getDeclaredAnnotations` no longer leave out annotations silently. They gave an empty array for every class; a framework class is now refused.
 - A missing member of a modelled class is in `missing_env`. The refusal only said "object for session".
 - `getApplicationContext()` of an `Activity` or `Service` gives the app, not the component itself.
 - `getClass()` of a `Class` works. R8 uses it as a null check.

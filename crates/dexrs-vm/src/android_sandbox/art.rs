@@ -1235,6 +1235,9 @@ impl Evaluator<'_, '_> {
             AndroidObj::FrameworkField { .. } => "Ljava/lang/reflect/Field;",
             _ => return None,
         };
+        if let Some(res) = self.annotated_element_call(name, desc, args) {
+            return Some(res);
+        }
         let res = match (name, desc) {
             ("setAccessible", "(Z)V") => {
                 let flag = args.get(1)?.as_i32()? != 0;

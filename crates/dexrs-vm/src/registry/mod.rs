@@ -100,6 +100,7 @@ pub mod files;
 pub mod io_in;
 pub mod io_out;
 pub mod io_text;
+pub mod json;
 pub mod lang;
 pub mod logging;
 pub mod maps;
@@ -238,6 +239,7 @@ static MODULES: &[&[&ClassDef]] = &[
     assets::ALL_CLASSES,
     files::ALL_CLASSES,
     scanner::ALL_CLASSES,
+    json::ALL_CLASSES,
     lang::ALL_CLASSES,
     os::ALL_CLASSES,
     timezone::ALL_CLASSES,

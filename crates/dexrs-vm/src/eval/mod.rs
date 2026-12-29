@@ -28,6 +28,7 @@
 //! root call one unit per array element and string code unit of its arguments and of its
 //! returned value.
 
+mod annotations;
 mod appended;
 pub mod arith;
 mod dispatch;

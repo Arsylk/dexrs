@@ -181,6 +181,8 @@ pub(crate) enum AndroidObj {
         source: ZipSource,
         closed: bool,
     },
+    /// An annotation reflection returned.
+    Annotation(Rc<dexrs_model::ProgramAnnotation>),
     /// Any class registered in [`crate::registry::ClassRegistry`].
     Native(crate::registry::NativeHandle),
     FileDescriptor {
@@ -569,7 +571,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Whether `recv` is a program subclass instance whose class (or a program superclass)
-    /// defines a non-static, non-private method `(name, desc)`.
+    /// implements a non-static, non-private method `(name, desc)`.
     pub(crate) fn has_program_method_override(
         &self,
         recv: &EvalValue,
@@ -607,7 +609,10 @@ impl Evaluator<'_, '_> {
                 if let Some((cd, idx)) = p.method_def(mid) {
                     if cd.ty == cur {
                         if let Some(md) = cd.methods.get(idx) {
-                            if !md.access.is_static() && !md.access.is_private() {
+                            if !md.access.is_static()
+                                && !md.access.is_private()
+                                && !md.access.is_abstract()
+                            {
                                 return true;
                             }
                         }
@@ -1481,6 +1486,7 @@ impl Evaluator<'_, '_> {
             }
         }
         let text = match aobj {
+            AndroidObj::Annotation(a) => return Some(self.annotation_text(&a)),
             AndroidObj::Uri(s) | AndroidObj::File(s) | AndroidObj::Path(s) | AndroidObj::Url(s) => {
                 s
             }
@@ -1524,6 +1530,9 @@ impl Evaluator<'_, '_> {
             if let Some(out) = self.native_member(obj, h, "equals", "(Ljava/lang/Object;)Z", arg) {
                 return Some(out.map(|v| v == EvalValue::I32(1)));
             }
+        }
+        if let AndroidObj::Annotation(a) = &aobj {
+            return Some(self.annotation_equals(a, other));
         }
         let other_id = match other {
             EvalValue::Ref(id) => *id,
@@ -1581,6 +1590,7 @@ impl Evaluator<'_, '_> {
             }
         }
         let h = match aobj {
+            AndroidObj::Annotation(a) => return Some(self.annotation_hash(&a)),
             AndroidObj::Signature(bytes) => java_bytes_hash_code(&bytes),
             AndroidObj::Uri(s) | AndroidObj::File(s) | AndroidObj::Path(s) | AndroidObj::Url(s) => {
                 let units: Vec<u16> = s.encode_utf16().collect();

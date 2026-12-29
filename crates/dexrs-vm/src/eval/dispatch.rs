@@ -1594,7 +1594,7 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    fn vm_box_value(&mut self, v: EvalValue, desc: &str) -> EvalResult<EvalValue> {
+    pub(super) fn vm_box_value(&mut self, v: EvalValue, desc: &str) -> EvalResult<EvalValue> {
         let Some(kind) = BoxKind::of_prim(desc) else {
             return Ok(v);
         };

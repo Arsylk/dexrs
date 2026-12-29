@@ -736,7 +736,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Argument `i` as a `Class` value's descriptor; `null` throws in the original.
-    fn class_arg(args: &[EvalValue], i: usize) -> EvalResult<Rc<str>> {
+    pub(super) fn class_arg(args: &[EvalValue], i: usize) -> EvalResult<Rc<str>> {
         match args.get(i) {
             Some(EvalValue::Class(c)) => Ok(Rc::clone(c)),
             Some(v) if v.is_null() => refuse(Reason::Throws, "null Class"),
@@ -1774,53 +1774,6 @@ impl Evaluator<'_, '_> {
         Ok(None)
     }
 
-    /// The runtime annotations of `class`, with the `@Inherited` ones of its superclasses if
-    /// `inherited`. Those of a framework class are not known: refuses, unless only an app's
-    /// annotation is `wanted`, which no framework class has.
-    fn class_annotations(
-        &mut self,
-        class: &str,
-        wanted: Option<&str>,
-        inherited: bool,
-    ) -> EvalResult<Vec<TypeId>> {
-        self.charge(1)?;
-        if !class.starts_with('L') {
-            return Ok(Vec::new());
-        }
-        let p = self.cx.program;
-        let s = p.symbols();
-        let in_dex = |desc: &str| s.lookup_type(desc).filter(|&ty| p.class(ty).is_some());
-        let unreadable = Refusal::new(Reason::Unmodelled, "annotations of this class");
-        let Some(first) = in_dex(class) else {
-            return match wanted.and_then(in_dex) {
-                Some(_) => Ok(Vec::new()),
-                None => refuse(Reason::Unmodelled, "annotations of a framework class"),
-            };
-        };
-        let mut found = p.runtime_annotations(first).ok_or(unreadable)?;
-        self.charge(found.len() as u64)?;
-        let marker = s.lookup_type("Ljava/lang/annotation/Inherited;");
-        let mut next = p.class(first).and_then(|c| c.superclass);
-        while let Some((ty, def)) = next
-            .filter(|_| inherited)
-            .and_then(|ty| Some((ty, p.class(ty)?)))
-        {
-            let own = p.runtime_annotations(ty).ok_or(unreadable)?;
-            self.charge(1 + own.len() as u64)?;
-            for a in own {
-                // The framework has no `@Inherited` annotation.
-                let passed_on = p
-                    .runtime_annotations(a)
-                    .is_some_and(|on| marker.is_some_and(|m| on.contains(&m)));
-                if passed_on && !found.contains(&a) {
-                    found.push(a);
-                }
-            }
-            next = def.superclass;
-        }
-        Ok(found)
-    }
-
     /// Sandbox-only `java.lang.Class` reflection methods (`getClassLoader`, `getResourceAsStream`,
     /// `getDeclaredMethods`, `getMethods`, `getDeclaredFields`, `getFields`).
     ///
@@ -1960,47 +1913,19 @@ impl Evaluator<'_, '_> {
             })();
             return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
         }
+        if let Some(res) = self.annotated_element_call(name, desc, args) {
+            return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+        }
         match (name, desc) {
-            (
-                "getAnnotations" | "getDeclaredAnnotations",
-                "()[Ljava/lang/annotation/Annotation;",
-            ) => {
+            ("isRecord", "()Z") => {
                 let res = (|| {
-                    let class = Self::class_arg(args, 0)?;
-                    let found = self.class_annotations(&class, None, name == "getAnnotations")?;
-                    if !found.is_empty() {
-                        return refuse(Reason::Unmodelled, "an annotation as an object");
-                    }
-                    jdk::new_array(
-                        self,
-                        "[Ljava/lang/annotation/Annotation;",
-                        ArrData::L(Vec::new()),
-                    )
-                })();
-                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
-            }
-            (
-                "getAnnotation" | "getDeclaredAnnotation",
-                "(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;",
-            )
-            | ("isAnnotationPresent", "(Ljava/lang/Class;)Z") => {
-                let res = (|| {
-                    let asks = name == "isAnnotationPresent";
-                    let class = Self::class_arg(args, 0)?;
-                    if args.get(1).is_some_and(EvalValue::is_null) {
-                        let message = asks.then_some("annotationClass == null");
-                        return self.throw_java("Ljava/lang/NullPointerException;", message);
-                    }
-                    let wanted = Self::class_arg(args, 1)?;
-                    let inherited = name != "getDeclaredAnnotation";
-                    let wanted_ty = self.cx.program.symbols().lookup_type(&wanted);
-                    let found = self.class_annotations(&class, Some(&wanted), inherited)?;
-                    let present = wanted_ty.is_some_and(|ty| found.contains(&ty));
-                    match (asks, present) {
-                        (true, _) => Ok(Some(EvalValue::boolean(present))),
-                        (false, false) => Ok(Some(EvalValue::Null)),
-                        (false, true) => refuse(Reason::Unmodelled, "an annotation as an object"),
-                    }
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    let p = self.cx.program;
+                    let ty = p.symbols().lookup_type(&c);
+                    Ok(Some(EvalValue::boolean(
+                        ty.is_some_and(|ty| p.is_record(ty)),
+                    )))
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }
@@ -2169,8 +2094,8 @@ impl Evaluator<'_, '_> {
 
     /// Sandbox-only member reflection on `java.lang.reflect.Field` / `Method` / `Constructor`
     /// for members not listed in the pure-fold JDK table (`Field.getDeclaringClass`,
-    /// `Field.getModifiers`, `Method.getModifiers`, `Constructor.getModifiers`, `Field.set*`, and
-    /// typed primitive `Field.get*`).
+    /// `Field.getModifiers`, `Method.getModifiers`, `Constructor.getModifiers`, `Field.set*`, typed
+    /// primitive `Field.get*`, and the annotations).
     pub(crate) fn try_sandbox_member_reflection(
         &mut self,
         runtime: &str,
@@ -2180,6 +2105,11 @@ impl Evaluator<'_, '_> {
     ) -> Option<EvalResult<Option<EvalValue>>> {
         if !self.is_sandbox() {
             return None;
+        }
+        if runtime.starts_with("Ljava/lang/reflect/") {
+            if let Some(res) = self.annotated_element_call(name, desc, args) {
+                return Some(res);
+            }
         }
         let res = match (runtime, name, desc) {
             ("Ljava/lang/reflect/Field;", "getDeclaringClass", "()Ljava/lang/Class;") => (|| {
@@ -2478,7 +2408,7 @@ fn scope_of(name: &str) -> LookupScope {
 /// Whether binary name `name` is in a namespace only the boot class path defines (an app
 /// cannot define classes there), so a class the class set does not list is absent from the
 /// device's boot class path as far as the sandbox models it.
-fn is_boot_namespace(name: &str) -> bool {
+pub(super) fn is_boot_namespace(name: &str) -> bool {
     const BOOT: &[&str] = &[
         "android.",
         "com.android.",

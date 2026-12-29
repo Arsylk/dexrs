@@ -35,6 +35,7 @@ const MEMBER_CLASSES: &str = "Ldalvik/annotation/MemberClasses;";
 const SIGNATURE: &str = "Ldalvik/annotation/Signature;";
 const THROWS: &str = "Ldalvik/annotation/Throws;";
 const METHOD_PARAMETERS: &str = "Ldalvik/annotation/MethodParameters;";
+const RECORD: &str = "Ldalvik/annotation/Record;";
 const ANNOTATION_DEFAULT: &str = "Ldalvik/annotation/AnnotationDefault;";
 
 /// The most bytes of text one part of a declaration holds: a generic
@@ -96,6 +97,17 @@ pub struct ProgramAnnotation {
     pub ty: TypeId,
     /// The elements: name and value.
     pub elements: Box<[(StringId, ProgramValue)]>,
+}
+
+/// What an annotation is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Annotated {
+    /// A class.
+    Class(TypeId),
+    /// A field, by its definition's id.
+    Field(FieldId),
+    /// A method or constructor, by its definition's id.
+    Method(MethodId),
 }
 
 /// Where a class is declared, from its `EnclosingClass` or
@@ -385,26 +397,86 @@ impl Program<'_> {
         decl
     }
 
-    /// The types of the annotations that reflection sees on class `ty` itself, those of
-    /// `VISIBILITY_RUNTIME`. `None` for a class no DEX file defines, and when they cannot be
-    /// read.
+    /// The types of the annotations that reflection sees on `on` itself, those of
+    /// `VISIBILITY_RUNTIME`. `None` for what no DEX file defines, and when they cannot be read.
     #[must_use]
-    pub fn runtime_annotations(&self, ty: TypeId) -> Option<Vec<TypeId>> {
-        let (dex, map, item) = self.dex_parts(self.class(ty)?)?;
-        let Some(dir) = dex.annotations_directory(&item).ok()? else {
-            return Some(Vec::new());
-        };
-        let Some(set) = dir.class_annotations().ok()? else {
-            return Some(Vec::new());
-        };
+    pub fn runtime_annotations(&self, on: Annotated) -> Option<Vec<TypeId>> {
+        let (_, _, map, set) = self.annotations_on(on)?;
         let mut out = Vec::new();
-        for a in &set {
+        for a in set.iter().flat_map(AnnotationSet::iter) {
             let a = a.ok()?;
             if a.visibility == Visibility::Runtime {
                 out.push(map.ty(a.annotation.type_idx)?);
             }
         }
         Some(out)
+    }
+
+    /// The annotation of type `ty` among the [`runtime_annotations`](Self::runtime_annotations)
+    /// of `on`, with the elements its item gives. `None` as there, and when there is none.
+    #[must_use]
+    pub fn runtime_annotation(&self, on: Annotated, ty: TypeId) -> Option<ProgramAnnotation> {
+        let (id, dex, map, set) = self.annotations_on(on)?;
+        for a in &set? {
+            let a = a.ok()?;
+            if a.visibility == Visibility::Runtime && map.ty(a.annotation.type_idx) == Some(ty) {
+                let value = EncodedValue::Annotation(a.annotation);
+                return match self.encoded_value(id, dex, map, value).ok()? {
+                    ProgramValue::Annotation(a) => Some(*a),
+                    _ => None,
+                };
+            }
+        }
+        None
+    }
+
+    /// The annotation set of `on`, if it has one, in the entry that defines it.
+    #[allow(clippy::type_complexity, reason = "the parts of one entry")]
+    fn annotations_on(
+        &self,
+        on: Annotated,
+    ) -> Option<(DexId, &Dex<'_>, &DexMap, Option<AnnotationSet<'_>>)> {
+        let cd = match on {
+            Annotated::Class(ty) => self.class(ty)?,
+            Annotated::Field(f) => self.field_def(f)?.0,
+            Annotated::Method(m) => self.method_def(m)?.0,
+        };
+        let (dex, map, item) = self.dex_parts(cd)?;
+        let set = match (dex.annotations_directory(&item).ok()?, on) {
+            (None, _) => None,
+            (Some(dir), Annotated::Class(_)) => dir.class_annotations().ok()?,
+            (Some(dir), Annotated::Field(f)) => {
+                let mut own = None;
+                for entry in dir.field_annotations() {
+                    let (idx, set) = entry.ok()?;
+                    if map.field(idx) == Some(f) {
+                        own = Some(set);
+                        break;
+                    }
+                }
+                own
+            }
+            (Some(dir), Annotated::Method(m)) => {
+                let (cd, i) = self.method_def(m)?;
+                dir.method_annotation_set(cd.methods.get(i)?.idx).ok()?
+            }
+        };
+        Some((cd.dex, dex, map, set))
+    }
+
+    /// Whether class `ty` is a record as `Class.isRecord()` tells it: a final subclass of
+    /// `java.lang.Record` with the annotation that lists its components. Records that d8
+    /// rewrote for older releases are not.
+    #[must_use]
+    pub fn is_record(&self, ty: TypeId) -> bool {
+        let Some(def) = self.class(ty).filter(|c| c.access.is_final()) else {
+            return false;
+        };
+        let extends = def.superclass.map(|s| self.symbols.type_desc(s));
+        extends == Some("Ljava/lang/Record;")
+            && self
+                .annotations_on(Annotated::Class(ty))
+                .is_some_and(|(_, dex, _, set)| find(set.as_ref(), dex, RECORD).is_some())
     }
 
     fn set_class_decl(

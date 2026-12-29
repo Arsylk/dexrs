@@ -1167,7 +1167,7 @@ impl Evaluator<'_, '_> {
     ) -> Option<EvalResult<Option<EvalValue>>> {
         // Common Object methods across AndroidObj variants
         match (name, desc) {
-            ("getClass", "()Ljava/lang/Class;") => {
+            ("getClass", "()Ljava/lang/Class;") if !matches!(aobj, AndroidObj::Annotation(_)) => {
                 if let Some(obj) = self.heap.get(recv_id) {
                     let cls = obj.class();
                     return Some(self.charge(1).map(|()| Some(EvalValue::Class(cls))));
@@ -1200,6 +1200,7 @@ impl Evaluator<'_, '_> {
         }
 
         match aobj {
+            AndroidObj::Annotation(a) => self.annotation_member(a, name, desc),
             AndroidObj::PackageManager => self.try_package_manager_call(name, desc, args),
             AndroidObj::PackageInfo { ver_code, .. } => {
                 if name == "getLongVersionCode" && desc == "()J" {

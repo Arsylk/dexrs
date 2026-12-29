@@ -16139,14 +16139,6 @@ const ANNOTATIONS_SMALI: &str = r#".class public Ltest/Annotations;
     move-result-object v0
     return-object v0
 .end method
-
-.method public static present()Ljava/lang/String;
-    .registers 1
-    const-class v0, Ltest/Annotations;
-    invoke-virtual {v0}, Ljava/lang/Class;->getAnnotations()[Ljava/lang/annotation/Annotation;
-    const/4 v0, 0x0
-    return-object v0
-.end method
 "#;
 
 #[test]
@@ -16158,14 +16150,286 @@ fn a_class_tells_its_runtime_annotations() {
         ("Annotations.smali", ANNOTATIONS_SMALI),
     ];
     assert_eq!(run_texts("Ltest/Annotations;", &sources), "11010---0");
-    // An annotation that is there is refused, not left out.
-    with_smali(&sources, |p| {
-        let lift = lift_fn(p);
-        let present = find_method(p, "Ltest/Annotations;", "present", "()Ljava/lang/String;");
-        let resp = eval_sandbox(p, &lift, None, None, &base_req(present, vec![]));
-        assert_ne!(resp.status, EvalStatus::Returned, "{resp:?}");
-    })
-    .expect("smali test ran");
+}
+
+const MODE_SMALI: &str = r#".class public final enum Ltest/Mode;
+.super Ljava/lang/Enum;
+
+.field public static final enum ON:Ltest/Mode;
+
+.method static constructor <clinit>()V
+    .registers 3
+    new-instance v0, Ltest/Mode;
+    const-string v1, "ON"
+    const/4 v2, 0x0
+    invoke-direct {v0, v1, v2}, Ltest/Mode;-><init>(Ljava/lang/String;I)V
+    sput-object v0, Ltest/Mode;->ON:Ltest/Mode;
+    return-void
+.end method
+
+.method private constructor <init>(Ljava/lang/String;I)V
+    .registers 3
+    invoke-direct {p0, p1, p2}, Ljava/lang/Enum;-><init>(Ljava/lang/String;I)V
+    return-void
+.end method
+"#;
+
+const NAMED_SMALI: &str = r".class public interface abstract annotation Ltest/Named;
+.super Ljava/lang/Object;
+.implements Ljava/lang/annotation/Annotation;
+
+.annotation system Ldalvik/annotation/AnnotationDefault;
+    value = .subannotation Ltest/Named;
+        alternate = {}
+        count = 7
+    .end subannotation
+.end annotation
+
+.method public abstract alternate()[Ljava/lang/String;
+.end method
+
+.method public abstract count()I
+.end method
+
+.method public abstract mode()Ltest/Mode;
+.end method
+
+.method public abstract type()Ljava/lang/Class;
+.end method
+
+.method public abstract value()Ljava/lang/String;
+.end method
+";
+
+const NAMES_SMALI: &str = r#".class public Ltest/Names;
+.super Ljava/lang/Object;
+
+.field public plain:I
+
+.field public named:I
+    .annotation runtime Ltest/Named;
+        mode = .enum Ltest/Mode;->ON:Ltest/Mode;
+        type = I
+        value = "field"
+    .end annotation
+.end field
+
+.method public static marked()V
+    .registers 0
+    .annotation runtime Ltest/Named;
+        alternate = {
+            "a",
+            "b"
+        }
+        mode = .enum Ltest/Mode;->ON:Ltest/Mode;
+        type = Ljava/lang/String;
+        value = "method"
+    .end annotation
+    return-void
+.end method
+
+.method private static add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    .registers 3
+    invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v0, " "
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method private static add(Ljava/lang/StringBuilder;I)V
+    .registers 3
+    invoke-static {p1}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v0
+    invoke-static {p0, v0}, Ltest/Names;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 9
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-class v1, Ltest/Names;
+    const-class v2, Ltest/Named;
+    const-class v3, Ltest/Mark;
+    const/4 v4, 0x0
+    const-string v5, "marked"
+    invoke-virtual {v1, v5, v4}, Ljava/lang/Class;->getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v5
+    invoke-virtual {v5, v3}, Ljava/lang/reflect/Method;->getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;
+    move-result-object v6
+    invoke-static {v0, v6}, Ltest/Names;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v5, v2}, Ljava/lang/reflect/Method;->getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;
+    move-result-object v6
+    check-cast v6, Ltest/Named;
+    invoke-interface {v6}, Ltest/Named;->value()Ljava/lang/String;
+    move-result-object v7
+    invoke-static {v0, v7}, Ltest/Names;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-interface {v6}, Ltest/Named;->count()I
+    move-result v7
+    invoke-static {v0, v7}, Ltest/Names;->add(Ljava/lang/StringBuilder;I)V
+    invoke-interface {v6}, Ltest/Named;->mode()Ltest/Mode;
+    move-result-object v7
+    sget-object v8, Ltest/Mode;->ON:Ltest/Mode;
+    if-ne v7, v8, :other
+    invoke-static {v0, v7}, Ltest/Names;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    :other
+    invoke-interface {v6}, Ltest/Named;->type()Ljava/lang/Class;
+    move-result-object v7
+    invoke-static {v0, v7}, Ltest/Names;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-interface {v6}, Ljava/lang/annotation/Annotation;->annotationType()Ljava/lang/Class;
+    move-result-object v7
+    invoke-static {v0, v7}, Ltest/Names;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-static {v0, v6}, Ltest/Names;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    # Another object of the same annotation is equal to it.
+    invoke-virtual {v5}, Ljava/lang/reflect/Method;->getAnnotations()[Ljava/lang/annotation/Annotation;
+    move-result-object v5
+    aget-object v5, v5, v4
+    invoke-virtual {v5, v6}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v5
+    invoke-static {v0, v5}, Ltest/Names;->add(Ljava/lang/StringBuilder;I)V
+    # That of the field is not, and leaves `alternate` out.
+    const-string v5, "named"
+    invoke-virtual {v1, v5}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v5
+    invoke-virtual {v5, v2}, Ljava/lang/reflect/Field;->getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;
+    move-result-object v5
+    invoke-virtual {v5, v6}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v7
+    invoke-static {v0, v7}, Ltest/Names;->add(Ljava/lang/StringBuilder;I)V
+    invoke-static {v0, v5}, Ltest/Names;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    const-string v5, "plain"
+    invoke-virtual {v1, v5}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v5
+    invoke-virtual {v5, v2}, Ljava/lang/reflect/Field;->isAnnotationPresent(Ljava/lang/Class;)Z
+    move-result v5
+    invoke-static {v0, v5}, Ltest/Names;->add(Ljava/lang/StringBuilder;I)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn an_annotation_object_gives_its_elements() {
+    let sources = [
+        ("Mark.smali", MARK_SMALI),
+        ("Mode.smali", MODE_SMALI),
+        ("Named.smali", NAMED_SMALI),
+        ("Names.smali", NAMES_SMALI),
+    ];
+    assert_eq!(
+        run_texts("Ltest/Names;", &sources),
+        "null method 7 ON class java.lang.String interface test.Named \
+         @test.Named(alternate=[a, b], count=7, mode=ON, type=class java.lang.String, value=method) \
+         1 0 @test.Named(alternate=[], count=7, mode=ON, type=int, value=field) 0 "
+    );
+}
+
+const RECORD_SMALI: &str = r#".class public final Ltest/Point;
+.super Ljava/lang/Record;
+
+.annotation system Ldalvik/annotation/Record;
+    componentNames = {
+        "x"
+    }
+    componentTypes = {
+        I
+    }
+.end annotation
+"#;
+
+const IS_RECORD_SMALI: &str = r".class public final Ltest/IsRecord;
+.super Ljava/lang/Object;
+
+.method private static ask(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    .registers 3
+    invoke-virtual {p1}, Ljava/lang/Class;->isRecord()Z
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 2
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-class v1, Ltest/Point;
+    invoke-static {v0, v1}, Ltest/IsRecord;->ask(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    const-class v1, Ltest/IsRecord;
+    invoke-static {v0, v1}, Ltest/IsRecord;->ask(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    const-class v1, Ljava/lang/String;
+    invoke-static {v0, v1}, Ltest/IsRecord;->ask(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+#[test]
+fn a_record_class_says_so() {
+    let sources = [
+        ("Point.smali", RECORD_SMALI),
+        ("IsRecord.smali", IS_RECORD_SMALI),
+    ];
+    assert_eq!(run_texts("Ltest/IsRecord;", &sources), "100");
+}
+
+const JSON_WRITER_SMALI: &str = r#".class public Ltest/Json;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 7
+    const-string v6, ""
+    new-instance v0, Ljava/io/StringWriter;
+    invoke-direct {v0}, Ljava/io/StringWriter;-><init>()V
+    new-instance v1, Landroid/util/JsonWriter;
+    invoke-direct {v1, v0}, Landroid/util/JsonWriter;-><init>(Ljava/io/Writer;)V
+    invoke-virtual {v1}, Landroid/util/JsonWriter;->beginObject()Landroid/util/JsonWriter;
+    const-string v2, "a\"b"
+    invoke-virtual {v1, v2}, Landroid/util/JsonWriter;->name(Ljava/lang/String;)Landroid/util/JsonWriter;
+    move-result-object v3
+    const-string v2, "x\n\u2028"
+    invoke-virtual {v3, v2}, Landroid/util/JsonWriter;->value(Ljava/lang/String;)Landroid/util/JsonWriter;
+    const-string v2, "list"
+    invoke-virtual {v1, v2}, Landroid/util/JsonWriter;->name(Ljava/lang/String;)Landroid/util/JsonWriter;
+    invoke-virtual {v1}, Landroid/util/JsonWriter;->beginArray()Landroid/util/JsonWriter;
+    const-wide/16 v4, -0x5
+    invoke-virtual {v1, v4, v5}, Landroid/util/JsonWriter;->value(J)Landroid/util/JsonWriter;
+    const/4 v2, 0x7
+    invoke-static {v2}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v2
+    invoke-virtual {v1, v2}, Landroid/util/JsonWriter;->value(Ljava/lang/Number;)Landroid/util/JsonWriter;
+    const/4 v2, 0x1
+    invoke-virtual {v1, v2}, Landroid/util/JsonWriter;->value(Z)Landroid/util/JsonWriter;
+    invoke-virtual {v1}, Landroid/util/JsonWriter;->nullValue()Landroid/util/JsonWriter;
+    :try_start
+    invoke-virtual {v1}, Landroid/util/JsonWriter;->endObject()Landroid/util/JsonWriter;
+    :try_end
+    .catch Ljava/lang/IllegalStateException; {:try_start .. :try_end} :bad
+    :back
+    invoke-virtual {v1}, Landroid/util/JsonWriter;->endArray()Landroid/util/JsonWriter;
+    invoke-virtual {v1}, Landroid/util/JsonWriter;->endObject()Landroid/util/JsonWriter;
+    invoke-virtual {v1}, Landroid/util/JsonWriter;->close()V
+    invoke-virtual {v0}, Ljava/io/StringWriter;->toString()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {v0, v6}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :bad
+    move-exception v6
+    invoke-virtual {v6}, Ljava/lang/IllegalStateException;->getMessage()Ljava/lang/String;
+    move-result-object v6
+    goto :back
+.end method
+"#;
+
+#[test]
+fn a_json_writer_writes_compact_json() {
+    assert_eq!(
+        run_text("Ltest/Json;", JSON_WRITER_SMALI),
+        r#"{"a\"b":"x\n\u2028","list":[-5,7,true,null]}"#.to_owned()
+            + "Nesting problem: [NONEMPTY_DOCUMENT, NONEMPTY_OBJECT, NONEMPTY_ARRAY]"
+    );
 }
 
 const BUNDLE_CLONE_SMALI: &str = r#".class public Ltest/BundleClone;
