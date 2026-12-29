@@ -440,11 +440,9 @@ class! {
             let worker_obj = ev.alloc_pool_worker_thread(tid)?;
             if let Some(sb) = &mut ev.sandbox {
                 let mut jt = crate::sched::JavaThread::new(tid, worker_obj, false, true);
-                jt.pending_entry = Some(crate::sched::ThreadEntry::Call {
-                    receiver: work,
-                    method_name: "run",
-                    desc: "()V",
-                });
+                jt.pending_entry = Some(crate::sched::ThreadEntry::Call(
+                    crate::sched::VirtualCall::run(work),
+                ));
                 sb.sched.threads.insert(tid, jt);
             } else {
                 return void();

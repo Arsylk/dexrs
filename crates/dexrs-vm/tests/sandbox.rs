@@ -14431,3 +14431,299 @@ fn thread_local_random_is_seeded_and_bounded() {
     })
     .expect("smali test ran");
 }
+
+const COMPONENT_APP_SMALI: &str = r#".class public Ltest/ComponentApp;
+.super Landroid/app/Application;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Landroid/app/Application;-><init>()V
+    return-void
+.end method
+
+.method protected attachBaseContext(Landroid/content/Context;)V
+    .registers 2
+    invoke-super {p0, p1}, Landroid/app/Application;->attachBaseContext(Landroid/content/Context;)V
+    return-void
+.end method
+
+.method public static nameOf(Ljava/lang/Object;)Ljava/lang/String;
+    .registers 2
+    if-nez p0, :named
+    const-string v0, "null"
+    return-object v0
+    :named
+    invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+const COMPONENT_PROVIDER_SMALI: &str = r#".class public Ltest/InitProvider;
+.super Landroid/content/ContentProvider;
+
+.field static seen:Ljava/lang/String;
+
+.method public constructor <init>()V
+    .registers 2
+    invoke-direct {p0}, Landroid/content/ContentProvider;-><init>()V
+    invoke-virtual {p0}, Ltest/InitProvider;->getContext()Landroid/content/Context;
+    move-result-object v0
+    invoke-static {v0}, Ltest/ComponentApp;->nameOf(Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v0
+    sput-object v0, Ltest/InitProvider;->seen:Ljava/lang/String;
+    return-void
+.end method
+
+.method public onCreate()Z
+    .registers 4
+    invoke-virtual {p0}, Ltest/InitProvider;->getContext()Landroid/content/Context;
+    move-result-object v0
+    invoke-static {v0}, Ltest/ComponentApp;->nameOf(Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v0
+    sget-object v1, Ltest/InitProvider;->seen:Ljava/lang/String;
+    const-string v2, "|"
+    invoke-virtual {v1, v2}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v1, v0}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v1
+    sput-object v1, Ltest/InitProvider;->seen:Ljava/lang/String;
+    const/4 v0, 0x1
+    return v0
+.end method
+
+# As the host runs it: `onCreate` without `attachInfo`.
+.method public describe()Ljava/lang/String;
+    .registers 2
+    invoke-virtual {p0}, Ltest/InitProvider;->onCreate()Z
+    sget-object v0, Ltest/InitProvider;->seen:Ljava/lang/String;
+    return-object v0
+.end method
+
+# As the platform does it.
+.method public static attach(Landroid/content/Context;)Ljava/lang/String;
+    .registers 3
+    new-instance v0, Ltest/InitProvider;
+    invoke-direct {v0}, Ltest/InitProvider;-><init>()V
+    const/4 v1, 0x0
+    invoke-virtual {v0, p0, v1}, Ltest/InitProvider;->attachInfo(Landroid/content/Context;Landroid/content/pm/ProviderInfo;)V
+    invoke-virtual {v0, p0, v1}, Ltest/InitProvider;->attachInfo(Landroid/content/Context;Landroid/content/pm/ProviderInfo;)V
+    sget-object v0, Ltest/InitProvider;->seen:Ljava/lang/String;
+    return-object v0
+.end method
+"#;
+
+const COMPONENT_ACTIVITY_SMALI: &str = r".class public Ltest/MainActivity;
+.super Landroid/app/Activity;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Landroid/app/Activity;-><init>()V
+    return-void
+.end method
+
+.method public describe()Ljava/lang/String;
+    .registers 2
+    invoke-virtual {p0}, Ltest/MainActivity;->getApplicationContext()Landroid/content/Context;
+    move-result-object v0
+    invoke-static {v0}, Ltest/ComponentApp;->nameOf(Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+#[test]
+fn providers_and_activities_reach_the_application() {
+    with_smali(
+        &[
+            ("ComponentApp.smali", COMPONENT_APP_SMALI),
+            ("InitProvider.smali", COMPONENT_PROVIDER_SMALI),
+            ("MainActivity.smali", COMPONENT_ACTIVITY_SMALI),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+            let mut call = |class: &str, name: &str, desc: &str, made: &[&str]| {
+                let null = || WireValue::Null("Ljava/lang/Object;".into());
+                let req = base_req(
+                    find_method(p, class, name, desc),
+                    made.iter().map(|_| null()).collect(),
+                );
+                let made: Vec<_> = made.iter().map(|m| (*m).to_owned()).enumerate().collect();
+                sess.call_with_constructed_args(&req, &made).response
+            };
+            let context = "Landroid/content/Context;";
+            let attached = call(
+                "Ltest/ComponentApp;",
+                "attachBaseContext",
+                "(Landroid/content/Context;)V",
+                &["save_new:app:Ltest/ComponentApp;", context],
+            );
+            assert_eq!(attached.status, EvalStatus::Void, "{attached:?}");
+
+            let text = "()Ljava/lang/String;";
+            let mut check = |class: &str, name: &str, desc: &str, made: &str, want: &str| {
+                let rep = call(class, name, desc, &[made]);
+                assert_eq!(rep.status, EvalStatus::Returned, "{rep:?}");
+                assert_eq!(wire_text(rep.value.as_ref().unwrap()), want);
+            };
+            let provider = "Ltest/InitProvider;";
+            let made = "null|test.ComponentApp";
+            check(provider, "describe", text, provider, made);
+            // `attachInfo` gives the context, and runs `onCreate` once.
+            let attach = "(Landroid/content/Context;)Ljava/lang/String;";
+            check(provider, "attach", attach, "reuse:app", made);
+            let activity = "Ltest/MainActivity;";
+            check(activity, "describe", text, activity, "test.ComponentApp");
+        },
+    )
+    .expect("smali test ran");
+}
+
+const MESSAGES_SMALI: &str = r#".class public Ltest/Messages;
+.super Landroid/os/Handler;
+.implements Landroid/os/Handler$Callback;
+
+.field static log:Ljava/lang/StringBuilder;
+
+.method public constructor <init>(Landroid/os/Looper;)V
+    .registers 2
+    invoke-direct {p0, p1}, Landroid/os/Handler;-><init>(Landroid/os/Looper;)V
+    return-void
+.end method
+
+.method static add(Ljava/lang/Object;)V
+    .registers 2
+    sget-object v0, Ltest/Messages;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method static add(I)V
+    .registers 2
+    sget-object v0, Ltest/Messages;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public handleMessage(Landroid/os/Message;)V
+    .registers 4
+    iget v0, p1, Landroid/os/Message;->arg2:I
+    if-eqz v0, :awake
+    # The looper's own thread can block here.
+    const-wide/16 v0, 0x1
+    invoke-static {v0, v1}, Ljava/lang/Thread;->sleep(J)V
+    :awake
+    iget v0, p1, Landroid/os/Message;->what:I
+    invoke-static {v0}, Ltest/Messages;->add(I)V
+    iget v0, p1, Landroid/os/Message;->arg1:I
+    invoke-static {v0}, Ltest/Messages;->add(I)V
+    iget v0, p1, Landroid/os/Message;->arg2:I
+    invoke-static {v0}, Ltest/Messages;->add(I)V
+    iget-object v0, p1, Landroid/os/Message;->obj:Ljava/lang/Object;
+    invoke-static {v0}, Ltest/Messages;->add(Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method public handleMessage(Landroid/os/Message;)Z
+    .registers 3
+    const-string v0, "callback"
+    invoke-static {v0}, Ltest/Messages;->add(Ljava/lang/Object;)V
+    iget v0, p1, Landroid/os/Message;->what:I
+    invoke-static {v0}, Ltest/Messages;->add(I)V
+    const/4 v0, 0x1
+    return v0
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 9
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    sput-object v0, Ltest/Messages;->log:Ljava/lang/StringBuilder;
+
+    # A handler of the main looper gets its message at once, as with `post`.
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+    move-result-object v0
+    new-instance v1, Ltest/Messages;
+    invoke-direct {v1, v0}, Ltest/Messages;-><init>(Landroid/os/Looper;)V
+    const/4 v2, 0x1
+    invoke-virtual {v1, v2}, Ltest/Messages;->obtainMessage(I)Landroid/os/Message;
+    move-result-object v3
+    const/4 v2, 0x5
+    iput v2, v3, Landroid/os/Message;->arg1:I
+    const-string v2, "a;"
+    iput-object v2, v3, Landroid/os/Message;->obj:Ljava/lang/Object;
+    invoke-virtual {v3}, Landroid/os/Message;->sendToTarget()V
+    :again
+    invoke-virtual {v1, v3}, Ltest/Messages;->sendMessage(Landroid/os/Message;)Z
+    :again_end
+    .catch Ljava/lang/IllegalStateException; {:again .. :again_end} :in_use
+    const-string v2, "wrong"
+    return-object v2
+    :in_use
+
+    # The callback takes the message of a plain `Handler`.
+    new-instance v4, Landroid/os/Handler;
+    invoke-direct {v4, v0, v1}, Landroid/os/Handler;-><init>(Landroid/os/Looper;Landroid/os/Handler$Callback;)V
+    const/4 v2, 0x2
+    invoke-virtual {v4, v2}, Landroid/os/Handler;->sendEmptyMessage(I)Z
+
+    # A looper on its own thread: by time, without the removed one.
+    new-instance v5, Landroid/os/HandlerThread;
+    const-string v2, "messages"
+    invoke-direct {v5, v2}, Landroid/os/HandlerThread;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v5}, Landroid/os/HandlerThread;->start()V
+    invoke-virtual {v5}, Landroid/os/HandlerThread;->getLooper()Landroid/os/Looper;
+    move-result-object v0
+    new-instance v1, Ltest/Messages;
+    invoke-direct {v1, v0}, Ltest/Messages;-><init>(Landroid/os/Looper;)V
+    const/4 v2, 0x7
+    const-wide/16 v6, 0xa
+    invoke-virtual {v1, v2, v6, v7}, Ltest/Messages;->sendEmptyMessageDelayed(IJ)Z
+    const/4 v2, 0x3
+    const/4 v3, 0x4
+    const/4 v4, 0x6
+    const-string v8, ";b;"
+    invoke-virtual {v1, v2, v3, v4, v8}, Ltest/Messages;->obtainMessage(IIILjava/lang/Object;)Landroid/os/Message;
+    move-result-object v3
+    const-wide/16 v6, 0x32
+    invoke-virtual {v1, v3, v6, v7}, Ltest/Messages;->sendMessageDelayed(Landroid/os/Message;J)Z
+    const-string v8, "c"
+    const/16 v2, 0x8
+    invoke-virtual {v1, v2, v8}, Ltest/Messages;->obtainMessage(ILjava/lang/Object;)Landroid/os/Message;
+    move-result-object v3
+    const-wide/16 v6, 0x14
+    invoke-virtual {v1, v3, v6, v7}, Ltest/Messages;->sendMessageDelayed(Landroid/os/Message;J)Z
+    const-string v2, ";"
+    invoke-static {v2}, Ltest/Messages;->add(Ljava/lang/Object;)V
+    const/4 v2, 0x7
+    invoke-virtual {v1, v2}, Ltest/Messages;->hasMessages(I)Z
+    move-result v3
+    invoke-static {v3}, Ltest/Messages;->add(I)V
+    invoke-virtual {v1, v2}, Ltest/Messages;->removeMessages(I)V
+    invoke-virtual {v1, v2}, Ltest/Messages;->hasMessages(I)Z
+    move-result v3
+    invoke-static {v3}, Ltest/Messages;->add(I)V
+    const-string v2, ";"
+    invoke-static {v2}, Ltest/Messages;->add(Ljava/lang/Object;)V
+    const-wide/16 v6, 0x64
+    invoke-static {v6, v7}, Ljava/lang/Thread;->sleep(J)V
+    invoke-virtual {v5}, Landroid/os/HandlerThread;->quit()Z
+    invoke-virtual {v5}, Landroid/os/HandlerThread;->join()V
+
+    sget-object v0, Ltest/Messages;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn handlers_obtain_send_and_remove_messages() {
+    assert_eq!(
+        run_text("Ltest/Messages;", MESSAGES_SMALI),
+        "150a;callback2;10;800c346;b;"
+    );
+}

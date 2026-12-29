@@ -1735,9 +1735,10 @@ impl Evaluator<'_, '_> {
         self.without_trampoline(|ev| {
             ev.invoke_inner(InvokeKind::Direct, ctor_id, std::slice::from_ref(&recv))
         })?;
-        if self.framework_superclass_of(class_desc).as_deref() == Some("Landroid/app/Application;")
-        {
-            self.bind_application(id)?;
+        match self.framework_superclass_of(class_desc).as_deref() {
+            Some("Landroid/app/Application;") => self.bind_application(id)?,
+            Some("Landroid/content/ContentProvider;") => self.give_provider_context(&recv)?,
+            _ => {}
         }
         Ok(recv)
     }

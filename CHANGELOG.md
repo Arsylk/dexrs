@@ -18,6 +18,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `PackageInfo.splitNames`, `null` for an app without splits.
 - `Class.cast`.
 - `Os.setenv` and `Os.unsetenv`. `Os.getenv`, `Os.environ` and `System.getenv` see the change; native code does not.
+- `Message`, and the members of `Handler` that obtain, send, find, remove and dispatch messages, with `Handler.Callback`.
+- `ContentProvider.getContext`, `requireContext` and `attachInfo`.
 - `Messenger`, without `send`, and `ThreadPoolExecutor.setKeepAliveTime`.
 - `Date` and `SimpleDateFormat` for formatting, with month and weekday names in US English. Parsing and `Date.toString` are refused.
 - `DexFile` opened from memory by native code, through its hidden `ByteBuffer[]` constructor. The DEX files are captured. `DexFile.loadClassBinaryName`.
@@ -36,6 +38,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `clone()` of an array through `Object`, which `values()` of an enum uses, works.
 - `dexrs unpack` reports the first phase that failed. It said `void` when only a later phase was fine.
 - A missing member of a modelled class is in `missing_env`. The refusal only said "object for session".
+- `getApplicationContext()` of an `Activity` or `Service` gives the app, not the component itself.
 - `getClass()` of a `Class` works. R8 uses it as a null check.
 - An array of direct buffers from native code reaches Java as buffers. `InMemoryDexClassLoader(ByteBuffer[], ...)` refused it.
 

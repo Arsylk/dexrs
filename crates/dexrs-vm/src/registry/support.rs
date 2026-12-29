@@ -168,6 +168,27 @@ impl Evaluator<'_, '_> {
         self.nested(|ev| ev.dispatch_member(&class, name, desc, false, &full))
     }
 
+    /// [`java_call`](Self::java_call) as the last thing a `void` member does. The callee runs on
+    /// the scheduler's own stack where it can, so that it may block.
+    pub(crate) fn tail_call(
+        &mut self,
+        recv: &EvalValue,
+        name: &str,
+        desc: &str,
+        args: &[EvalValue],
+    ) -> Handled {
+        if self.allow_trampoline {
+            if let Some(class) = self.heap.runtime_desc(recv) {
+                let mut full = vec![recv.clone()];
+                full.extend_from_slice(args);
+                self.dispatch_member(&class, name, desc, false, &full)?;
+                return void();
+            }
+        }
+        self.java_call(recv, name, desc, args)?;
+        void()
+    }
+
     /// [`java_call`](Self::java_call) of an `int`, `boolean`, ... member.
     pub(crate) fn java_call_int(
         &mut self,

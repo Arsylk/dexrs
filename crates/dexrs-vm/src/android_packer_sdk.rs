@@ -1421,6 +1421,10 @@ impl Evaluator<'_, '_> {
             return Ok(true);
         }
 
+        if let Some(h) = self.native_of::<crate::registry::thread::Message>(obj) {
+            return self.put_message_field(&h, name, ty, &stored);
+        }
+
         // Mutable fields on sandbox AndroidObj / PackerObj instances
         let Some(aobj) = self.android_obj_by_id(obj_id).cloned() else {
             return Ok(false);

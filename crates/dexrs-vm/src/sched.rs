@@ -295,15 +295,34 @@ impl EvalFrame {
     }
 }
 
+/// A virtual call a thread or `Looper` makes: `Thread.run()`, `Runnable.run()`,
+/// `Handler.dispatchMessage(Message)`.
+#[derive(Clone, Debug)]
+pub(crate) struct VirtualCall {
+    pub receiver: EvalValue,
+    pub method_name: &'static str,
+    pub desc: &'static str,
+    /// The arguments after the receiver.
+    pub args: Vec<EvalValue>,
+}
+
+impl VirtualCall {
+    /// `receiver.run()`.
+    pub(crate) fn run(receiver: EvalValue) -> Self {
+        Self {
+            receiver,
+            method_name: "run",
+            desc: "()V",
+            args: Vec::new(),
+        }
+    }
+}
+
 /// Initial entry work for a newly spawned [`JavaThread`].
 #[derive(Clone, Debug)]
 pub(crate) enum ThreadEntry {
-    /// Invoke `receiver.method_name(desc)` (`Thread.run()`, `Runnable.run()`, `Callable.call()`).
-    Call {
-        receiver: EvalValue,
-        method_name: &'static str,
-        desc: &'static str,
-    },
+    /// Make one virtual call.
+    Call(VirtualCall),
     /// Run a `FutureTask`'s `Callable`/`Runnable` and publish its outcome + wake `Future.get()`.
     FutureTask {
         task_obj: ObjId,
@@ -311,10 +330,10 @@ pub(crate) enum ThreadEntry {
     },
 }
 
-/// A single message posted to a `Looper`'s queue via `Handler.post` / `postDelayed`.
+/// What `Handler.post` or `Handler.sendMessage` puts on a `Looper`'s queue.
 #[derive(Clone, Debug)]
 pub(crate) struct LooperMessage {
-    pub runnable: EvalValue,
+    pub call: VirtualCall,
     pub due_ms: i64,
 }
 
@@ -2348,12 +2367,8 @@ impl Evaluator<'_, '_> {
         active_tid: u64,
         entry: ThreadEntry,
     ) -> EvalResult<LaunchResult> {
-        let (recv, method_name, desc) = match entry {
-            ThreadEntry::Call {
-                receiver,
-                method_name,
-                desc,
-            } => (receiver, method_name, desc),
+        let call = match entry {
+            ThreadEntry::Call(call) => call,
             ThreadEntry::FutureTask {
                 task_obj,
                 task_handle,
@@ -2372,20 +2387,27 @@ impl Evaluator<'_, '_> {
                     Ok(true)
                 );
                 if is_callable {
-                    (work, "call", "()Ljava/lang/Object;")
+                    VirtualCall {
+                        receiver: work,
+                        method_name: "call",
+                        desc: "()Ljava/lang/Object;",
+                        args: Vec::new(),
+                    }
                 } else {
-                    (work, "run", "()V")
+                    VirtualCall::run(work)
                 }
             }
         };
 
-        let Some(class) = self.heap.runtime_desc(&recv) else {
+        let Some(class) = self.heap.runtime_desc(&call.receiver) else {
             return refuse(Reason::Unmodelled, "thread entry receiver class");
         };
+        let mut args = vec![call.receiver];
+        args.extend(call.args);
         let prev = self.allow_trampoline;
         self.allow_trampoline = true;
         self.coop_signal = None;
-        let res = self.dispatch_member(&class, method_name, desc, false, &[recv]);
+        let res = self.dispatch_member(&class, call.method_name, call.desc, false, &args);
         self.allow_trampoline = prev;
 
         match res {
@@ -2468,14 +2490,7 @@ impl Evaluator<'_, '_> {
             let Some(msg) = next_msg else {
                 return Ok(LooperPumpOutcome::Parked);
             };
-            return match self.launch_thread_entry(
-                active_tid,
-                ThreadEntry::Call {
-                    receiver: msg.runnable,
-                    method_name: "run",
-                    desc: "()V",
-                },
-            )? {
+            return match self.launch_thread_entry(active_tid, ThreadEntry::Call(msg.call))? {
                 LaunchResult::Pushed | LaunchResult::YieldedToChild(_) => {
                     Ok(LooperPumpOutcome::Pushed)
                 }

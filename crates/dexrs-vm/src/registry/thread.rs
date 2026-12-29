@@ -1,15 +1,17 @@
-//! `Thread`, `Looper`, `Handler`, `Messenger` and `HandlerThread`. In sandbox mode these run on the
+//! `Thread`, `Looper`, `Handler`, `Message`, `Messenger` and `HandlerThread`. In sandbox mode these run on the
 //! deterministic M:1 cooperative scheduler in `crate::sched`, with child-first scheduling on
 //! `start()` and `post()` so fire-and-forget tasks finish immediately while blocking or looping
 //! threads park and interleave deterministically with other Java and native threads.
 
 use super::builtins::make_native;
 use super::support::{
-    Handled, IAE, NPE, arg, int, long, lost_state, ret_bool, ret_int, void, with,
+    Handled, IAE, ISE, NPE, arg, int, long, lost_state, ret_bool, ret_int, void, with,
 };
 use super::{ClassDef, NativeHandle};
+use crate::android_sandbox::AndroidObj;
 use crate::eval::Evaluator;
 use crate::refusal::{EvalResult, Reason, refuse};
+use crate::sched::VirtualCall;
 use crate::value::{EvalValue, ObjId};
 
 /// The state of a `Thread`.
@@ -68,11 +70,56 @@ native_object!(Looper, _s => "Landroid/os/Looper;");
 #[derive(Debug)]
 pub struct Handler {
     looper: EvalValue,
+    /// `mCallback`, `null` without one.
+    callback: EvalValue,
     /// `mMessenger`, made when a `Messenger` first asks for it.
     messenger: Option<EvalValue>,
 }
 
 native_object!(Handler, _s => "Landroid/os/Handler;");
+
+const DISPATCH_MESSAGE: &str = "dispatchMessage";
+const TAKES_MESSAGE: &str = "(Landroid/os/Message;)V";
+
+/// A `Message`. There is no pool: `obtain` always makes a new one, and the looper leaves the
+/// fields of a delivered message as they are.
+#[derive(Debug)]
+pub struct Message {
+    what: i32,
+    arg1: i32,
+    arg2: i32,
+    obj: EvalValue,
+    reply_to: EvalValue,
+    /// The handler that gets it.
+    target: EvalValue,
+    /// The `Runnable` that runs in place of the handler.
+    callback: EvalValue,
+    /// Its `Bundle`, `null` until somebody asks for one.
+    data: EvalValue,
+    /// Uptime of its delivery, 0 before it is sent.
+    when: i64,
+    /// `FLAG_IN_USE`: sent or recycled, so nobody may send it again.
+    in_use: bool,
+}
+
+impl Message {
+    fn new(target: EvalValue) -> Self {
+        Self {
+            what: 0,
+            arg1: 0,
+            arg2: 0,
+            obj: EvalValue::Null,
+            reply_to: EvalValue::Null,
+            target,
+            callback: EvalValue::Null,
+            data: EvalValue::Null,
+            when: 0,
+            in_use: false,
+        }
+    }
+}
+
+native_object!(Message, _s => "Landroid/os/Message;");
 
 /// The binder of a `Handler`, `Handler$MessengerImpl`.
 #[derive(Debug)]
@@ -369,11 +416,8 @@ fn thread_call(
                 let (tid, daemon) = with::<Thread, _>(h, |t| (t.java_id(), t.daemon))?;
                 if let Some(sb) = &mut ev.sandbox {
                     let mut jt = crate::sched::JavaThread::new(tid, this.clone(), false, daemon);
-                    jt.pending_entry = Some(crate::sched::ThreadEntry::Call {
-                        receiver: this,
-                        method_name: "run",
-                        desc: "()V",
-                    });
+                    jt.pending_entry =
+                        Some(crate::sched::ThreadEntry::Call(VirtualCall::run(this)));
                     sb.sched.threads.insert(tid, jt);
                 }
                 ev.coop_signal = Some(crate::sched::CoopSignal::SpawnAndYield {
@@ -387,16 +431,10 @@ fn thread_call(
         }
         "run" => {
             let target = with::<Thread, _>(h, |t| t.target.clone())?;
-            if !target.is_null() {
-                if ev.allow_trampoline {
-                    if let Some(cls) = ev.heap.runtime_desc(&target) {
-                        ev.dispatch_member(&cls, "run", "()V", false, &[target])?;
-                        return void();
-                    }
-                }
-                ev.java_call(&target, "run", "()V", &[])?;
+            if target.is_null() {
+                return void();
             }
-            void()
+            ev.tail_call(&target, "run", "()V", &[])
         }
         "join" => {
             let timeout_ms = match desc {
@@ -743,6 +781,15 @@ fn handler_looper(
     Ok(looper)
 }
 
+/// The `Handler.Callback` argument, the last one where there is one.
+fn handler_callback(desc: &str, args: &[EvalValue]) -> EvalValue {
+    if desc.contains("Landroid/os/Handler$Callback;)") {
+        arg(args, args.len().saturating_sub(1))
+    } else {
+        EvalValue::Null
+    }
+}
+
 fn handler_init(
     ev: &mut Evaluator<'_, '_>,
     recv: &EvalValue,
@@ -754,6 +801,7 @@ fn handler_init(
         recv,
         make_native(Handler {
             looper,
+            callback: handler_callback(desc, args),
             messenger: None,
         }),
     )
@@ -769,6 +817,7 @@ fn handler_async(
     let looper = handler_looper(ev, desc, args, 0)?;
     ev.alloc_native(make_native(Handler {
         looper,
+        callback: handler_callback(desc, args),
         messenger: None,
     }))
     .map(Some)
@@ -794,6 +843,18 @@ fn handler_post(
     } else {
         0
     };
+    let front = name == "postAtFrontOfQueue";
+    enqueue(ev, h, VirtualCall::run(work), delay, front)
+}
+
+/// Has the looper of handler `h` make `call` in `delay` milliseconds. False if it has quit.
+fn enqueue(
+    ev: &mut Evaluator<'_, '_>,
+    h: &NativeHandle,
+    call: VirtualCall,
+    delay: i64,
+    front: bool,
+) -> Handled {
     let looper = with::<Handler, _>(h, |h| h.looper.clone())?;
     let now_ms = ev.sandbox_now_ms();
 
@@ -806,7 +867,7 @@ fn handler_post(
             .and_then(|q| q.looping_tid);
         if let Some(ltid) = looping_tid {
             let msg = crate::sched::LooperMessage {
-                runnable: work,
+                call,
                 due_ms: now_ms.saturating_add(delay),
             };
             let woken = if let Some(sb) = &mut ev.sandbox {
@@ -814,7 +875,7 @@ fn handler_post(
                 if q.quit {
                     return ret_bool(false);
                 }
-                if name == "postAtFrontOfQueue" {
+                if front {
                     q.messages.push_front(msg);
                 } else {
                     q.messages.push_back(msg);
@@ -837,7 +898,7 @@ fn handler_post(
 
     // Main looper (or a looper whose thread is not running Looper.loop()): run on that looper's
     // thread. When cooperative trampoline is active, run via a child-first task so blocking waits
-    // inside posted Runnables can park and interleave with native/Java threads.
+    // inside the posted work can park and interleave with native/Java threads.
     let thread = match ev.native_of::<Looper>(&looper) {
         Some(l) => Some(with::<Looper, _>(&l, |l| l.thread.clone())?),
         None => None,
@@ -854,11 +915,7 @@ fn handler_post(
         let child_tid = if let Some(sb) = &mut ev.sandbox {
             let tid = sb.sched.alloc_synthetic_tid();
             let mut jt = crate::sched::JavaThread::new(tid, task_thread, false, true);
-            jt.pending_entry = Some(crate::sched::ThreadEntry::Call {
-                receiver: work,
-                method_name: "run",
-                desc: "()V",
-            });
+            jt.pending_entry = Some(crate::sched::ThreadEntry::Call(call));
             if park_delay {
                 jt.state =
                     crate::sched::JavaThreadState::Blocked(crate::sched::WaitReason::Sleep {
@@ -890,12 +947,245 @@ fn handler_post(
             thread.filter(|t| *t != main),
         )
     });
-    let out = ev.java_call(&work, "run", "()V", &[]);
+    let out = ev.java_call(&call.receiver, call.method_name, call.desc, &call.args);
     if let Some(sb) = &mut ev.sandbox {
         sb.android.running_thread = before;
     }
     out?;
     ret_bool(true)
+}
+
+/// A new message for `target`. `params` are the parameters after the handler, at `args`:
+/// `what`, then `arg1` and `arg2`, then `obj`, as far as the overload has them.
+fn obtain(
+    ev: &mut Evaluator<'_, '_>,
+    target: EvalValue,
+    params: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let mut m = Message::new(target);
+    let ints = params.bytes().take_while(|&b| b == b'I').count();
+    if ints >= 1 {
+        m.what = int(args, 0)?;
+    }
+    if ints == 3 {
+        m.arg1 = int(args, 1)?;
+        m.arg2 = int(args, 2)?;
+    }
+    if params.len() > ints {
+        m.obj = arg(args, ints);
+    }
+    ev.alloc_native(make_native(m)).map(Some)
+}
+
+/// The state of message `v`; `null` throws.
+fn message_of(ev: &mut Evaluator<'_, '_>, v: &EvalValue) -> EvalResult<NativeHandle> {
+    ev.object_id(v)?;
+    ev.native_of::<Message>(v).ok_or_else(lost_state)
+}
+
+fn uptime_ms(ev: &Evaluator<'_, '_>) -> i64 {
+    ev.sandbox.as_ref().map_or(0, |sb| sb.clock.uptime_ms())
+}
+
+/// `Handler.enqueueMessage`.
+fn send_message(
+    ev: &mut Evaluator<'_, '_>,
+    handler: &EvalValue,
+    msg: &EvalValue,
+    delay: i64,
+    front: bool,
+) -> Handled {
+    let m = message_of(ev, msg)?;
+    let h = ev.native_of::<Handler>(handler).ok_or_else(lost_state)?;
+    let when = if front {
+        0
+    } else {
+        uptime_ms(ev).saturating_add(delay)
+    };
+    let in_use = with::<Message, _>(&m, |m| {
+        m.target = handler.clone();
+        if !m.in_use {
+            m.when = when;
+        }
+        std::mem::replace(&mut m.in_use, true)
+    })?;
+    if in_use {
+        return ev.throw_java(ISE, Some("This message is already in use."));
+    }
+    let call = VirtualCall {
+        receiver: handler.clone(),
+        method_name: DISPATCH_MESSAGE,
+        desc: TAKES_MESSAGE,
+        args: vec![msg.clone()],
+    };
+    enqueue(ev, &h, call, delay, front)
+}
+
+/// `sendMessage` and `sendEmptyMessage`, with their `Delayed`, `AtTime` and `AtFrontOfQueue`
+/// forms.
+fn handler_send(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    _: &NativeHandle,
+    name: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    const AT_TIME: &str = "(Landroid/os/Message;J)Z";
+    ev.charge(1)?;
+    let this = EvalValue::Ref(id);
+    let delay = if name.ends_with("Delayed") {
+        long(args, 2)?.max(0)
+    } else if name.ends_with("AtTime") {
+        long(args, 2)?.saturating_sub(uptime_ms(ev)).max(0)
+    } else {
+        0
+    };
+    let msg = if name.starts_with("sendEmpty") {
+        let mut m = Message::new(EvalValue::Null);
+        m.what = int(args, 1)?;
+        ev.alloc_native(make_native(m))?
+    } else {
+        arg(args, 1)
+    };
+    let front = name == "sendMessageAtFrontOfQueue";
+    // Every form but the last goes through `sendMessageAtTime`, which a program may override.
+    if !front
+        && name != "sendMessageAtTime"
+        && ev.has_program_method_override(&this, "sendMessageAtTime", AT_TIME)
+    {
+        let at = EvalValue::I64(uptime_ms(ev).saturating_add(delay));
+        return ev.java_call(&this, "sendMessageAtTime", AT_TIME, &[msg, at]);
+    }
+    send_message(ev, &this, &msg, delay, front)
+}
+
+/// `Handler.dispatchMessage`: the message's own `Runnable`, else the handler's `Callback`, and
+/// `handleMessage` unless the callback took the message.
+fn dispatch_message(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    h: &NativeHandle,
+    _: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    const HANDLE: &str = "handleMessage";
+    const CALLBACK_DESC: &str = "(Landroid/os/Message;)Z";
+    ev.charge(1)?;
+    let this = EvalValue::Ref(id);
+    let msg = arg(args, 1);
+    let m = message_of(ev, &msg)?;
+    let runnable = with::<Message, _>(&m, |m| m.callback.clone())?;
+    if !runnable.is_null() {
+        return ev.tail_call(&runnable, "run", "()V", &[]);
+    }
+    let callback = with::<Handler, _>(h, |h| h.callback.clone())?;
+    let msg = std::slice::from_ref(&msg);
+    if !callback.is_null() {
+        // Nothing depends on the answer without a `handleMessage`, and the callback may block.
+        if !ev.has_program_method_override(&this, HANDLE, TAKES_MESSAGE) {
+            return ev.tail_call(&callback, HANDLE, CALLBACK_DESC, msg);
+        }
+        if ev.java_call_int(&callback, HANDLE, CALLBACK_DESC, msg)? != 0 {
+            return void();
+        }
+    }
+    ev.tail_call(&this, HANDLE, TAKES_MESSAGE, msg)
+}
+
+/// The waiting messages of handler `id` with the given `what` and `obj`; `None` and `null` match
+/// any. They are removed if `remove` is set.
+fn waiting_messages(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    what: Option<i32>,
+    obj: &EvalValue,
+    remove: bool,
+) -> EvalResult<bool> {
+    let queued = ev.sandbox.as_ref().map_or(0, |sb| {
+        let queues = sb.sched.looper_queues.values();
+        sb.sched.threads.len() + queues.map(|q| q.messages.len()).sum::<usize>()
+    });
+    ev.charge(1 + queued as u64)?;
+    let hit = |ev: &Evaluator<'_, '_>, call: &VirtualCall| {
+        call.method_name == DISPATCH_MESSAGE
+            && call.receiver == EvalValue::Ref(id)
+            && call
+                .args
+                .first()
+                .and_then(|m| ev.native_of::<Message>(m))
+                .and_then(|m| {
+                    with::<Message, _>(&m, |m| {
+                        what.is_none_or(|w| m.what == w) && (obj.is_null() || m.obj == *obj)
+                    })
+                    .ok()
+                })
+                .unwrap_or(false)
+    };
+    let Some(sb) = &ev.sandbox else {
+        return Err(lost_state());
+    };
+    let mut found = false;
+    let mut queues = Vec::new();
+    for (looper, q) in &sb.sched.looper_queues {
+        let hits: Vec<bool> = q.messages.iter().map(|m| hit(ev, &m.call)).collect();
+        if hits.contains(&true) {
+            found = true;
+            queues.push((*looper, hits));
+        }
+    }
+    // A delayed message to a thread outside `Looper.loop()` waits as a sleeping thread.
+    let mut sleeping = Vec::new();
+    for (tid, t) in &sb.sched.threads {
+        if let Some(crate::sched::ThreadEntry::Call(call)) = &t.pending_entry {
+            if hit(ev, call) {
+                found = true;
+                sleeping.push(*tid);
+            }
+        }
+    }
+    if let (true, Some(sb)) = (remove, &mut ev.sandbox) {
+        for (looper, hits) in queues {
+            if let Some(q) = sb.sched.looper_queues.get_mut(&looper) {
+                let mut hits = hits.into_iter();
+                q.messages.retain(|_| hits.next() != Some(true));
+            }
+        }
+        for tid in sleeping {
+            sb.sched.threads.remove(&tid);
+        }
+    }
+    Ok(found)
+}
+
+/// `hasMessages` and `removeMessages`.
+fn handler_messages(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    _: &NativeHandle,
+    name: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    let (what, remove) = (int(args, 1)?, name == "removeMessages");
+    let found = waiting_messages(ev, id, Some(what), &arg(args, 2), remove)?;
+    if remove { void() } else { ret_bool(found) }
+}
+
+fn handler_obtain(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    _: &NativeHandle,
+    _: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    let params = desc.trim_start_matches('(').split(')').next();
+    let rest = args.get(1..).unwrap_or(&[]);
+    obtain(ev, EvalValue::Ref(id), params.unwrap_or(""), rest)
 }
 
 class! {
@@ -913,7 +1203,27 @@ class! {
         ev.charge(1)?;
         void()
     };
-    fn "removeCallbacksAndMessages" "(Ljava/lang/Object;)V" => |ev, _, _, _, _, _| {
+    // Posted runnables stay, as with `removeCallbacks`.
+    fn "removeCallbacksAndMessages" "(Ljava/lang/Object;)V" => |ev, id, _, _, _, args| {
+        waiting_messages(ev, id, None, &arg(args, 1), true)?;
+        void()
+    };
+    fn "obtainMessage" "()Landroid/os/Message;" => handler_obtain;
+    fn "obtainMessage" "(I)Landroid/os/Message;" => handler_obtain;
+    fn "obtainMessage" "(ILjava/lang/Object;)Landroid/os/Message;" => handler_obtain;
+    fn "obtainMessage" "(III)Landroid/os/Message;" => handler_obtain;
+    fn "obtainMessage" "(IIILjava/lang/Object;)Landroid/os/Message;" => handler_obtain;
+    fn "sendMessage" | "sendMessageAtFrontOfQueue" "(Landroid/os/Message;)Z" => handler_send;
+    fn "sendMessageDelayed" | "sendMessageAtTime" "(Landroid/os/Message;J)Z" => handler_send;
+    fn "sendEmptyMessage" "(I)Z" => handler_send;
+    fn "sendEmptyMessageDelayed" | "sendEmptyMessageAtTime" "(IJ)Z" => handler_send;
+    fn "hasMessages" "(I)Z" => handler_messages;
+    fn "hasMessages" "(ILjava/lang/Object;)Z" => handler_messages;
+    fn "removeMessages" "(I)V" => handler_messages;
+    fn "removeMessages" "(ILjava/lang/Object;)V" => handler_messages;
+    fn "dispatchMessage" "(Landroid/os/Message;)V" => dispatch_message;
+    // Does nothing unless a subclass overrides it.
+    fn "handleMessage" "(Landroid/os/Message;)V" => |ev, _, _, _, _, _| {
         ev.charge(1)?;
         void()
     };
@@ -921,6 +1231,191 @@ class! {
         ev.charge(1)?;
         with::<Handler, _>(h, |h| Some(h.looper.clone()))
     };
+}
+
+impl Evaluator<'_, '_> {
+    /// Writes a public field of message `h`; false if it is none.
+    pub(crate) fn put_message_field(
+        &mut self,
+        h: &NativeHandle,
+        name: &str,
+        ty: &str,
+        val: &EvalValue,
+    ) -> EvalResult<bool> {
+        self.charge(1)?;
+        if ty == "I" {
+            let n = int(std::slice::from_ref(val), 0)?;
+            return with::<Message, _>(h, |m| {
+                match name {
+                    "what" => m.what = n,
+                    "arg1" => m.arg1 = n,
+                    "arg2" => m.arg2 = n,
+                    _ => return false,
+                }
+                true
+            });
+        }
+        with::<Message, _>(h, |m| {
+            match (name, ty) {
+                ("obj", "Ljava/lang/Object;") => m.obj = val.clone(),
+                ("replyTo", "Landroid/os/Messenger;") => m.reply_to = val.clone(),
+                _ => return false,
+            }
+            true
+        })
+    }
+
+    /// A copy of `Bundle` `v`, `null` for `null`.
+    fn copy_bundle(&mut self, v: &EvalValue) -> EvalResult<EvalValue> {
+        if v.is_null() {
+            return Ok(EvalValue::Null);
+        }
+        let map = match self.android_obj(v) {
+            Some(AndroidObj::Bundle(map)) => map.clone(),
+            _ => return refuse(Reason::Unmodelled, "copy of an unknown Bundle"),
+        };
+        self.charge(1 + map.len() as u64)?;
+        self.alloc_android_obj("Landroid/os/Bundle;", AndroidObj::Bundle(map))
+    }
+}
+
+/// `Message.obtain(Handler, ...)`.
+fn message_obtain(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    _: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    let params = desc
+        .strip_prefix("(Landroid/os/Handler;")
+        .and_then(|d| d.split(')').next())
+        .unwrap_or("");
+    let rest = args.get(1..).unwrap_or(&[]);
+    obtain(ev, arg(args, 0), params, rest)
+}
+
+fn message_field(
+    ev: &mut Evaluator<'_, '_>,
+    h: &NativeHandle,
+    name: &str,
+    _: &str,
+) -> EvalResult<Option<EvalValue>> {
+    ev.charge(1)?;
+    with::<Message, _>(h, |m| {
+        Some(match name {
+            "what" => EvalValue::I32(m.what),
+            "arg1" => EvalValue::I32(m.arg1),
+            "arg2" => EvalValue::I32(m.arg2),
+            "obj" => m.obj.clone(),
+            _ => m.reply_to.clone(),
+        })
+    })
+}
+
+fn message_call(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    match name {
+        "getTarget" => with::<Message, _>(h, |m| Some(m.target.clone())),
+        "setTarget" => {
+            with::<Message, _>(h, |m| m.target = arg(args, 1))?;
+            void()
+        }
+        "getCallback" => with::<Message, _>(h, |m| Some(m.callback.clone())),
+        "getWhen" => with::<Message, _>(h, |m| Some(EvalValue::I64(m.when))),
+        "peekData" => with::<Message, _>(h, |m| Some(m.data.clone())),
+        "getData" => {
+            let data = with::<Message, _>(h, |m| m.data.clone())?;
+            if !data.is_null() {
+                return Ok(Some(data));
+            }
+            let empty = AndroidObj::Bundle(std::collections::BTreeMap::new());
+            let data = ev.alloc_android_obj("Landroid/os/Bundle;", empty)?;
+            with::<Message, _>(h, |m| m.data = data.clone())?;
+            Ok(Some(data))
+        }
+        "setData" => {
+            with::<Message, _>(h, |m| m.data = arg(args, 1))?;
+            void()
+        }
+        "sendToTarget" => {
+            let target = with::<Message, _>(h, |m| m.target.clone())?;
+            let target_id = ev.object_id(&target)?;
+            let handler = ev.native_of::<Handler>(&target).ok_or_else(lost_state)?;
+            let send = [target, EvalValue::Ref(id)];
+            handler_send(ev, target_id, &handler, "sendMessage", "", &send)?;
+            void()
+        }
+        // recycle
+        _ => {
+            if with::<Message, _>(h, |m| m.in_use)? {
+                let msg = "This message cannot be recycled because it is still in use.";
+                return ev.throw_java(ISE, Some(msg));
+            }
+            with::<Message, _>(h, |m| {
+                *m = Message::new(EvalValue::Null);
+                m.in_use = true;
+            })?;
+            void()
+        }
+    }
+}
+
+class! {
+    MESSAGE = "Landroid/os/Message;" extends "Ljava/lang/Object;" implements ["Landroid/os/Parcelable;"];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Message::new(EvalValue::Null)))
+    };
+    iget "what" "I" => message_field;
+    iget "arg1" "I" => message_field;
+    iget "arg2" "I" => message_field;
+    iget "obj" "Ljava/lang/Object;" => message_field;
+    iget "replyTo" "Landroid/os/Messenger;" => message_field;
+    static "obtain" "()Landroid/os/Message;" => message_obtain;
+    static "obtain" "(Landroid/os/Handler;)Landroid/os/Message;" => message_obtain;
+    static "obtain" "(Landroid/os/Handler;I)Landroid/os/Message;" => message_obtain;
+    static "obtain" "(Landroid/os/Handler;ILjava/lang/Object;)Landroid/os/Message;" => message_obtain;
+    static "obtain" "(Landroid/os/Handler;III)Landroid/os/Message;" => message_obtain;
+    static "obtain" "(Landroid/os/Handler;IIILjava/lang/Object;)Landroid/os/Message;" => message_obtain;
+    static "obtain" "(Landroid/os/Handler;Ljava/lang/Runnable;)Landroid/os/Message;" => |ev, _, _, _, args| {
+        ev.charge(1)?;
+        let mut m = Message::new(arg(args, 0));
+        m.callback = arg(args, 1);
+        ev.alloc_native(make_native(m)).map(Some)
+    };
+    static "obtain" "(Landroid/os/Message;)Landroid/os/Message;" => |ev, _, _, _, args| {
+        ev.charge(1)?;
+        let from = message_of(ev, &arg(args, 0))?;
+        let (mut m, data) = with::<Message, _>(&from, |m| {
+            let copy = Message {
+                what: m.what,
+                arg1: m.arg1,
+                arg2: m.arg2,
+                obj: m.obj.clone(),
+                reply_to: m.reply_to.clone(),
+                callback: m.callback.clone(),
+                ..Message::new(m.target.clone())
+            };
+            (copy, m.data.clone())
+        })?;
+        m.data = ev.copy_bundle(&data)?;
+        ev.alloc_native(make_native(m)).map(Some)
+    };
+    fn "getTarget" "()Landroid/os/Handler;" => message_call;
+    fn "setTarget" "(Landroid/os/Handler;)V" => message_call;
+    fn "getCallback" "()Ljava/lang/Runnable;" => message_call;
+    fn "getWhen" "()J" => message_call;
+    fn "getData" | "peekData" "()Landroid/os/Bundle;" => message_call;
+    fn "setData" "(Landroid/os/Bundle;)V" => message_call;
+    fn "sendToTarget" | "recycle" "()V" => message_call;
 }
 
 class! {
@@ -955,7 +1450,7 @@ class! {
         Ok(Some(target))
     };
     fn "send" "(Landroid/os/Message;)V" => |_, _, _, _, _, _| {
-        // There is no model of `Message`.
+        // `MessengerImpl` does not know its handler, and a remote binder has none here.
         refuse(Reason::Unmodelled, "Messenger.send")
     };
 }
@@ -966,6 +1461,7 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &HANDLER_THREAD,
     &LOOPER,
     &HANDLER,
+    &MESSAGE,
     &MESSENGER_IMPL,
     &MESSENGER,
 ];

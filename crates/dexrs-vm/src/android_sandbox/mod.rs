@@ -1195,12 +1195,8 @@ impl Evaluator<'_, '_> {
                     return Some(self.handle_signature_init(desc, args));
                 }
                 // Framework base-class constructors a payload's subclass calls through `super`
-                // (`extends VpnService` / `ContentProvider` / `JobService`); no-op.
-                "Landroid/net/VpnService;"
-                | "Landroid/content/ContentProvider;"
-                | "Landroid/app/job/JobService;"
-                    if desc == "()V" =>
-                {
+                // (`extends VpnService` / `JobService`); no-op.
+                "Landroid/net/VpnService;" | "Landroid/app/job/JobService;" if desc == "()V" => {
                     return Some(self.charge(1).map(|()| None));
                 }
                 _ => {

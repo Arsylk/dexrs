@@ -3,10 +3,11 @@
 //! factories packers call by reflection.
 
 use super::ClassDef;
-use super::support::{Handled, IAE, NPE, arg, int};
+use super::builtins::make_native;
+use super::support::{Handled, IAE, ISE, NPE, arg, int, void, with};
 use crate::android_sandbox::AndroidObj;
 use crate::eval::Evaluator;
-use crate::refusal::{Reason, refuse};
+use crate::refusal::{EvalResult, Reason, refuse};
 use crate::value::{ArrData, EvalValue};
 
 const DEX_ELEMENT: &str = "Ldalvik/system/DexPathList$Element;";
@@ -118,6 +119,62 @@ class! {
     BROADCAST_RECEIVER = "Landroid/content/BroadcastReceiver;" extends "Ljava/lang/Object;"
         implements [];
     new "()V" => |ev, _, _, _| ev.charge(1);
+}
+
+/// A `ContentProvider` and its context.
+#[derive(Debug)]
+pub struct Provider {
+    context: EvalValue,
+    /// Whether `attachInfo` ran, which it does once.
+    attached: bool,
+}
+
+native_object!(Provider, _s => "Landroid/content/ContentProvider;");
+
+class! {
+    /// `android.content.ContentProvider`, for what apps derive from it.
+    CONTENT_PROVIDER = "Landroid/content/ContentProvider;" extends "Ljava/lang/Object;"
+        implements ["Landroid/content/ComponentCallbacks2;", "Landroid/content/ComponentCallbacks;"];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Provider {
+            context: EvalValue::Null,
+            attached: false,
+        }))
+    };
+    fn "getContext" | "requireContext" "()Landroid/content/Context;" => |ev, _, h, name, _, _| {
+        ev.charge(1)?;
+        let context = with::<Provider, _>(h, |p| p.context.clone())?;
+        if name == "requireContext" && context.is_null() {
+            return ev.throw_java(ISE, Some("Cannot find context from the provider."));
+        }
+        Ok(Some(context))
+    };
+    fn "attachInfo" "(Landroid/content/Context;Landroid/content/pm/ProviderInfo;)V" => |ev, id, h, _, _, args| {
+        ev.charge(1)?;
+        let again = with::<Provider, _>(h, |p| {
+            if !p.attached {
+                p.context = arg(args, 1);
+            }
+            std::mem::replace(&mut p.attached, true)
+        })?;
+        if again {
+            return void();
+        }
+        ev.tail_call(&EvalValue::Ref(id), "onCreate", "()Z", &[])
+    };
+}
+
+impl Evaluator<'_, '_> {
+    /// Gives a provider the evaluation itself constructed the app as its context, so that its
+    /// `onCreate` may run without `attachInfo` before it.
+    pub(crate) fn give_provider_context(&mut self, provider: &EvalValue) -> EvalResult<()> {
+        let app = self.ensure_runtime_graph()?.initial_application;
+        match self.native_of::<Provider>(provider) {
+            Some(h) => with::<Provider, _>(&h, |p| p.context = EvalValue::Ref(app)),
+            None => Ok(()),
+        }
+    }
 }
 
 /// One member of a resource, by its id: `getResourceName` and its parts.
@@ -238,4 +295,9 @@ pub(crate) fn resource_dimension(
 
 const NOT_FOUND: &str = "Landroid/content/res/Resources$NotFoundException;";
 
-pub static ALL_CLASSES: &[&ClassDef] = &[&FILE, &DEX_PATH_LIST, &BROADCAST_RECEIVER];
+pub static ALL_CLASSES: &[&ClassDef] = &[
+    &FILE,
+    &DEX_PATH_LIST,
+    &BROADCAST_RECEIVER,
+    &CONTENT_PROVIDER,
+];

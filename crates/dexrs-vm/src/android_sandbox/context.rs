@@ -893,10 +893,21 @@ impl Evaluator<'_, '_> {
             ("getApplicationContext", "()Landroid/content/Context;") => {
                 Some(self.charge(1).and_then(|()| {
                     if self.is_context_impl(&recv) {
-                        self.current_initial_application().map(Some)
-                    } else {
-                        Ok(Some(recv))
+                        return self.current_initial_application().map(Some);
                     }
+                    let component = ["Landroid/app/Activity;", "Landroid/app/Service;"]
+                        .iter()
+                        .any(|class| self.instance_of(&recv, class) == Ok(true));
+                    if !component {
+                        return Ok(Some(recv));
+                    }
+                    // No component starts before the app is there.
+                    let app = self.current_initial_application()?;
+                    if app.is_null() {
+                        let app = self.ensure_runtime_graph()?.initial_application;
+                        return Ok(Some(EvalValue::Ref(app)));
+                    }
+                    Ok(Some(app))
                 }))
             }
             ("getBaseContext", "()Landroid/content/Context;") => Some((|| {

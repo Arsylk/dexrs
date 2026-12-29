@@ -109,7 +109,7 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `crypto` | `Cipher` (AES, DES, DESede, RC4; ECB, CBC, CTR, CFB, OFB, GCM), `Mac`, `SecretKeyFactory`, `KeyGenerator`, key and parameter specs, over `jdk/cipher.rs` |
 | `nio` | the seven typed buffers, their views, `CharBuffer` as a `CharSequence`, `FileChannel.MapMode` |
 | `collections`, `maps` | lists, deques, sets, `PriorityQueue`, maps, `Collections`, `Arrays`, with the JDK's iteration order, load factors and fail-fast iterators |
-| `concurrent`, `thread` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Messenger` |
+| `concurrent`, `thread` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Message`, `Messenger` |
 | `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
 | `text`, `timezone` | `Date`, `SimpleDateFormat` (formatting only), `TimeZone` |
 | `throwable`, `lang`, `builtins`, `android` | exceptions, `Locale`, `Enum`, `ThreadLocal`, `Character`, small classes, `File` and `DexPathList` factories |
@@ -128,7 +128,7 @@ A thread interrupted during `Object.wait()` reacquires its monitor at the origin
 
 Returning from the root method ends that evaluation. A persistent session can resume pending workers on a later call. Nested Rust framework callbacks and synchronous JNI callbacks cannot suspend an arbitrary Java stack. File locks still assume a single process.
 
-An app's `Application` is bound as `LoadedApk.makeApplication` does: `attachBaseContext` gets a `ContextImpl`, which is no `ContextWrapper`, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance. `ActivityThread.mInitialApplication` stays null until `attachBaseContext` has returned, as on a device. `Application.attach(Context)`, which packers call by reflection to start the app they carry, runs that app's `attachBaseContext`.
+An app's `Application` is bound as `LoadedApk.makeApplication` does: `attachBaseContext` gets a `ContextImpl`, which is no `ContextWrapper`, and `ActivityThread`, `LoadedApk` and `getApplicationContext()`, also of an `Activity` or `Service`, answer with the app's own instance. It is the context of a `ContentProvider` too, which has none in its constructor, as on a device. `ActivityThread.mInitialApplication` stays null until `attachBaseContext` has returned, as on a device. `Application.attach(Context)`, which packers call by reflection to start the app they carry, runs that app's `attachBaseContext`.
 
 A class of a dynamically loaded DEX is visible only through the loader that holds it. When code replaces `DexPathList.dexElements`, the loader that owns the list finds the classes of the new elements. Once a packer merges its payload into the app's own loader, `loadClass` and `Class.forName` from app code find it too.
 
