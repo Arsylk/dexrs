@@ -274,6 +274,9 @@ pub(crate) struct AndroidSandboxState {
     /// read-only Android/zygote defaults). Packers stash values here (e.g. a decrypted class
     /// prefix) that native code later reads back through `System.getProperty`.
     pub system_properties: BTreeMap<String, String>,
+    /// Environment variables `Os.setenv` set (`Some`) or `Os.unsetenv` removed (`None`), over
+    /// those the process started with.
+    pub env: BTreeMap<String, Option<String>>,
     /// What `Locale.setDefault` set.
     pub locale: Option<EvalValue>,
     /// The notification channels the app created, by id.

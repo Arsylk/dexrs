@@ -16,6 +16,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `InflaterOutputStream`.
 - `PackageInfo.splitNames`, `null` for an app without splits.
 - `Class.cast`.
+- `Os.setenv` and `Os.unsetenv`. `Os.getenv`, `Os.environ` and `System.getenv` see the change; native code does not.
 
 ### Fixes
 

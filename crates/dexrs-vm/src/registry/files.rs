@@ -21,7 +21,7 @@ const O_APPEND: i32 = 0o2000;
 
 impl Evaluator<'_, '_> {
     /// Throws the `ErrnoException` of a failed `function`.
-    fn throw_errno<T>(&mut self, function: &str, e: Errno) -> EvalResult<T> {
+    pub(crate) fn throw_errno<T>(&mut self, function: &str, e: Errno) -> EvalResult<T> {
         self.throw_java(
             "Landroid/system/ErrnoException;",
             Some(&e.message(function)),

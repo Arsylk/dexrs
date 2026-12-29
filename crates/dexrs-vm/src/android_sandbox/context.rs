@@ -7,7 +7,7 @@ use super::{
     parse_android_prop_bool, parse_android_prop_i32, parse_android_prop_i64, refuse,
     system_service_class, uri_percent_decode, uri_percent_encode,
 };
-use crate::device::{DeviceProfile, START_UPTIME_MS, START_WALL_MS, app_environment};
+use crate::device::{DeviceProfile, START_UPTIME_MS, START_WALL_MS};
 use crate::registry::collections::Kind;
 use crate::registry::maps::JMap;
 
@@ -508,19 +508,15 @@ impl Evaluator<'_, '_> {
                 Some((|| {
                     self.charge(1)?;
                     let name = self.read_str_req(&name, "System.getenv(null)")?;
-                    let env = app_environment(&self.effective_package_name());
-                    match env.iter().find(|(key, _)| *key == name) {
-                        Some((_, value)) => self.alloc_str(value).map(Some),
-                        None => Ok(Some(EvalValue::Null)),
-                    }
+                    self.getenv(&name)
                 })())
             }
             ("Ljava/lang/System;", "getenv", "()Ljava/util/Map;") => Some((|| {
                 self.charge(1)?;
-                let env = app_environment(&self.effective_package_name());
+                let env = self.environment();
                 let mut entries = Vec::with_capacity(env.len());
                 for (key, value) in env {
-                    entries.push((self.alloc_str(key)?, self.alloc_str(&value)?));
+                    entries.push((self.alloc_str(&key)?, self.alloc_str(&value)?));
                 }
                 self.new_map(crate::registry::maps::JMap::hash(), entries)
                     .map(Some)

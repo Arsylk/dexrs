@@ -13769,3 +13769,55 @@ fn class_cast_checks_the_object() {
         "Cannot cast java.lang.String to [Ltest.ClassCast;"
     );
 }
+
+const SETENV_SMALI: &str = r#".class public Ltest/Setenv;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 6
+    const-string v0, "KEY"
+    const-string v1, "a"
+    const/4 v2, 0x0
+    invoke-static {v0, v1, v2}, Landroid/system/Os;->setenv(Ljava/lang/String;Ljava/lang/String;Z)V
+    const-string v1, "b"
+    invoke-static {v0, v1, v2}, Landroid/system/Os;->setenv(Ljava/lang/String;Ljava/lang/String;Z)V
+    invoke-static {v0}, Landroid/system/Os;->getenv(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v3
+    const/4 v2, 0x1
+    invoke-static {v0, v1, v2}, Landroid/system/Os;->setenv(Ljava/lang/String;Ljava/lang/String;Z)V
+    invoke-static {}, Ljava/lang/System;->getenv()Ljava/util/Map;
+    move-result-object v1
+    invoke-interface {v1, v0}, Ljava/util/Map;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Ljava/lang/String;
+    invoke-virtual {v3, v1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v3
+    const-string v0, "PATH"
+    invoke-static {v0}, Landroid/system/Os;->unsetenv(Ljava/lang/String;)V
+    invoke-static {v0}, Ljava/lang/System;->getenv(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    if-nez v0, :done
+    const-string v0, "A=B"
+    :start
+    invoke-static {v0, v3, v2}, Landroid/system/Os;->setenv(Ljava/lang/String;Ljava/lang/String;Z)V
+    :end
+    .catch Landroid/system/ErrnoException; {:start .. :end} :caught
+    :done
+    return-object v3
+    :caught
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {v3, v0}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v3
+    goto :done
+.end method
+"#;
+
+#[test]
+fn setenv_changes_what_getenv_reads() {
+    assert_eq!(
+        run_text("Ltest/Setenv;", SETENV_SMALI),
+        "absetenv failed: EINVAL (Invalid argument)"
+    );
+}

@@ -3,9 +3,10 @@
 
 use super::ClassDef;
 use super::builtins::make_native;
-use super::support::{Handled, arg, int, ret_bool, ret_int, with};
+use super::support::{Handled, arg, int, ret_bool, ret_int, void, with};
 use crate::device::{APP_PID, APP_PPID, APP_UID, START_UPTIME_MS, UIDS_PER_USER, app_environment};
 use crate::eval::Evaluator;
+use crate::procfs::Errno;
 use crate::refusal::{EvalResult, Reason, refuse};
 use crate::value::EvalValue;
 
@@ -147,6 +148,76 @@ class! {
     sget "_SC_HOST_NAME_MAX" "I" => sysconf_constant;
 }
 
+impl Evaluator<'_, '_> {
+    /// The environment of the process, with what `Os.setenv` and `Os.unsetenv` changed.
+    pub(crate) fn environment(&self) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = app_environment(&self.effective_package_name())
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        for (key, value) in self.sandbox.iter().flat_map(|sb| &sb.android.env) {
+            let at = env.iter().position(|(k, _)| k == key);
+            match (at.and_then(|i| env.get_mut(i)), value) {
+                (Some(entry), Some(value)) => entry.1.clone_from(value),
+                (None, Some(value)) => env.push((key.clone(), value.clone())),
+                (_, None) => env.retain(|(k, _)| k != key),
+            }
+        }
+        env
+    }
+
+    fn env_value(&self, name: &str) -> Option<String> {
+        if let Some(changed) = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.android.env.get(name))
+        {
+            return changed.clone();
+        }
+        let env = app_environment(&self.effective_package_name());
+        env.into_iter().find(|(k, _)| *k == name).map(|(_, v)| v)
+    }
+
+    /// `getenv(name)`, `null` when it is not set.
+    pub(crate) fn getenv(&mut self, name: &str) -> Handled {
+        match self.env_value(name) {
+            Some(v) => self.alloc_str(&v).map(Some),
+            None => Ok(Some(EvalValue::Null)),
+        }
+    }
+}
+
+/// `Os.setenv(name, value, overwrite)` and `Os.unsetenv(name)`.
+fn change_env(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    function: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let name = ev.read_str_req(&arg(args, 0), "environment variable name")?;
+    let mut value = None;
+    let mut overwrite = true;
+    if function == "setenv" {
+        value = Some(ev.read_str_req(&arg(args, 1), "environment variable value")?);
+        overwrite = int(args, 2)? != 0;
+    }
+    if name.is_empty() || name.contains('=') {
+        return ev.throw_errno(function, Errno::EINVAL);
+    }
+    if !overwrite && ev.env_value(&name).is_some() {
+        return void();
+    }
+    match &mut ev.sandbox {
+        Some(sb) => {
+            sb.android.env.insert(name, value);
+            void()
+        }
+        None => refuse(Reason::Unmodelled, "environment outside the sandbox"),
+    }
+}
+
 class! {
     OS = "Landroid/system/Os;" extends "Ljava/lang/Object;" implements [];
     static "getpid" | "getppid" | "gettid" | "getuid" | "geteuid" | "getgid" | "getegid" "()I" => identity;
@@ -163,18 +234,16 @@ class! {
     static "getenv" "(Ljava/lang/String;)Ljava/lang/String;" => |ev, _, _, _, args| {
         ev.charge(1)?;
         let name = ev.read_str_req(&arg(args, 0), "Os.getenv(null)")?;
-        let env = app_environment(&ev.effective_package_name());
-        match env.iter().find(|(k, _)| *k == name) {
-            Some((_, v)) => ev.alloc_str(v).map(Some),
-            None => Ok(Some(EvalValue::Null)),
-        }
+        ev.getenv(&name)
     };
     static "environ" "()[Ljava/lang/String;" => |ev, _, _, _, _| {
-        let env = app_environment(&ev.effective_package_name());
+        let env = ev.environment();
         let lines: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
         ev.alloc_str_array(&lines).map(Some)
     };
+    static "setenv" "(Ljava/lang/String;Ljava/lang/String;Z)V" => change_env;
+    static "unsetenv" "(Ljava/lang/String;)V" => change_env;
 }
 
 class! {
