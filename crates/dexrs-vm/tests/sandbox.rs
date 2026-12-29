@@ -13667,3 +13667,31 @@ fn inflater_output_stream_writes_inflated_data() {
         "hello hello helloStream closedunknown compression method"
     );
 }
+
+const CLASS_OBJECT_SMALI: &str = r".class public Ltest/ClassObject;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 3
+    const-class v0, Ltest/ClassObject;
+    invoke-virtual {v0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v1
+    invoke-virtual {v0}, Ljava/lang/Class;->getClass()Ljava/lang/Class;
+    move-result-object v2
+    if-ne v1, v2, :wrong
+    move-object v0, v1
+    :wrong
+    invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+/// R8 writes the null check of a `Class` as `cls.getClass()`.
+#[test]
+fn get_class_of_a_class_is_class() {
+    assert_eq!(
+        run_text("Ltest/ClassObject;", CLASS_OBJECT_SMALI),
+        "java.lang.Class"
+    );
+}

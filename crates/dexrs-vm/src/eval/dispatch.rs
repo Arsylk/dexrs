@@ -1911,7 +1911,8 @@ impl Evaluator<'_, '_> {
                     &names.name,
                     &names.desc,
                     self.effective_opts().min_sdk,
-                );
+                )
+                .or_else(|| jdk::lookup("Ljava/lang/Object;", &names.name, &names.desc));
                 self.jdk_row(row, args, names)
             }
             _ => refuse(Reason::Unmodelled, "call on a primitive"),

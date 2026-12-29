@@ -25,6 +25,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `clone()` of an array through `Object`, which `values()` of an enum uses, works.
 - `dexrs unpack` reports the first phase that failed. It said `void` when only a later phase was fine.
 - A missing member of a modelled class is in `missing_env`. The refusal only said "object for session".
+- `getClass()` of a `Class` works. R8 uses it as a null check.
 
 ## [0.11.1] - 2026-12-28
 
