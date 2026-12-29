@@ -248,6 +248,13 @@ impl Evaluator<'_, '_> {
                         }
                         Err(refusal(e))
                     }
+                    Err(ReflectRefusal::NotFound) if self.is_sandbox() => {
+                        let name = String::from_utf16_lossy(&name);
+                        if scope == LookupScope::Public {
+                            self.note_inherited_miss(&class, &name, &params);
+                        }
+                        self.no_such_method(&class, &name, &params)
+                    }
                     Err(e) => Err(refusal(e)),
                 }
             }
@@ -270,7 +277,7 @@ impl Evaluator<'_, '_> {
                                 || e == ReflectRefusal::NotFound
                                     && self.is_program_desc(&class)) =>
                     {
-                        self.no_such_constructor(&class, &params)
+                        self.no_such_method(&class, "<init>", &params)
                     }
                     Err(e) if self.is_sandbox() && !self.is_program_desc(&class) => {
                         if scope == LookupScope::Public
@@ -284,7 +291,7 @@ impl Evaluator<'_, '_> {
                             .is_ok()
                         {
                             // The class set lists it, but not as public.
-                            return self.no_such_constructor(&class, &params);
+                            return self.no_such_method(&class, "<init>", &params);
                         }
                         if let Some(desc) = self.resolve_sandbox_framework_ctor_sig(&class, &params)
                         {
@@ -333,6 +340,13 @@ impl Evaluator<'_, '_> {
                                 .map(Some);
                         }
                         Err(refusal(e))
+                    }
+                    Err(ReflectRefusal::NotFound) if self.is_sandbox() => {
+                        let mut message = String::from_utf16_lossy(&name);
+                        if scope == LookupScope::Declared {
+                            message = format!("No field {message} in class {class}");
+                        }
+                        self.throw_java("Ljava/lang/NoSuchFieldException;", Some(&message))
                     }
                     Err(e) => Err(refusal(e)),
                 }
@@ -793,9 +807,28 @@ impl Evaluator<'_, '_> {
             .ok_or(Refusal::new(Reason::Throws, "null name"))
     }
 
-    /// Throws what `getConstructor` and `getDeclaredConstructor` do for a constructor `class`
-    /// does not have (libcore `Class.getConstructor0`).
-    fn no_such_constructor<T>(&mut self, class: &str, params: &[&str]) -> EvalResult<T> {
+    /// Records that `class`, an app's, was asked for a public method nothing it inherits from
+    /// lists, when a framework superclass may have it hidden.
+    fn note_inherited_miss(&mut self, class: &str, name: &str, params: &[&str]) {
+        let p = self.cx.program;
+        let hidden = p.symbols().lookup_type(class).is_some_and(|ty| {
+            p.superclass_chain(ty)
+                .any(|t| !self.is_program_class(t) && self.desc(t) != "Ljava/lang/Object;")
+        });
+        if hidden {
+            self.record_missing_env(
+                MissingEnvKind::Method,
+                class,
+                name,
+                &format!("({})", params.concat()),
+                "not in the class or the known members of its framework superclass: threw NoSuchMethodException",
+            );
+        }
+    }
+
+    /// Throws what the lookups of a method do for one `class` does not have (libcore
+    /// `Class.getMethod` and `getConstructor0`, whose `name` is `<init>`).
+    fn no_such_method<T>(&mut self, class: &str, name: &str, params: &[&str]) -> EvalResult<T> {
         let params: Vec<String> = params
             .iter()
             .map(|p| {
@@ -804,7 +837,7 @@ impl Evaluator<'_, '_> {
             })
             .collect();
         let class = binary_name(class).unwrap_or_default();
-        let message = format!("{class}.<init> [{}]", params.join(", "));
+        let message = format!("{class}.{name} [{}]", params.join(", "));
         self.throw_java("Ljava/lang/NoSuchMethodException;", Some(&message))
     }
 
@@ -1991,8 +2024,7 @@ impl Evaluator<'_, '_> {
             }
             ("getSigners" | "getEnumConstants", "()[Ljava/lang/Object;")
             | ("getPackage", "()Ljava/lang/Package;")
-            | ("getProtectionDomain", "()Ljava/security/ProtectionDomain;")
-            | ("getGenericSuperclass", "()Ljava/lang/reflect/Type;") => {
+            | ("getProtectionDomain", "()Ljava/security/ProtectionDomain;") => {
                 let res = (|| {
                     let _ = Self::class_arg(args, 0)?;
                     self.charge(1)?;
@@ -2000,7 +2032,7 @@ impl Evaluator<'_, '_> {
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }
-            ("getDeclaredClasses" | "getClasses" | "getInterfaces", "()[Ljava/lang/Class;") => {
+            ("getDeclaredClasses" | "getClasses", "()[Ljava/lang/Class;") => {
                 let res = (|| {
                     let _ = Self::class_arg(args, 0)?;
                     self.charge(1)?;
@@ -2019,11 +2051,30 @@ impl Evaluator<'_, '_> {
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }
-            ("getSuperclass", "()Ljava/lang/Class;") => {
+            ("getSuperclass", "()Ljava/lang/Class;")
+            | ("getGenericSuperclass", "()Ljava/lang/reflect/Type;") => {
                 let res = (|| {
                     let c = Self::class_arg(args, 0)?;
                     self.charge(1)?;
+                    if name == "getGenericSuperclass" {
+                        self.check_plain_supertypes(&c)?;
+                    }
                     self.superclass_of(&c).map(Some)
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getInterfaces", "()[Ljava/lang/Class;")
+            | ("getGenericInterfaces", "()[Ljava/lang/reflect/Type;") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    if name == "getGenericInterfaces" {
+                        self.check_plain_supertypes(&c)?;
+                    }
+                    let list = self.interfaces_of(&c)?;
+                    self.charge(list.len() as u64)?;
+                    let array = desc.strip_prefix("()").unwrap_or_default();
+                    jdk::new_array(self, array, ArrData::L(list))
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }
@@ -2053,13 +2104,23 @@ impl Evaluator<'_, '_> {
                 let res = (|| {
                     let c = Self::class_arg(args, 0)?;
                     self.charge(1)?;
-                    let bits = self
-                        .cx
-                        .program
-                        .symbols()
-                        .lookup_type(&c)
-                        .and_then(|ty| self.cx.program.class_decl(ty))
-                        .map_or(0x0001_i32, |d| i32::from(d.access.bits() as u16));
+                    let p = self.cx.program;
+                    let element = c.trim_start_matches('[');
+                    let mut bits = if element.len() == 1 {
+                        0x0411
+                    } else {
+                        p.symbols()
+                            .lookup_type(element)
+                            .and_then(|ty| p.class_decl(ty))
+                            .map_or(0x0001, |d| i32::from(d.access.bits() as u16))
+                    };
+                    if element.len() < c.len() {
+                        // An array type is final and abstract, and never an interface.
+                        if bits & 0x0200 != 0 {
+                            bits &= !0x0208;
+                        }
+                        bits |= 0x0410;
+                    }
                     Ok(Some(EvalValue::I32(bits)))
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
@@ -2158,8 +2219,7 @@ impl Evaluator<'_, '_> {
 
     /// Sandbox-only member reflection on `java.lang.reflect.Field` / `Method` / `Constructor`
     /// for members not listed in the pure-fold JDK table (`Field.getDeclaringClass`,
-    /// `Field.getModifiers`, `Method.getModifiers`, `Constructor.getModifiers`, `Field.set*`, typed
-    /// primitive `Field.get*`, and the annotations).
+    /// `getModifiers` and `isSynthetic` of all three, `Field.set*`, typed primitive `Field.get*`, and the annotations).
     pub(crate) fn try_sandbox_member_reflection(
         &mut self,
         runtime: &str,
@@ -2196,6 +2256,32 @@ impl Evaluator<'_, '_> {
                 let (h, _) = self.member_arg(args)?;
                 Ok(Some(EvalValue::I32(member_modifiers(&h))))
             })(),
+            (
+                "Ljava/lang/reflect/Field;"
+                | "Ljava/lang/reflect/Method;"
+                | "Ljava/lang/reflect/Constructor;",
+                "isSynthetic",
+                "()Z",
+            ) => (|| {
+                self.charge(1)?;
+                let (h, _) = self.member_arg(args)?;
+                let synthetic = AccessFlags(member_modifiers(&h) as u32).is_synthetic();
+                Ok(Some(EvalValue::boolean(synthetic)))
+            })(),
+            ("Ljava/lang/reflect/Field;", "getGenericType", "()Ljava/lang/reflect/Type;") => {
+                (|| {
+                    self.charge(1)?;
+                    let MemberHandle::Field(f) = self.member_arg(args)?.0 else {
+                        return refuse(Reason::Unmodelled, "getGenericType");
+                    };
+                    let p = self.cx.program;
+                    let decl = f.id.and_then(|id| p.field_decl(id));
+                    if decl.is_none_or(|d| d.signature.is_some()) {
+                        return refuse(Reason::Reflection, "generic type of a field");
+                    }
+                    Ok(Some(EvalValue::Class(Rc::from(&*f.ty))))
+                })()
+            }
             ("Ljava/lang/reflect/Field;", "setBoolean", "(Ljava/lang/Object;Z)V")
             | ("Ljava/lang/reflect/Field;", "setByte", "(Ljava/lang/Object;B)V")
             | ("Ljava/lang/reflect/Field;", "setShort", "(Ljava/lang/Object;S)V")
@@ -2288,6 +2374,43 @@ impl Evaluator<'_, '_> {
         match crate::registry::registry().get(class) {
             Some(def) => Ok(def.superclass.map_or(EvalValue::Null, class_of)),
             None => refuse(Reason::Reflection, "superclass of an unknown class"),
+        }
+    }
+
+    /// Refuses a class with a generic signature: the parameterized types of its supertypes are
+    /// not modelled. Without one, they are plain classes.
+    fn check_plain_supertypes(&self, class: &str) -> EvalResult<()> {
+        let p = self.cx.program;
+        let ty = p.symbols().lookup_type(class);
+        match ty.and_then(|t| p.class_decl(t)) {
+            Some(d) if d.signature.is_some() => {
+                refuse(Reason::Reflection, "generic supertypes of a class")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `Class.getInterfaces()` of `class`: an app's in the order its DEX file lists them, a
+    /// framework class's in that of the SDK stubs, which sort them by simple name.
+    fn interfaces_of(&self, class: &str) -> EvalResult<Vec<EvalValue>> {
+        let class_of = |desc: &str| EvalValue::Class(Rc::from(desc));
+        if class.len() == 1 {
+            return Ok(Vec::new());
+        }
+        if class.starts_with('[') {
+            return Ok(["Ljava/lang/Cloneable;", "Ljava/io/Serializable;"]
+                .map(class_of)
+                .to_vec());
+        }
+        let p = self.cx.program;
+        // The registry mixes other supertypes in, so it cannot tell the interfaces.
+        match p.symbols().lookup_type(class).and_then(|t| p.class_decl(t)) {
+            Some(d) => Ok(d
+                .interfaces
+                .iter()
+                .map(|&t| class_of(self.desc(t)))
+                .collect()),
+            None => refuse(Reason::Reflection, "interfaces of an unknown class"),
         }
     }
 

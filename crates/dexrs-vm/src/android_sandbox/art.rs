@@ -1340,6 +1340,8 @@ impl Evaluator<'_, '_> {
                 let bits = 0x0001 | if is_static { 0x0008 } else { 0 };
                 self.charge(1).map(|()| Some(EvalValue::I32(bits)))
             }
+            // As `getModifiers` above: a plain public member.
+            ("isSynthetic", "()Z") => self.charge(1).map(|()| Some(EvalValue::boolean(false))),
             ("invoke", "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;") => {
                 let AndroidObj::FrameworkMethod {
                     class,

@@ -16777,3 +16777,188 @@ fn a_class_tells_its_superclass() {
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
+
+const MEMBERS_SMALI: &str = r".class public abstract Ltest/Members;
+.super Landroid/app/Activity;
+.implements Ljava/lang/Runnable;
+.implements Ltest/AppIface;
+.implements Ljava/lang/Comparable;
+
+.field private transient plain:I
+.field static final synthetic hidden:Ljava/lang/String;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Landroid/app/Activity;-><init>()V
+    return-void
+.end method
+
+.method public static synthetic bridge(I)V
+    .registers 1
+    return-void
+.end method
+";
+
+const MEMBER_QUERIES_SMALI: &str = r#".class public Ltest/MemberQueries;
+.super Ljava/lang/Object;
+
+# Appends the modifiers of a member and whether it is synthetic.
+.method static member(Ljava/lang/StringBuilder;Ljava/lang/reflect/Member;)V
+    .registers 3
+    invoke-interface {p1}, Ljava/lang/reflect/Member;->getModifiers()I
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v0, " "
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-interface {p1}, Ljava/lang/reflect/Member;->isSynthetic()Z
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    const-string v0, "\n"
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+# Appends the modifiers of a class and its interfaces.
+.method static type(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    .registers 3
+    invoke-virtual {p1}, Ljava/lang/Class;->getModifiers()I
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {p1}, Ljava/lang/Class;->getInterfaces()[Ljava/lang/Class;
+    move-result-object v0
+    invoke-static {v0}, Ljava/util/Arrays;->toString([Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v0, "\n"
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method static message(Ljava/lang/StringBuilder;Ljava/lang/Throwable;)V
+    .registers 3
+    invoke-virtual {p1}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v0, "\n"
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 7
+    const/4 v5, 0x0
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-class v1, Ltest/Members;
+
+    const-string v2, "plain"
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v3
+    invoke-static {v0, v3}, Ltest/MemberQueries;->member(Ljava/lang/StringBuilder;Ljava/lang/reflect/Member;)V
+    invoke-virtual {v3}, Ljava/lang/reflect/Field;->getGenericType()Ljava/lang/reflect/Type;
+    move-result-object v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/lang/Class;->getGenericSuperclass()Ljava/lang/reflect/Type;
+    move-result-object v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v3, "\n"
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v2, "hidden"
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v3
+    invoke-static {v0, v3}, Ltest/MemberQueries;->member(Ljava/lang/StringBuilder;Ljava/lang/reflect/Member;)V
+    invoke-virtual {v1}, Ljava/lang/Class;->getDeclaredMethods()[Ljava/lang/reflect/Method;
+    move-result-object v3
+    aget-object v3, v3, v5
+    invoke-static {v0, v3}, Ltest/MemberQueries;->member(Ljava/lang/StringBuilder;Ljava/lang/reflect/Member;)V
+    const/4 v2, 0x0
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getConstructor([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;
+    move-result-object v3
+    invoke-static {v0, v3}, Ltest/MemberQueries;->member(Ljava/lang/StringBuilder;Ljava/lang/reflect/Member;)V
+
+    invoke-static {v0, v1}, Ltest/MemberQueries;->type(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    const-class v3, Ltest/AppIface;
+    invoke-static {v0, v3}, Ltest/MemberQueries;->type(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    const-class v3, [Ltest/AppIface;
+    invoke-static {v0, v3}, Ltest/MemberQueries;->type(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    const-class v3, Ljava/util/ArrayList;
+    invoke-static {v0, v3}, Ltest/MemberQueries;->type(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    sget-object v3, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+    invoke-static {v0, v3}, Ltest/MemberQueries;->type(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+
+    # A private member is declared, but not public.
+    const-string v2, "plain"
+    :try_a
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    :end_a
+    .catch Ljava/lang/NoSuchFieldException; {:try_a .. :end_a} :miss_a
+    return-object v2
+    :miss_a
+    move-exception v3
+    invoke-static {v0, v3}, Ltest/MemberQueries;->message(Ljava/lang/StringBuilder;Ljava/lang/Throwable;)V
+    const-string v2, "none"
+    :try_b
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    :end_b
+    .catch Ljava/lang/NoSuchFieldException; {:try_b .. :end_b} :miss_b
+    return-object v2
+    :miss_b
+    move-exception v3
+    invoke-static {v0, v3}, Ltest/MemberQueries;->message(Ljava/lang/StringBuilder;Ljava/lang/Throwable;)V
+    const/4 v4, 0x1
+    new-array v4, v4, [Ljava/lang/Class;
+    const-class v3, Ljava/lang/String;
+    aput-object v3, v4, v5
+    const-string v2, "bridge"
+    :try_c
+    invoke-virtual {v1, v2, v4}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    :end_c
+    .catch Ljava/lang/NoSuchMethodException; {:try_c .. :end_c} :miss_c
+    return-object v2
+    :miss_c
+    move-exception v3
+    invoke-static {v0, v3}, Ltest/MemberQueries;->message(Ljava/lang/StringBuilder;Ljava/lang/Throwable;)V
+    const-string v2, "onCreate"
+    const/4 v4, 0x0
+    :try_d
+    invoke-virtual {v1, v2, v4}, Ljava/lang/Class;->getDeclaredMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    :end_d
+    .catch Ljava/lang/NoSuchMethodException; {:try_d .. :end_d} :miss_d
+    return-object v2
+    :miss_d
+    move-exception v3
+    invoke-static {v0, v3}, Ltest/MemberQueries;->message(Ljava/lang/StringBuilder;Ljava/lang/Throwable;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn members_and_interfaces_come_from_the_dex_file() {
+    let sources = [
+        ("AppIface.smali", APP_IFACE_SMALI),
+        ("Members.smali", MEMBERS_SMALI),
+        ("MemberQueries.smali", MEMBER_QUERIES_SMALI),
+    ];
+    let text = run_texts("Ltest/MemberQueries;", &sources);
+    let expected = [
+        "130 false",
+        "intclass android.app.Activity",
+        "4120 true",
+        "4105 true",
+        "1 false",
+        "1025[interface java.lang.Runnable, interface test.AppIface, interface java.lang.Comparable]",
+        "1537[]",
+        "1041[interface java.lang.Cloneable, interface java.io.Serializable]",
+        // In the order of the SDK stubs; `ArrayList` declares `Cloneable` third.
+        "1[interface java.lang.Cloneable, interface java.util.List, \
+         interface java.util.RandomAccess, interface java.io.Serializable]",
+        "1041[]",
+        "plain",
+        "No field none in class Ltest/Members;",
+        "test.Members.bridge [class java.lang.String]",
+        "test.Members.onCreate []",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+}
