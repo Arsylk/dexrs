@@ -17431,3 +17431,198 @@ fn unsafe_allocates_without_a_constructor() {
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
+
+/// `made` lists the providers whose constructors ran.
+const SERVICE_SMALI: &str = r#".class public abstract Ltest/Service;
+.super Ljava/lang/Object;
+
+.field static made:Ljava/lang/String; = ""
+
+.method public constructor <init>()V
+    .registers 3
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    sget-object v0, Ltest/Service;->made:Ljava/lang/String;
+    invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v1
+    invoke-virtual {v1}, Ljava/lang/Class;->getSimpleName()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    sput-object v0, Ltest/Service;->made:Ljava/lang/String;
+    return-void
+.end method
+"#;
+
+const SERVICES_SMALI: &str = r#".class public Ltest/Services;
+.super Ljava/lang/Object;
+
+.method static line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    .registers 3
+    invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v0, "\n"
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+# For each provider: the constructors run before `next()`, then its class or the error and its cause.
+.method static walk(Ljava/lang/StringBuilder;Ljava/util/ServiceLoader;)V
+    .registers 5
+    invoke-virtual {p1}, Ljava/util/ServiceLoader;->iterator()Ljava/util/Iterator;
+    move-result-object v0
+    :loop
+    invoke-interface {v0}, Ljava/util/Iterator;->hasNext()Z
+    move-result v1
+    if-eqz v1, :done
+    sget-object v1, Ltest/Service;->made:Ljava/lang/String;
+    invoke-static {p0, v1}, Ltest/Services;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    :try
+    invoke-interface {v0}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Ltest/Service;
+    :end
+    .catch Ljava/util/ServiceConfigurationError; {:try .. :end} :caught
+    invoke-virtual {v1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v1
+    invoke-static {p0, v1}, Ltest/Services;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    goto :loop
+    :caught
+    move-exception v1
+    invoke-virtual {v1}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v2
+    invoke-static {p0, v2}, Ltest/Services;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v1}, Ljava/lang/Throwable;->getCause()Ljava/lang/Throwable;
+    move-result-object v2
+    invoke-static {p0, v2}, Ltest/Services;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    goto :loop
+    :done
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 5
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-class v1, Ltest/Service;
+    invoke-virtual {v1}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v2
+    invoke-static {v1, v2}, Ljava/util/ServiceLoader;->load(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/Services;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-static {v0, v2}, Ltest/Services;->walk(Ljava/lang/StringBuilder;Ljava/util/ServiceLoader;)V
+
+    # The second time the providers are there already.
+    invoke-virtual {v2}, Ljava/util/ServiceLoader;->iterator()Ljava/util/Iterator;
+    move-result-object v3
+    invoke-interface {v3}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+    invoke-interface {v3}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+    invoke-interface {v3}, Ljava/util/Iterator;->hasNext()Z
+    move-result v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    sget-object v3, Ltest/Service;->made:Ljava/lang/String;
+    invoke-static {v0, v3}, Ltest/Services;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    # A service with a bad file, one without a file, and a loader that does not see the APK.
+    const-class v2, Ljava/lang/Runnable;
+    invoke-static {v2}, Ljava/util/ServiceLoader;->load(Ljava/lang/Class;)Ljava/util/ServiceLoader;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/Services;->walk(Ljava/lang/StringBuilder;Ljava/util/ServiceLoader;)V
+    const-class v2, Ltest/Services;
+    invoke-static {v2}, Ljava/util/ServiceLoader;->load(Ljava/lang/Class;)Ljava/util/ServiceLoader;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/Services;->walk(Ljava/lang/StringBuilder;Ljava/util/ServiceLoader;)V
+    invoke-static {v1}, Ljava/util/ServiceLoader;->loadInstalled(Ljava/lang/Class;)Ljava/util/ServiceLoader;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/Services;->walk(Ljava/lang/StringBuilder;Ljava/util/ServiceLoader;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn service_loader_makes_the_providers_the_apk_lists() {
+    let provider = |name: &str, super_class: &str, access: &str, body: &str| {
+        format!(
+            ".class L{name};\n.super {super_class}\n.method {access} constructor <init>()V\n    \
+             .registers 2\n    invoke-direct {{p0}}, {super_class}-><init>()V\n    {body}\n.end method\n"
+        )
+    };
+    let service = "Ltest/Service;";
+    let throwing = "const/4 v0, 0x0\n    throw v0";
+    let sources = [
+        ("Service.smali", SERVICE_SMALI.to_owned()),
+        ("Services.smali", SERVICES_SMALI.to_owned()),
+        (
+            "A.smali",
+            provider("test/A", service, "public", "return-void"),
+        ),
+        (
+            "B.smali",
+            provider("test/B", service, "public", "return-void"),
+        ),
+        (
+            "Hidden.smali",
+            provider("test/Hidden", service, "private", "return-void"),
+        ),
+        (
+            "Throws.smali",
+            provider("test/Throws", service, "public", throwing),
+        ),
+        (
+            "Other.smali",
+            provider("test/Other", "Ljava/lang/Object;", "public", "return-void"),
+        ),
+    ];
+    let sources: Vec<(&str, &str)> = sources.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    let listed = "# providers\n\ntest.B # first\r\n  test.Missing\ntest.Other\ntest.Hidden\n\
+                  test.Throws\ntest.B\n\ttest.A";
+    let ctx = W13ApkCtx {
+        pkg: "com.test.app".into(),
+        raw_resources: HashMap::new(),
+        apk_entries: HashMap::from([
+            ("META-INF/services/test.Service".into(), listed.into()),
+            (
+                "META-INF/services/java.lang.Runnable".into(),
+                b"test.A\ntwo words".to_vec(),
+            ),
+        ]),
+    };
+    let text = with_smali(&sources, |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, "Ltest/Services;", "run", "()Ljava/lang/String;");
+        let req = SandboxRequest::new(base_req(run, vec![]));
+        let rep = eval_sandbox_report(p, &lift, None, Some(&ctx), req);
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        wire_text(rep.response.value.as_ref().unwrap())
+    })
+    .expect("smali test ran");
+    let apk = dexrs_vm::AppInstallPaths::new("com.test.app", 34).base_apk();
+    let bad = format!(
+        "java.lang.Runnable: jar:file:{apk}!/META-INF/services/java.lang.Runnable:2: \
+         Illegal configuration-file syntax"
+    );
+    let expected = [
+        "java.util.ServiceLoader[test.Service]",
+        "",
+        "class test.B",
+        "B",
+        "test.Service: Provider test.Missing not found",
+        "java.lang.ClassNotFoundException: test.Missing",
+        "B",
+        "test.Service: test.Other not a subtype",
+        "java.lang.ClassCastException: test.Service is not assignable from test.Other",
+        "B",
+        "test.Service: test.Hidden Unable to get public no-arg constructor",
+        "java.lang.NoSuchMethodException: test.Hidden.<init> []",
+        "B",
+        "test.Service: Provider test.Throws could not be instantiated",
+        "java.lang.NullPointerException",
+        "BThrows",
+        "class test.A",
+        "falseBThrowsA",
+        "BThrowsA",
+        &bad,
+        "null",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+}

@@ -137,6 +137,7 @@ pub fn exception_superclass(class: &str) -> Option<&'static str> {
         // Error hierarchy
         "Ljava/lang/LinkageError;"
         | "Ljava/lang/VirtualMachineError;"
+        | "Ljava/util/ServiceConfigurationError;"
         | "Ljava/lang/AssertionError;" => "Ljava/lang/Error;",
         "Ljava/lang/IncompatibleClassChangeError;"
         | "Ljava/lang/NoClassDefFoundError;"

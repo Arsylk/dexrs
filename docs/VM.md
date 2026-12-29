@@ -112,6 +112,7 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `concurrent`, `thread` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Message`, `Messenger` |
 | `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
 | `text`, `timezone` | `Date`, `Instant` (its numbers and its ISO date in UTC), `SimpleDateFormat` (formatting only), `TimeZone` |
+| `service_loader` | `java.util.ServiceLoader` over the `META-INF/services` files of the APK, without `stream` and `findFirst` |
 | `sqlite` | `SQLiteOpenHelper` with its callbacks and versions, `SQLiteDatabase` with transactions. Changes to data are accepted and not run, reading a cursor is refused |
 | `json` | `android.util.JsonWriter` over any `Writer` |
 | `sun_misc` | `sun.misc.Unsafe`: `allocateInstance`, field and array offsets, `int`, `long`, `boolean` and object access |
@@ -124,6 +125,8 @@ A lookup of a constructor, method or field on an app's class throws `NoSuchMetho
 Generic types (`eval/generics.rs`) come from the `Signature` annotations of the DEX files and the signatures of the class set, read with the parser of `dexrs-types`. `Field.getGenericType()`, the `getGeneric*` members of `Class`, `Method` and `Constructor` and `getTypeParameters()` give `ParameterizedType`, `GenericArrayType`, `WildcardType` and `TypeVariable` objects, and plain classes where there is no signature. They behave as Android's `libcore.reflect` classes, not the JDK's: a type without arguments of its own is its class, and an array in a signature is a `GenericArrayType` even for `String[]`. A class a signature names that is not there throws `TypeNotPresentException` when it is asked for, and is in `missing_env`. A malformed signature is refused, and so are the generic types of a framework method the program has no reference to.
 
 `sun.misc.Unsafe` has offsets that are no addresses: one 8-byte slot for each instance field the app declares, superclass first, and ART's layout for arrays. An access that is not exactly one field or element of its type is refused, and so are `allocateInstance` and `objectFieldOffset` for framework classes. Two things differ from a device: `getUnsafe()` gives the object to an app's class, which gets a `SecurityException` on Android, and `ensureClassInitialized` exists and does nothing.
+
+`ServiceLoader` reads `META-INF/services/<service>` from the APK and behaves as Android's class from API 34 on, at every API level: `hasNext()` finds the next class and its public constructor, `next()` runs the constructor, and `next()` throws the `ServiceConfigurationError` of a bad file, class or constructor. Provider classes are loaded through the given class loader, but service files inside a payload's own archive are not read. A `null` loader and `loadInstalled` give no providers, as the loaders they mean do not see the APK. Without an APK the lookup is refused.
 
 Rules every model follows:
 

@@ -11,7 +11,7 @@ use std::rc::Rc;
 use dexrs_model::{FieldId, TypeId};
 
 use super::builtins::make_native;
-use super::support::{Handled, IAE, NPE, arg, int, long, ret_int, void};
+use super::support::{Handled, IAE, arg, int, long, ret_int, void};
 use super::{ClassDef, NativeHandle};
 use crate::android_sandbox::AndroidObj;
 use crate::eval::{Evaluator, binary_name};
@@ -32,16 +32,6 @@ fn the_unsafe(ev: &mut Evaluator<'_, '_>) -> EvalResult<EvalValue> {
     ev.singleton("Unsafe", |ev| ev.alloc_native(make_native(Unsafe)))
 }
 
-/// Argument 1, a `Class`, as its descriptor.
-fn class_arg(ev: &mut Evaluator<'_, '_>, args: &[EvalValue]) -> EvalResult<Rc<str>> {
-    match args.get(1) {
-        Some(EvalValue::Class(c)) => Ok(Rc::clone(c)),
-        Some(EvalValue::Opaque(_)) => refuse(Reason::Opaque, "opaque Class"),
-        Some(v) if v.is_null() => ev.throw_java(NPE, None),
-        _ => refuse(Reason::Unmodelled, "not a Class"),
-    }
-}
-
 /// `allocateInstance(Class)`: the class is initialised, no constructor runs.
 fn allocate_instance(
     ev: &mut Evaluator<'_, '_>,
@@ -52,7 +42,7 @@ fn allocate_instance(
     args: &[EvalValue],
 ) -> Handled {
     ev.charge(1)?;
-    let class = class_arg(ev, args)?;
+    let class = ev.class_descriptor(args, 1)?;
     let ty = ev.cx().program.symbols().lookup_type(&class);
     let ty = ty.filter(|&ty| ev.is_program_class(ty));
     if !class.starts_with('L') || ev.is_abstract_or_interface_framework_class(&class) {
@@ -147,7 +137,7 @@ fn array_offset(
     args: &[EvalValue],
 ) -> Handled {
     ev.charge(1)?;
-    let class = class_arg(ev, args)?;
+    let class = ev.class_descriptor(args, 1)?;
     let Some(component) = class.strip_prefix('[') else {
         return ev.throw_java(IAE, Some("Valid for array classes only"));
     };

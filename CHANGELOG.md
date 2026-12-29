@@ -42,6 +42,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - Generic types: `Field.getGenericType`, `getGenericSuperclass` and `getGenericInterfaces` of `Class`, `getGenericReturnType` and `getGenericParameterTypes` of methods and constructors, and `getTypeParameters`, with `ParameterizedType`, `GenericArrayType`, `WildcardType` and `TypeVariable` objects as Android has them. `getGenericSuperclass` gave `null` and `getTypeParameters` an empty array for every class.
 - `Class.getTypeName` and `Class.getDeclaringClass`.
 - `sun.misc.Unsafe`, through `theUnsafe` or `getUnsafe()`: `allocateInstance`, which Gson uses for classes without a constructor it can call, field and array offsets, and `int`, `long`, `boolean` and object access. The rest is missing, `compareAndSwap*` included.
+- `java.util.ServiceLoader`: `load`, `loadInstalled`, `iterator`, `forEach` and `reload`, with the providers the APK lists in `META-INF/services`. `stream` and `findFirst` are missing.
 - `android.util.JsonWriter`. `float` and `double` values are refused, as their text is everywhere.
 - `Bundle.clone`, `StatFs` of `/data` and shared storage, with the numbers native code gets from runidbg, and `PackageManager.checkPermission`.
 - `getClass()` of a `Charset`: `CharsetICU`, in the package it has on the device's Android version.

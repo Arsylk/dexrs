@@ -120,6 +120,20 @@ impl Evaluator<'_, '_> {
         }
     }
 
+    /// Argument `i`, a `Class`, as its descriptor; `null` throws.
+    pub(crate) fn class_descriptor(
+        &mut self,
+        args: &[EvalValue],
+        i: usize,
+    ) -> EvalResult<std::rc::Rc<str>> {
+        match args.get(i) {
+            Some(EvalValue::Class(c)) => Ok(std::rc::Rc::clone(c)),
+            Some(EvalValue::Opaque(_)) => refuse(Reason::Opaque, "opaque Class"),
+            Some(v) if v.is_null() => self.throw_java(NPE, None),
+            _ => refuse(Reason::Unmodelled, "not a Class"),
+        }
+    }
+
     /// Checks that `v` is a class or another object; `null` throws.
     pub(crate) fn object_id_or_class(&mut self, v: &EvalValue) -> EvalResult<()> {
         if !matches!(v, EvalValue::Class(_)) {

@@ -109,6 +109,7 @@ pub mod os;
 pub mod regex;
 pub(crate) mod regex_engine;
 pub mod scanner;
+pub mod service_loader;
 pub mod small;
 pub mod sqlite;
 pub mod sun_misc;
@@ -240,6 +241,7 @@ static MODULES: &[&[&ClassDef]] = &[
     assets::ALL_CLASSES,
     files::ALL_CLASSES,
     scanner::ALL_CLASSES,
+    service_loader::ALL_CLASSES,
     json::ALL_CLASSES,
     lang::ALL_CLASSES,
     os::ALL_CLASSES,
