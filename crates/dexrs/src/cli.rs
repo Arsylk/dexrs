@@ -426,7 +426,7 @@ options:
                            (accepts `Lpkg/App;` or dotted `pkg.App`)
   --run-on-create          also invoke `onCreate()V` in the same stateful session
                            after `attachBaseContext(Context)`
-  --fuel <N>               fuel budget per lifecycle call (default: 50000000;
+  --fuel <N>               fuel budget per lifecycle call (default: 1000000000;
                            no upper limit)
   --depth <N>              maximum call-stack depth (default and most: 64)
   --jdk <path>             JDK 17+ home or java executable for stateful JVM calls

@@ -6635,11 +6635,25 @@ public class PackerApp extends Application {
         Some("void")
     );
 
+    assert_eq!(
+        report
+            .get("recovered_dex_count")
+            .and_then(dexrs_plugin::json::JsonValue::as_u64),
+        Some(1),
+        "{report_text}"
+    );
     let dexes = report
         .get("recovered_dexes")
         .expect("expected recovered_dexes")
         .items();
     assert_eq!(dexes.len(), 1, "{report_text}");
+    assert_eq!(
+        dexes[0]
+            .get("hollowed_method_count")
+            .and_then(dexrs_plugin::json::JsonValue::as_u64),
+        Some(0),
+        "{report_text}"
+    );
     assert_eq!(
         dexes[0]
             .get("class_count")
@@ -6806,6 +6820,88 @@ public class TwoStageApp extends Application {
             .items()
             .len(),
         1,
+        "{report_text}"
+    );
+}
+
+#[cfg(all(feature = "vm", feature = "server"))]
+#[test]
+fn eval_cli_unpack_exits_nonzero_when_phase_fails_and_no_dex_recovered() {
+    if find_test_android_jar().is_none() {
+        eprintln!("skipped: android.jar not available for dexrs unpack failure E2E test");
+        return;
+    }
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-unpack-fail-nonzero");
+    let Some(dex_path) = compile_java_to_dex(
+        &scratch,
+        "failing-app-dex",
+        "FailingApp.java",
+        r#"
+package pkg;
+
+import android.app.Application;
+import android.content.Context;
+
+public class FailingApp extends Application {
+    @Override
+    protected void attachBaseContext(Context base) {
+        throw new IllegalStateException("attach failed");
+    }
+
+    @Override
+    public void onCreate() {
+        // Succeeds (void), but must NOT mask the failed attachBaseContext phase.
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+
+    let stage1_dex = std::fs::read(&dex_path).unwrap();
+    let axml = build_synthetic_app_axml("com.test.failing", "pkg.FailingApp", 26);
+    let apk_path = scratch.join("failing.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"classes.dex", &stage1_dex),
+            (b"AndroidManifest.xml", &axml),
+        ]),
+    )
+    .unwrap();
+
+    let out_dir = scratch.join("out");
+    let run = dexrs([
+        "unpack",
+        apk_path.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "--run-on-create",
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(
+        run.code, 1,
+        "expected non-zero exit when nothing recovered; stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+
+    let report_text = std::fs::read_to_string(out_dir.join("unpack-report.json")).unwrap();
+    let report = dexrs_plugin::json::JsonValue::parse_compact(&report_text).unwrap();
+    assert_eq!(
+        report
+            .get("status")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("threw"),
+        "{report_text}"
+    );
+    assert_eq!(
+        report
+            .get("recovered_dex_count")
+            .and_then(dexrs_plugin::json::JsonValue::as_u64),
+        Some(0),
         "{report_text}"
     );
 }

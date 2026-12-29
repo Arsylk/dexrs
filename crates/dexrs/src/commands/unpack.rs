@@ -25,8 +25,8 @@ use crate::commands::eval::MAX_DEPTH;
 use crate::jdkhelper::JdkChoice;
 use crate::{Error, Result};
 
-/// Default fuel budget for `dexrs unpack` (`50_000_000`).
-pub const DEFAULT_UNPACK_FUEL: u64 = 50_000_000;
+/// Default fuel budget for `dexrs unpack` (`1_000_000_000`).
+pub const DEFAULT_UNPACK_FUEL: u64 = 1_000_000_000;
 
 /// Maximum fuel budget allowed for `dexrs unpack` (`2_000_000_000`, matching `dexrs-vm`).
 pub const MAX_UNPACK_FUEL: u64 = 2_000_000_000;
@@ -157,6 +157,8 @@ pub struct RecoveredDexSummary {
     pub method_count: u32,
     /// Number of string IDs in the recovered DEX.
     pub string_count: u32,
+    /// Number of methods whose bodies were hollowed by a packer (`docs/DECOMPILE.md` §11).
+    pub hollowed_method_count: u64,
 }
 
 /// Summary returned by [`unpack`].
@@ -196,6 +198,75 @@ pub struct UnpackSummary {
     pub script_stdout: Option<String>,
     /// Path to the atomically written `<dir>/unpack-report.json`.
     pub report_path: PathBuf,
+}
+
+impl UnpackSummary {
+    /// Returns the error `dexrs unpack` should fail with when no DEX payload was recovered.
+    #[must_use]
+    pub fn first_error(&self) -> Option<Error> {
+        if !self.recovered_dexes.is_empty() {
+            return None;
+        }
+        let msg = match self.status {
+            EvalStatus::Refused => format!(
+                "unpack refused with no recovered DEX files: {}",
+                self.refusal.as_deref().unwrap_or("refused")
+            ),
+            EvalStatus::Threw => {
+                let cls = self.threw_class.as_deref().unwrap_or("<unknown>");
+                match self.threw_message.as_deref() {
+                    Some(m) => format!("unpack threw {cls}: {m} with no recovered DEX files"),
+                    None => format!("unpack threw {cls} with no recovered DEX files"),
+                }
+            }
+            EvalStatus::Void | EvalStatus::Returned => "unpack recovered no DEX files".to_owned(),
+        };
+        Some(Error::Unpack(msg))
+    }
+}
+
+/// Severity rank of an [`EvalStatus`] for worst-phase aggregation (`Refused` > `Threw` > `Returned` > `Void`).
+#[cfg(any(feature = "vm", test))]
+const fn status_severity(status: EvalStatus) -> u8 {
+    match status {
+        EvalStatus::Void => 0,
+        EvalStatus::Returned => 1,
+        EvalStatus::Threw => 2,
+        EvalStatus::Refused => 3,
+    }
+}
+
+/// Aggregate outcome of one or more unpack phases, keeping the worst status
+/// (`Refused` > `Threw` > `Returned` > `Void`, ties keeping the first phase).
+#[cfg(any(feature = "vm", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PhaseOutcome {
+    pub(crate) status: EvalStatus,
+    pub(crate) threw_class: Option<Box<str>>,
+    pub(crate) threw_message: Option<Box<str>>,
+    pub(crate) refusal: Option<Box<str>>,
+}
+
+#[cfg(any(feature = "vm", test))]
+impl Default for PhaseOutcome {
+    fn default() -> Self {
+        Self {
+            status: EvalStatus::Void,
+            threw_class: None,
+            threw_message: None,
+            refusal: None,
+        }
+    }
+}
+
+#[cfg(any(feature = "vm", test))]
+impl PhaseOutcome {
+    /// Folds `other` into `self`, replacing `self` only when `other.status` is strictly worse.
+    pub(crate) fn merge(&mut self, other: Self) {
+        if status_severity(other.status) > status_severity(self.status) {
+            *self = other;
+        }
+    }
 }
 
 /// Runs `dexrs unpack`, dumping recovered stage-2 artifacts and `<dir>/unpack-report.json`, and
@@ -434,10 +505,7 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
         let mut acc_artifacts: Vec<EvalArtifact> = Vec::new();
         let mut acc_events: Vec<EvalCapturedEvent> = Vec::new();
         let mut total_fuel: u64 = 0;
-        let mut last_status = EvalStatus::Void;
-        let mut last_threw_class: Option<Box<str>> = None;
-        let mut last_threw_message: Option<Box<str>> = None;
-        let mut last_refusal: Option<Box<str>> = None;
+        let mut worst = PhaseOutcome::default();
         let mut phases: Vec<UnpackPhase> = Vec::new();
 
         {
@@ -467,13 +535,12 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                     stack_trace: report.response.stack_trace.clone(),
                     fuel_used: report.response.fuel_used,
                 });
-                // The first phase that fails is the result of the run.
-                if !matches!(last_status, EvalStatus::Refused | EvalStatus::Threw) {
-                    last_status = report.response.status;
-                    last_threw_class = report.response.threw_class;
-                    last_threw_message = report.response.threw_message;
-                    last_refusal = report.response.refusal;
-                }
+                worst.merge(PhaseOutcome {
+                    status: report.response.status,
+                    threw_class: report.response.threw_class,
+                    threw_message: report.response.threw_message,
+                    refusal: report.response.refusal,
+                });
                 merge_missing_env(&mut acc_missing_env, report.missing_env);
                 merge_artifacts(&mut acc_artifacts, report.artifacts);
                 merge_events(&mut acc_events, report.events);
@@ -530,10 +597,10 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
             app_class_desc,
             entry_methods,
             phases,
-            last_status,
-            last_threw_class,
-            last_threw_message,
-            last_refusal,
+            worst.status,
+            worst.threw_class,
+            worst.threw_message,
+            worst.refusal,
             total_fuel,
             acc_artifacts,
             acc_events,
@@ -562,6 +629,8 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                 .get(idx)
                 .cloned()
                 .unwrap_or_else(|| args.out_dir.join(artifact_item.path.as_ref()));
+            let hollowed_method_count =
+                dexrs_decompile::count_hollowed_dex_methods(&artifact_item.bytes).unwrap_or(0);
             recovered_dexes.push(RecoveredDexSummary {
                 index: idx,
                 kind: artifact_item.kind,
@@ -573,6 +642,7 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                 class_count: dex.class_defs().len(),
                 method_count: dex.method_ids().len(),
                 string_count: dex.string_ids().len(),
+                hollowed_method_count,
             });
         }
     }
@@ -885,6 +955,10 @@ fn unpack_summary_to_json(
                     "string_count",
                     JsonValue::Number(d.string_count.to_string()),
                 ),
+                (
+                    "hollowed_method_count",
+                    JsonValue::Number(d.hollowed_method_count.to_string()),
+                ),
             ])
         })
         .collect();
@@ -1002,6 +1076,10 @@ fn unpack_summary_to_json(
             "fuel_used".to_owned(),
             JsonValue::Number(summary.fuel_used.to_string()),
         ),
+        (
+            "recovered_dex_count".to_owned(),
+            JsonValue::Number(summary.recovered_dexes.len().to_string()),
+        ),
         ("recovered_dexes".to_owned(), JsonValue::Array(dex_items)),
         (
             "captured_artifacts".to_owned(),
@@ -1094,21 +1172,35 @@ fn write_unpack_human(
     }
 
     if summary.recovered_dexes.is_empty() {
-        writeln!(out, "recovered_dexes: none")?;
+        writeln!(out, "recovered_dexes (0): none")?;
     } else {
         writeln!(out, "recovered_dexes ({}):", summary.recovered_dexes.len())?;
         for dex in &summary.recovered_dexes {
             let sha_short = dex.sha256.get(..16).unwrap_or(&dex.sha256);
-            writeln!(
-                out,
-                "  [{:02}] {} ({} bytes, dex v{}, {} classes, {} methods, sha256={sha_short}..)",
-                dex.index,
-                Safe(dex.dumped_path.display()),
-                dex.size,
-                Safe(dex.dex_version.as_str()),
-                dex.class_count,
-                dex.method_count,
-            )?;
+            if dex.hollowed_method_count > 0 {
+                writeln!(
+                    out,
+                    "  [{:02}] {} ({} bytes, dex v{}, {} classes, {} methods, {} hollowed, sha256={sha_short}..)",
+                    dex.index,
+                    Safe(dex.dumped_path.display()),
+                    dex.size,
+                    Safe(dex.dex_version.as_str()),
+                    dex.class_count,
+                    dex.method_count,
+                    dex.hollowed_method_count,
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "  [{:02}] {} ({} bytes, dex v{}, {} classes, {} methods, sha256={sha_short}..)",
+                    dex.index,
+                    Safe(dex.dumped_path.display()),
+                    dex.size,
+                    Safe(dex.dex_version.as_str()),
+                    dex.class_count,
+                    dex.method_count,
+                )?;
+            }
         }
     }
 
@@ -1191,6 +1283,99 @@ mod tests {
             extract_app_component_factory_from_xml(xml_none, Some("com.example.pack")),
             None
         );
+    }
+
+    #[test]
+    fn merge_worst_phase_preserves_failure_and_ranks_refused_above_threw() {
+        let mut worst = PhaseOutcome::default();
+        worst.merge(PhaseOutcome {
+            status: EvalStatus::Threw,
+            threw_class: Some("Ljava/lang/RuntimeException;".into()),
+            threw_message: Some("boom".into()),
+            refusal: None,
+        });
+        // Later void phase must not mask an earlier throw.
+        worst.merge(PhaseOutcome::default());
+        assert_eq!(worst.status, EvalStatus::Threw);
+        assert_eq!(
+            worst.threw_class.as_deref(),
+            Some("Ljava/lang/RuntimeException;")
+        );
+
+        // Refused outranks Threw.
+        worst.merge(PhaseOutcome {
+            status: EvalStatus::Refused,
+            threw_class: None,
+            threw_message: None,
+            refusal: Some("fuel exhausted".into()),
+        });
+        assert_eq!(worst.status, EvalStatus::Refused);
+        assert_eq!(worst.refusal.as_deref(), Some("fuel exhausted"));
+        assert!(worst.threw_class.is_none());
+
+        // Second refusal keeps the first refusal's detail.
+        worst.merge(PhaseOutcome {
+            status: EvalStatus::Refused,
+            threw_class: None,
+            threw_message: None,
+            refusal: Some("second refusal".into()),
+        });
+        assert_eq!(worst.refusal.as_deref(), Some("fuel exhausted"));
+    }
+
+    #[test]
+    fn unpack_summary_first_error_fails_when_nothing_recovered() {
+        let base = UnpackSummary {
+            package_name: None,
+            application_class: "Lpkg/App;".to_owned(),
+            app_component_factory: None,
+            entry_methods: vec![],
+            status: EvalStatus::Void,
+            threw_class: None,
+            threw_message: None,
+            refusal: None,
+            phases: vec![],
+            fuel_used: 100,
+            recovered_dexes: vec![],
+            artifacts: vec![],
+            dumped_paths: vec![],
+            events: vec![],
+            missing_env: vec![],
+            script_stdout: None,
+            report_path: PathBuf::from("unpack-report.json"),
+        };
+        let err = base.first_error().expect("0 recovered DEXes must fail");
+        assert_eq!(err.exit_code(), 1);
+        assert!(err.to_string().contains("no DEX files"), "{err}");
+
+        let refused = UnpackSummary {
+            status: EvalStatus::Refused,
+            refusal: Some("budget: fuel exhausted".into()),
+            ..base.clone()
+        };
+        let err = refused
+            .first_error()
+            .expect("refused with 0 DEXes must fail");
+        assert_eq!(err.exit_code(), 1);
+        assert!(err.to_string().contains("fuel exhausted"), "{err}");
+
+        let recovered = UnpackSummary {
+            recovered_dexes: vec![RecoveredDexSummary {
+                index: 0,
+                kind: EvalArtifactKind::DynamicDex,
+                path: "in-memory-dex-0.dex".into(),
+                dumped_path: PathBuf::from("00_dynamic_dex.dex"),
+                size: 112,
+                sha256: "00".repeat(32),
+                dex_version: "035".to_owned(),
+                class_count: 1,
+                method_count: 1,
+                string_count: 1,
+                hollowed_method_count: 0,
+            }],
+            ..refused
+        };
+        assert!(recovered.first_error().is_none());
     }
 }
 

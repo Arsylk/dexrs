@@ -107,6 +107,8 @@ pub enum Error {
     Decompile(dexrs_decompile::DecompileError),
     /// An LSP, MCP, or shared daemon server operation failed (`docs/DAEMON.md`).
     Server(String),
+    /// `dexrs unpack` failed to recover any DEX payload.
+    Unpack(String),
 }
 
 impl Error {
@@ -140,7 +142,7 @@ struct Message<'a>(&'a Error);
 impl fmt::Display for Message<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            Error::Usage(msg) | Error::Server(msg) => f.write_str(msg),
+            Error::Usage(msg) | Error::Server(msg) | Error::Unpack(msg) => f.write_str(msg),
             Error::Io(e) => write!(f, "writing output: {e}"),
             Error::Open(e) => write!(f, "{e}"),
             Error::Format { entry, source } => write!(f, "{entry}: {source}"),
@@ -193,7 +195,8 @@ impl std::error::Error for Error {
             | Self::EntryNotFound { .. }
             | Self::Incomplete { .. }
             | Self::ClassSetInput { .. }
-            | Self::Server(_) => None,
+            | Self::Server(_)
+            | Self::Unpack(_) => None,
         }
     }
 }

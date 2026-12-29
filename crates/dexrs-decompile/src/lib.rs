@@ -87,6 +87,7 @@ pub use plan::{plan, plan_cancellable, plan_units, replan_aliases};
 pub use renames::{UserRenames, is_valid_user_identifier};
 pub use report::{ClassReport, MethodReport, TierCounts};
 pub use stage::{HooksRecord, LiftFailure, StageRun, ir_of, stage_records};
+pub use stubs::count_hollowed_dex_methods;
 
 /// The hooks of a run's enabled plugins (`dexrs_plugin::Hooks`), which [`plan()`],
 /// [`decompile_unit`], [`decompile_units`] and [`export()`] take; [`Hooks::none`] gives the

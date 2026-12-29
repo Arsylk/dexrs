@@ -132,24 +132,64 @@ pub fn export(args: &ExportArgs, out: &mut dyn Write) -> Result<ExportReport> {
             |program, artifact, sha256| run(args, program, artifact, sha256),
         )
     })?;
-    let t = &report.tiers;
-    writeln!(
+    write_export_summary(
         out,
-        "exported {} units to {}: {} methods at tier 1, {} at tier 2, {} at tier 3, {} at \
-         tier 4, {} hidden",
         report.units.len(),
-        args.out_dir.display(),
-        t.expression,
-        t.statement,
-        t.listing,
-        t.bytecode,
-        report.hidden
+        &args.out_dir,
+        &report.tiers,
+        report.hidden,
     )?;
     writeln!(out, "report: {}", args.out_dir.join(REPORT_FILE).display())?;
     for (path, e) in &report.errors {
         writeln!(out, "!! {}: {e}", path.display())?;
     }
     Ok(report)
+}
+
+/// Writes the human summary line(s) for `dexrs export`, explicitly warning when packer-hollowed
+/// method bodies make the exported source incomplete.
+fn write_export_summary(
+    out: &mut dyn Write,
+    units: usize,
+    out_dir: &std::path::Path,
+    tiers: &dexrs_decompile::TierCounts,
+    hidden: u64,
+) -> Result<()> {
+    if tiers.hollowed > 0 {
+        writeln!(
+            out,
+            "exported {units} units to {}: {} methods at tier 1, {} at tier 2, {} at tier 3, {} at \
+             tier 4, {hidden} hidden, {} hollowed (incomplete: packer-removed bodies)",
+            out_dir.display(),
+            tiers.expression,
+            tiers.statement,
+            tiers.listing,
+            tiers.bytecode,
+            tiers.hollowed
+        )?;
+        writeln!(
+            out,
+            "warning: {} method {} hollowed by a packer; export is incomplete",
+            tiers.hollowed,
+            if tiers.hollowed == 1 {
+                "body was"
+            } else {
+                "bodies were"
+            }
+        )?;
+    } else {
+        writeln!(
+            out,
+            "exported {units} units to {}: {} methods at tier 1, {} at tier 2, {} at tier 3, {} at \
+             tier 4, {hidden} hidden",
+            out_dir.display(),
+            tiers.expression,
+            tiers.statement,
+            tiers.listing,
+            tiers.bytecode
+        )?;
+    }
+    Ok(())
 }
 
 /// Writes one JSON progress line to standard error.
@@ -300,6 +340,42 @@ mod tests {
         assert_eq!(
             format_terminal_progress(ExportProgress::new("export", 0, 0)),
             "exporting [====================] 100% (0/0)"
+        );
+    }
+
+    #[test]
+    fn export_summary_warns_when_method_bodies_are_hollowed() {
+        let mut clean = Vec::new();
+        let tiers = dexrs_decompile::TierCounts {
+            expression: 10,
+            statement: 0,
+            listing: 0,
+            bytecode: 0,
+            hollowed: 0,
+        };
+        write_export_summary(&mut clean, 2, std::path::Path::new("out"), &tiers, 0).unwrap();
+        let clean_text = String::from_utf8(clean).unwrap();
+        assert!(!clean_text.contains("hollowed"), "{clean_text}");
+        assert!(!clean_text.contains("incomplete"), "{clean_text}");
+
+        let mut hollow = Vec::new();
+        let hollow_tiers = dexrs_decompile::TierCounts {
+            hollowed: 19_240,
+            ..tiers
+        };
+        write_export_summary(
+            &mut hollow,
+            2,
+            std::path::Path::new("out"),
+            &hollow_tiers,
+            0,
+        )
+        .unwrap();
+        let hollow_text = String::from_utf8(hollow).unwrap();
+        assert!(hollow_text.contains("19240 hollowed"), "{hollow_text}");
+        assert!(
+            hollow_text.contains("export is incomplete"),
+            "{hollow_text}"
         );
     }
 }

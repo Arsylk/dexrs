@@ -720,6 +720,10 @@ mod tests {
         ) else {
             return;
         };
+        assert_eq!(
+            dexrs_decompile::count_hollowed_dex_methods(&std::fs::read(&dex).unwrap()),
+            Some(1)
+        );
         let artifact = common::open(&dex);
         let entries = common::entries(&artifact);
         let program = common::program(&entries, Some(common::embedded()));

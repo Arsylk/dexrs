@@ -123,6 +123,56 @@ pub(crate) fn hollowed(ir: &MethodIr) -> bool {
     false
 }
 
+/// Counts methods in `dex_bytes` whose bodies a packer hollowed (`docs/DECOMPILE.md` §11):
+/// methods rejected by ART's hard verifier checks during lifting, and constructors (outside
+/// `java.lang.Object`) that return without calling a superclass or sibling constructor.
+/// Returns `None` if `dex_bytes` cannot be opened as a DEX file.
+#[must_use]
+pub fn count_hollowed_dex_methods(dex_bytes: &[u8]) -> Option<u64> {
+    let dex = dexrs_format::Dex::open(dex_bytes).ok()?;
+    let mut program = dexrs_model::Program::new();
+    program
+        .add_dex("recovered.dex", dex, dexrs_model::Role::Primary)
+        .ok()?;
+    program.finish().ok()?;
+    let lift_budget = crate::Budgets::default().lift;
+    let syms = program.symbols();
+    let mut count = 0u64;
+    for cd in program.classes() {
+        let is_java_object = syms.type_desc(cd.ty) == "Ljava/lang/Object;";
+        let Some(dex) = program.get_dex(cd.dex) else {
+            continue;
+        };
+        for md in &cd.methods {
+            let Some(off) = md.code else {
+                continue;
+            };
+            let Ok(code) = dex.code(off) else {
+                continue;
+            };
+            let mut fuel = dexrs_ir::Fuel::new(lift_budget);
+            match dexrs_lift::lift(&program, cd.dex, cd, md, &code, &mut fuel) {
+                Ok(ir) => {
+                    if !is_java_object
+                        && syms
+                            .get_method(md.id)
+                            .and_then(|ms| syms.get_string(ms.name))
+                            == Some("<init>")
+                        && hollowed(&ir)
+                    {
+                        count = count.saturating_add(1);
+                    }
+                }
+                Err(e) if e.verifier_rejects() => {
+                    count = count.saturating_add(1);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    Some(count)
+}
+
 /// The reason text a stub's exception carries.
 fn reason_text(st: &MethodState) -> String {
     st.reasons
@@ -1061,5 +1111,10 @@ mod tests {
         assert_eq!(hex_units(&[0x12, 0x00, 0x0e, 0x00]), "0012 000e");
         let long: Vec<u8> = (0..34).collect();
         assert_eq!(hex_units(&long).lines().count(), 2);
+    }
+
+    #[test]
+    fn count_hollowed_dex_methods_rejects_non_dex() {
+        assert_eq!(count_hollowed_dex_methods(b"not a dex"), None);
     }
 }

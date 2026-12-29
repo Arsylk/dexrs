@@ -1376,10 +1376,7 @@ fn run_script_unpack(
 
     let mut phase_fuel: u64 = 0;
     let mut local_phases: Vec<JsonValue> = Vec::new();
-    let mut local_status = EvalStatus::Void;
-    let mut local_threw_class: Option<Box<str>> = None;
-    let mut local_threw_message: Option<Box<str>> = None;
-    let mut local_refusal: Option<Box<str>> = None;
+    let mut local_worst = crate::commands::unpack::PhaseOutcome::default();
 
     let mut run_phase =
         |mid: MethodId, call_args: Vec<WireValue>, construct: &[(usize, String)]| {
@@ -1439,10 +1436,12 @@ fn run_script_unpack(
                 stack_trace: rep.response.stack_trace.clone(),
                 fuel_used: rep.response.fuel_used,
             });
-            local_status = rep.response.status;
-            local_threw_class = rep.response.threw_class;
-            local_threw_message = rep.response.threw_message;
-            local_refusal = rep.response.refusal;
+            local_worst.merge(crate::commands::unpack::PhaseOutcome {
+                status: rep.response.status,
+                threw_class: rep.response.threw_class,
+                threw_message: rep.response.threw_message,
+                refusal: rep.response.refusal,
+            });
             merge_missing_env(acc_missing_env, rep.missing_env);
             merge_artifacts(acc_artifacts, rep.artifacts);
             merge_events(acc_events, rep.events);
@@ -1487,12 +1486,26 @@ fn run_script_unpack(
         );
     }
 
-    *last_phase_status = Some(local_status);
-    last_threw_class.clone_from(&local_threw_class);
-    last_threw_message.clone_from(&local_threw_message);
-    last_phase_refusal.clone_from(&local_refusal);
+    if let Some(prev_status) = *last_phase_status {
+        let mut agg = crate::commands::unpack::PhaseOutcome {
+            status: prev_status,
+            threw_class: last_threw_class.take(),
+            threw_message: last_threw_message.take(),
+            refusal: last_phase_refusal.take(),
+        };
+        agg.merge(local_worst.clone());
+        *last_phase_status = Some(agg.status);
+        *last_threw_class = agg.threw_class;
+        *last_threw_message = agg.threw_message;
+        *last_phase_refusal = agg.refusal;
+    } else {
+        *last_phase_status = Some(local_worst.status);
+        last_threw_class.clone_from(&local_worst.threw_class);
+        last_threw_message.clone_from(&local_worst.threw_message);
+        last_phase_refusal.clone_from(&local_worst.refusal);
+    }
 
-    let status_label = match local_status {
+    let status_label = match local_worst.status {
         EvalStatus::Returned => "returned",
         EvalStatus::Void => "void",
         EvalStatus::Threw => "threw",
@@ -1515,7 +1528,7 @@ fn run_script_unpack(
         (
             "ok",
             JsonValue::Bool(matches!(
-                local_status,
+                local_worst.status,
                 EvalStatus::Returned | EvalStatus::Void
             )),
         ),
@@ -1524,19 +1537,22 @@ fn run_script_unpack(
         ("fuel_used", JsonValue::int(phase_fuel as i64)),
         (
             "threw_class",
-            local_threw_class
+            local_worst
+                .threw_class
                 .as_deref()
                 .map_or(JsonValue::Null, JsonValue::str),
         ),
         (
             "threw_message",
-            local_threw_message
+            local_worst
+                .threw_message
                 .as_deref()
                 .map_or(JsonValue::Null, JsonValue::str),
         ),
         (
             "refusal",
-            local_refusal
+            local_worst
+                .refusal
                 .as_deref()
                 .map_or(JsonValue::Null, JsonValue::str),
         ),

@@ -65,7 +65,9 @@ fn main() -> ExitCode {
         }
         Command::Plugins => run(|out| dexrs::plugins::list(out)),
         Command::Eval(options) => run(|out| dexrs::commands::eval(&options, out).map(|_| ())),
-        Command::Unpack(options) => run(|out| dexrs::commands::unpack(&options, out).map(|_| ())),
+        Command::Unpack(options) => {
+            run(|out| dexrs::commands::unpack(&options, out).and_then(|s| verdict(s.first_error())))
+        }
         Command::VmClasses { filter, all, json } => {
             run(|out| dexrs::commands::vm_config::vm_classes(filter.as_deref(), all, json, out))
         }
