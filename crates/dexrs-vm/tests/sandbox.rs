@@ -14794,3 +14794,175 @@ const REGION_SMALI: &str = r#".class public Ltest/Region;
 fn language_tags_have_numeric_regions() {
     assert_eq!(run_text("Ltest/Region;", REGION_SMALI), "en_150");
 }
+
+const BINDER_SMALI: &str = r#".class public Ltest/Bind;
+.super Landroid/os/Binder;
+.implements Landroid/os/IInterface;
+
+.method public constructor <init>()V
+    .registers 2
+    invoke-direct {p0}, Landroid/os/Binder;-><init>()V
+    const-string v0, "test.IBind"
+    invoke-virtual {p0, p0, v0}, Ltest/Bind;->attachInterface(Landroid/os/IInterface;Ljava/lang/String;)V
+    return-void
+.end method
+
+.method public asBinder()Landroid/os/IBinder;
+    .registers 1
+    return-object p0
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ltest/Bind;
+    invoke-direct {v0}, Ltest/Bind;-><init>()V
+    const-string v1, "test.IBind"
+    invoke-interface {v0, v1}, Landroid/os/IBinder;->queryLocalInterface(Ljava/lang/String;)Landroid/os/IInterface;
+    move-result-object v1
+    if-ne v0, v1, :wrong
+    const-string v1, "test.IOther"
+    invoke-interface {v0, v1}, Landroid/os/IBinder;->queryLocalInterface(Ljava/lang/String;)Landroid/os/IInterface;
+    move-result-object v1
+    if-nez v1, :wrong
+    # A token has no descriptor and no interface.
+    new-instance v2, Landroid/os/Binder;
+    invoke-direct {v2}, Landroid/os/Binder;-><init>()V
+    invoke-virtual {v2}, Landroid/os/Binder;->getInterfaceDescriptor()Ljava/lang/String;
+    move-result-object v1
+    if-nez v1, :wrong
+    invoke-virtual {v2, v0}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v1
+    if-nez v1, :wrong
+    invoke-virtual {v0}, Ltest/Bind;->getInterfaceDescriptor()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :wrong
+    const-string v0, "wrong"
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn a_binder_answers_with_its_attached_interface() {
+    assert_eq!(run_text("Ltest/Bind;", BINDER_SMALI), "test.IBind");
+}
+
+const SKELETON_SMALI: &str = r#".class public Ltest/Bag;
+.super Ljava/util/AbstractCollection;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/util/AbstractCollection;-><init>()V
+    return-void
+.end method
+
+.method public size()I
+    .registers 2
+    const/4 v0, 0x1
+    return v0
+.end method
+
+.method public contains(Ljava/lang/Object;)Z
+    .registers 3
+    const/4 v0, 0x1
+    return v0
+.end method
+
+# The iterator asks `isEmpty`, which must not ask for an iterator.
+.method public iterator()Ljava/util/Iterator;
+    .registers 2
+    invoke-virtual {p0}, Ltest/Bag;->isEmpty()Z
+    move-result v0
+    if-nez v0, :empty
+    const-string v0, "x"
+    invoke-static {v0}, Ljava/util/Collections;->singletonList(Ljava/lang/Object;)Ljava/util/List;
+    move-result-object v0
+    invoke-interface {v0}, Ljava/util/List;->iterator()Ljava/util/Iterator;
+    move-result-object v0
+    return-object v0
+    :empty
+    const/4 v0, 0x0
+    return-object v0
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ltest/Bag;
+    invoke-direct {v0}, Ltest/Bag;-><init>()V
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ltest/Bag;->toArray()[Ljava/lang/Object;
+    move-result-object v2
+    array-length v2, v2
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    # The app's `contains` decides.
+    const-string v2, "y"
+    invoke-static {v2}, Ljava/util/Collections;->singletonList(Ljava/lang/Object;)Ljava/util/List;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ltest/Bag;->containsAll(Ljava/util/Collection;)Z
+    move-result v2
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn inherited_collection_members_call_what_java_calls() {
+    assert_eq!(run_text("Ltest/Bag;", SKELETON_SMALI), "[x]1true");
+}
+
+const CURRENCY_SMALI: &str = r#".class public Ltest/Money;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, "PLN"
+    invoke-static {v1}, Ljava/util/Currency;->getInstance(Ljava/lang/String;)Ljava/util/Currency;
+    move-result-object v2
+    invoke-static {v1}, Ljava/util/Currency;->getInstance(Ljava/lang/String;)Ljava/util/Currency;
+    move-result-object v3
+    if-ne v2, v3, :bad
+    invoke-virtual {v2, v3}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v3, "pl-PL"
+    invoke-static {v3}, Ljava/util/Locale;->forLanguageTag(Ljava/lang/String;)Ljava/util/Locale;
+    move-result-object v3
+    invoke-virtual {v2, v3}, Ljava/util/Currency;->getSymbol(Ljava/util/Locale;)Ljava/lang/String;
+    move-result-object v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, "usd"
+    invoke-static {v1}, Ljava/util/Currency;->getInstance(Ljava/lang/String;)Ljava/util/Currency;
+    move-result-object v2
+    invoke-virtual {v2}, Ljava/util/Currency;->getCurrencyCode()Ljava/lang/String;
+    move-result-object v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Ljava/util/Currency;->getSymbol()Ljava/lang/String;
+    move-result-object v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :try_start
+    const-string v1, "US1"
+    invoke-static {v1}, Ljava/util/Currency;->getInstance(Ljava/lang/String;)Ljava/util/Currency;
+    :try_end
+    .catch Ljava/lang/IllegalArgumentException; {:try_start .. :try_end} :caught
+    :bad
+    const-string v0, "wrong"
+    return-object v0
+    :caught
+    move-exception v1
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn currencies_are_one_object_per_code() {
+    assert_eq!(run_text("Ltest/Money;", CURRENCY_SMALI), "truePLNzłUSD$");
+}

@@ -1,6 +1,6 @@
 //! `java.lang` and `java.util` classes whose state is small: `Locale`, `Enum` (with
-//! `java.math.RoundingMode`), `ThreadLocal`, `StackTraceElement`, `Character`, `TimeUnit` and
-//! the atomic field updaters.
+//! `java.math.RoundingMode`), `Currency`, `ThreadLocal`, `StackTraceElement`, `Character`,
+//! `TimeUnit` and the atomic field updaters.
 
 use std::rc::Rc;
 
@@ -447,6 +447,84 @@ class! {
 }
 
 // ---------------------------------------------------------------------------
+// Currency
+// ---------------------------------------------------------------------------
+
+/// A `Currency`: its ISO 4217 code. `getInstance` keeps the object of each text it is
+/// given, so equality is identity.
+#[derive(Debug)]
+pub struct Currency(String);
+
+native_object!(Currency, _s => "Ljava/util/Currency;",
+    fn to_java_string(&self) -> Option<String> {
+        Some(self.0.clone())
+    }
+);
+
+/// The symbols of CLDR in `en_US` and in `pl_PL`. The model refuses any other.
+const CURRENCY_SYMBOLS: [(&str, &str, &str); 4] = [
+    ("USD", "$", "USD"),
+    ("EUR", "€", "€"),
+    ("GBP", "£", "GBP"),
+    ("PLN", "PLN", "zł"),
+];
+
+fn currency_text(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let code = with::<Currency, _>(h, |c| c.0.clone())?;
+    if name != "getSymbol" {
+        return ev.alloc_str(&code).map(Some);
+    }
+    let locale = if desc.starts_with("()") {
+        ev.default_locale()?.unwrap_or(EvalValue::Null)
+    } else {
+        arg(args, 1)
+    };
+    ev.object_id(&locale)?;
+    let tag = match ev.native_of::<Locale>(&locale) {
+        Some(l) => with::<Locale, _>(&l, |l| l.tag())?,
+        None => String::new(),
+    };
+    let symbols = CURRENCY_SYMBOLS.iter().find(|s| s.0 == code);
+    match (symbols, tag.as_str()) {
+        (Some((_, symbol, _)), "en_US") | (Some((_, _, symbol)), "pl_PL") => {
+            ev.alloc_str(symbol).map(Some)
+        }
+        _ => refuse(Reason::Unmodelled, "Currency.getSymbol"),
+    }
+}
+
+class! {
+    CURRENCY = "Ljava/util/Currency;" extends "Ljava/lang/Object;" implements ["Ljava/io/Serializable;"];
+    static "getInstance" "(Ljava/lang/String;)Ljava/util/Currency;" => |ev, _, _, _, args| {
+        ev.charge(1)?;
+        let code = arg(args, 0);
+        if code.is_null() {
+            return ev.throw_java(NPE, Some("The input currency code is null."));
+        }
+        let code = ev.read_str_req(&code, "Currency.getInstance(null)")?;
+        // Android asks ICU, which takes any three letters, known or not.
+        if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
+            let message = "The input currency code is not 3-letter alphabetic code.";
+            return ev.throw_java(IAE, Some(message));
+        }
+        ev.singleton(&format!("currency:{code}"), |ev| {
+            ev.alloc_native(make_native(Currency(code.to_ascii_uppercase())))
+        })
+        .map(Some)
+    };
+    fn "getCurrencyCode" | "getSymbol" | "toString" "()Ljava/lang/String;" => currency_text;
+    fn "getSymbol" "(Ljava/util/Locale;)Ljava/lang/String;" => currency_text;
+}
+
+// ---------------------------------------------------------------------------
 // ThreadLocal
 // ---------------------------------------------------------------------------
 
@@ -833,6 +911,7 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &LOCALE,
     &ENUM,
     &ROUNDING_MODE,
+    &CURRENCY,
     &THREAD_LOCAL,
     &INHERITABLE_THREAD_LOCAL,
     &STACK_TRACE_ELEMENT,

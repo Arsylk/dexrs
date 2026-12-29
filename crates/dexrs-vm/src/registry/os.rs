@@ -280,10 +280,68 @@ class! {
     };
 }
 
+/// The state of an app's own `Binder`: what `attachInterface` or the constructor set.
+#[derive(Debug)]
+struct Binder {
+    owner: EvalValue,
+    descriptor: EvalValue,
+}
+
+native_object!(Binder, _s => "Landroid/os/Binder;");
+
+fn binder_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    _: &str,
+    args: &[EvalValue],
+) -> EvalResult<()> {
+    ev.charge(1)?;
+    let binder = Binder {
+        owner: EvalValue::Null,
+        descriptor: arg(args, 1),
+    };
+    ev.init_native_obj(recv, make_native(binder))
+}
+
 class! {
-    /// Outside an incoming transaction the caller is the process itself.
+    /// Outside an incoming transaction the caller is the process itself. `transact` is not
+    /// modelled: it needs a `Parcel`.
     BINDER = "Landroid/os/Binder;" extends "Ljava/lang/Object;" implements ["Landroid/os/IBinder;"];
+    new "()V" => binder_init;
+    new "(Ljava/lang/String;)V" => binder_init;
     static "getCallingPid" | "getCallingUid" "()I" => identity;
+    fn "attachInterface" "(Landroid/os/IInterface;Ljava/lang/String;)V" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        with::<Binder, _>(h, |b| {
+            b.owner = arg(args, 1);
+            b.descriptor = arg(args, 2);
+        })?;
+        void()
+    };
+    fn "queryLocalInterface" "(Ljava/lang/String;)Landroid/os/IInterface;" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let (owner, descriptor) =
+            with::<Binder, _>(h, |b| (b.owner.clone(), b.descriptor.clone()))?;
+        let own = !descriptor.is_null() && ev.java_equals(&descriptor, &arg(args, 1))?;
+        Ok(Some(if own { owner } else { EvalValue::Null }))
+    };
+    fn "getInterfaceDescriptor" "()Ljava/lang/String;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        with::<Binder, _>(h, |b| b.descriptor.clone()).map(Some)
+    };
+    // A local binder lives as long as the process.
+    fn "isBinderAlive" | "pingBinder" "()Z" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        ret_bool(true)
+    };
+    fn "linkToDeath" "(Landroid/os/IBinder$DeathRecipient;I)V" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        void()
+    };
+    fn "unlinkToDeath" "(Landroid/os/IBinder$DeathRecipient;I)Z" => |ev, _, _, _, _, _| {
+        ev.charge(1)?;
+        ret_bool(true)
+    };
 }
 
 pub static ALL_CLASSES: &[&ClassDef] = &[

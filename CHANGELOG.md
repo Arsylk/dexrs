@@ -26,6 +26,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `ThreadLocalRandom`, with a fixed seed so that a run repeats.
 - `RoundingMode` with `values`, `valueOf` and the members of `Enum`. The JVM helper still computes `BigDecimal`.
 - `Locale.forLanguageTag` with a numeric region (`en-150`).
+- `Binder` for an app's own binders, without `transact`.
+- `Currency.getInstance(String)`. `getSymbol` knows USD, EUR, GBP and PLN in `en_US` and `pl_PL` and refuses the rest.
 - `Context.getNoBackupFilesDir`, `createDeviceProtectedStorageContext`, `isDeviceProtectedStorage`, `getAttributionTag`, `getAttributionSource` and `PackageManager.hasSystemFeature`.
 
 ### Fixes
@@ -37,6 +39,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `getSystemService(Class)` no longer gives `null` for a service dexrs does not know. The app went on without it or crashed; now the method it calls on the service is refused by name.
 - `Bundle.get` gives numbers and booleans as objects, and `getString` gives `null` for a value of another type.
 - `AtomicReference.compareAndSet(null, x)` could fail when it should succeed, and code that retries looped until the fuel was used up.
+- `isEmpty` and `containsAll` that an app's own collection inherits ask its `size` and `contains`, as in Java. They ran its iterator, which recursed without end when the iterator called `isEmpty`. Such a list equals itself.
 - `clone()` of an array through `Object`, which `values()` of an enum uses, works.
 - `dexrs unpack` reports the first phase that failed. It said `void` when only a later phase was fine.
 - A missing member of a modelled class is in `missing_env`. The refusal only said "object for session".

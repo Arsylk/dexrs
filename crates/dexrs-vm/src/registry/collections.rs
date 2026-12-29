@@ -144,11 +144,24 @@ impl Evaluator<'_, '_> {
             }
             return ret_bool(changed);
         }
+        // An `iterator()` may itself ask these, so they go through the member Java's do.
+        if name == "isEmpty" {
+            return ret_bool(self.java_call_int(&this, "size", "()I", &[])? == 0);
+        }
+        if name == "containsAll" {
+            for x in self.coll_items(&a)? {
+                if self.java_call_int(&this, "contains", "(Ljava/lang/Object;)Z", &[x])? == 0 {
+                    return ret_bool(false);
+                }
+            }
+            return ret_bool(true);
+        }
+        if name == "equals" && list && a == this {
+            return ret_bool(true);
+        }
         if !matches!(
             name,
-            "isEmpty"
-                | "contains"
-                | "containsAll"
+            "contains"
                 | "toArray"
                 | "forEach"
                 | "toString"
