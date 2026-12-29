@@ -1412,6 +1412,61 @@ class! {
     };
 }
 
+// ---------------------------------------------------------------------------
+// ThreadLocalRandom
+// ---------------------------------------------------------------------------
+
+/// The one `ThreadLocalRandom`, over a `Random` with a seed of the sandbox. All threads share
+/// its sequence.
+#[derive(Debug)]
+pub struct LocalRandom {
+    random: EvalValue,
+}
+
+native_object!(LocalRandom, _s => "Ljava/util/concurrent/ThreadLocalRandom;");
+
+fn local_random_call(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    if desc == "(I)I" && int(args, 1)? <= 0 {
+        return ev.throw_java(IAE, Some("bound must be positive"));
+    }
+    if desc == "(II)I" && int(args, 1)? >= int(args, 2)? {
+        return ev.throw_java(IAE, Some("bound must be greater than origin"));
+    }
+    let random = with::<LocalRandom, _>(h, |r| r.random.clone())?;
+    ev.java_call(&random, name, desc, args.get(1..).unwrap_or_default())
+}
+
+class! {
+    THREAD_LOCAL_RANDOM = "Ljava/util/concurrent/ThreadLocalRandom;" extends "Ljava/util/Random;"
+        implements ["Ljava/io/Serializable;"];
+    static "current" "()Ljava/util/concurrent/ThreadLocalRandom;" => |ev, _, _, _, _| {
+        ev.charge(1)?;
+        ev.singleton("random:thread-local", |ev| {
+            let random = ev.java_new("Ljava/util/Random;", "()V", &[])?;
+            ev.alloc_native(make_native(LocalRandom { random }))
+        })
+        .map(Some)
+    };
+    fn "nextInt" "()I" => local_random_call;
+    fn "nextInt" "(I)I" => local_random_call;
+    fn "nextInt" "(II)I" => local_random_call;
+    fn "nextLong" "()J" => local_random_call;
+    fn "nextBoolean" "()Z" => local_random_call;
+    fn "nextDouble" "()D" => local_random_call;
+    fn "nextFloat" "()F" => local_random_call;
+    fn "nextBytes" "([B)V" => local_random_call;
+    fn "setSeed" "(J)V" => |ev, _, _, _, _, _| {
+        ev.throw_java("Ljava/lang/UnsupportedOperationException;", None)
+    };
+}
+
 pub static ALL_CLASSES: &[&ClassDef] = &[
     &FUTURE_TASK,
     &EXECUTORS,
@@ -1428,4 +1483,5 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &READ_WRITE_LOCK,
     &READ_LOCK,
     &WRITE_LOCK,
+    &THREAD_LOCAL_RANDOM,
 ];

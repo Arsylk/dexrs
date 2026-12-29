@@ -109,7 +109,7 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `crypto` | `Cipher` (AES, DES, DESede, RC4; ECB, CBC, CTR, CFB, OFB, GCM), `Mac`, `SecretKeyFactory`, `KeyGenerator`, key and parameter specs, over `jdk/cipher.rs` |
 | `nio` | the seven typed buffers, their views, `CharBuffer` as a `CharSequence`, `FileChannel.MapMode` |
 | `collections`, `maps` | lists, deques, sets, `PriorityQueue`, maps, `Collections`, `Arrays`, with the JDK's iteration order, load factors and fail-fast iterators |
-| `concurrent`, `thread` | executors, futures, latches, locks, atomics, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Messenger` |
+| `concurrent`, `thread` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Messenger` |
 | `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
 | `text`, `timezone` | `Date`, `SimpleDateFormat` (formatting only), `TimeZone` |
 | `throwable`, `lang`, `builtins`, `android` | exceptions, `Locale`, `Enum`, `ThreadLocal`, `Character`, small classes, `File` and `DexPathList` factories |

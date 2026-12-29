@@ -14363,3 +14363,71 @@ fn context_dirs_attribution_and_features_are_modelled() {
     })
     .expect("smali test ran");
 }
+
+const THREAD_LOCAL_RANDOM_SMALI: &str = r".class public Ltest/LocalRandom;
+.super Ljava/lang/Object;
+
+.method public static random()Ljava/util/Random;
+    .registers 1
+    invoke-static {}, Ljava/util/concurrent/ThreadLocalRandom;->current()Ljava/util/concurrent/ThreadLocalRandom;
+    move-result-object v0
+    return-object v0
+.end method
+
+# The bounded value, or a negative number naming the check that failed.
+.method public static probe()I
+    .registers 7
+    invoke-static {}, Ltest/LocalRandom;->random()Ljava/util/Random;
+    move-result-object v0
+    invoke-static {}, Ljava/util/concurrent/ThreadLocalRandom;->current()Ljava/util/concurrent/ThreadLocalRandom;
+    move-result-object v1
+    const/4 v5, -0x1
+    if-ne v0, v1, :done
+    const/4 v5, -0x2
+    instance-of v2, v0, Ljava/util/concurrent/ThreadLocalRandom;
+    if-eqz v2, :done
+    const/16 v2, 0xa
+    const/16 v3, 0x14
+    invoke-virtual {v1, v2, v3}, Ljava/util/concurrent/ThreadLocalRandom;->nextInt(II)I
+    move-result v4
+    const/4 v5, -0x3
+    if-lt v4, v2, :done
+    if-ge v4, v3, :done
+    invoke-virtual {v0}, Ljava/util/Random;->nextInt()I
+    invoke-virtual {v0}, Ljava/util/Random;->nextLong()J
+    invoke-virtual {v0}, Ljava/util/Random;->nextBoolean()Z
+    invoke-virtual {v0}, Ljava/util/Random;->nextDouble()D
+    invoke-virtual {v0}, Ljava/util/Random;->nextFloat()F
+    :try_start
+    const/4 v2, 0x0
+    invoke-virtual {v0, v2}, Ljava/util/Random;->nextInt(I)I
+    :try_end
+    .catch Ljava/lang/IllegalArgumentException; {:try_start .. :try_end} :bounded
+    const/4 v5, -0x4
+    goto :done
+    :bounded
+    const/16 v2, 0x64
+    invoke-virtual {v0, v2}, Ljava/util/Random;->nextInt(I)I
+    move-result v5
+    :done
+    return v5
+.end method
+";
+
+#[test]
+fn thread_local_random_is_seeded_and_bounded() {
+    with_smali(&[("LocalRandom.smali", THREAD_LOCAL_RANDOM_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let mid = find_method(p, "Ltest/LocalRandom;", "probe", "()I");
+        // No helper session: a call the sandbox does not model is refused.
+        let run = || eval_sandbox(p, &lift, None, None, &base_req(mid, Vec::new()));
+        let rep = run();
+        assert_eq!(rep.status, EvalStatus::Returned, "{rep:?}");
+        let Some(WireValue::Int(n)) = rep.value else {
+            panic!("not an int: {rep:?}");
+        };
+        assert!((0..100).contains(&n), "{n}");
+        assert_eq!(run().value, rep.value, "a run repeats");
+    })
+    .expect("smali test ran");
+}

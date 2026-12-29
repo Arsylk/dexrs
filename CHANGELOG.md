@@ -21,6 +21,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Messenger`, without `send`, and `ThreadPoolExecutor.setKeepAliveTime`.
 - `Date` and `SimpleDateFormat` for formatting, with month and weekday names in US English. Parsing and `Date.toString` are refused.
 - `DexFile` opened from memory by native code, through its hidden `ByteBuffer[]` constructor. The DEX files are captured. `DexFile.loadClassBinaryName`.
+- `ThreadLocalRandom`, with a fixed seed so that a run repeats.
 - `Context.getNoBackupFilesDir`, `createDeviceProtectedStorageContext`, `isDeviceProtectedStorage`, `getAttributionTag`, `getAttributionSource` and `PackageManager.hasSystemFeature`.
 
 ### Fixes
