@@ -126,6 +126,10 @@ pub(crate) enum WaitReason {
     LooperIdle {
         looper: ObjId,
     },
+    /// `LockSupport.park`: an interrupt ends it without an exception.
+    Park {
+        deadline_ms: Option<i64>,
+    },
 }
 
 impl WaitReason {
@@ -137,7 +141,8 @@ impl WaitReason {
             | Self::QueueTake { deadline_ms, .. }
             | Self::QueuePut { deadline_ms, .. }
             | Self::FutureGet { deadline_ms, .. }
-            | Self::Join { deadline_ms, .. } => deadline_ms,
+            | Self::Join { deadline_ms, .. }
+            | Self::Park { deadline_ms } => deadline_ms,
             Self::Sleep { wake_ms } => Some(wake_ms),
             Self::Monitor { .. } | Self::LooperIdle { .. } => None,
         }
@@ -157,6 +162,7 @@ impl WaitReason {
                 | Self::FutureGet { .. }
                 | Self::Join { .. }
                 | Self::Sleep { .. }
+                | Self::Park { .. }
         )
     }
 }
@@ -192,6 +198,9 @@ impl fmt::Display for WaitReason {
             } => write!(f, "Thread.join(tid={target_tid}, deadline={deadline_ms:?})"),
             Self::Sleep { wake_ms } => write!(f, "Sleep(wake_ms={wake_ms})"),
             Self::LooperIdle { looper } => write!(f, "Looper.loop({looper:?})"),
+            Self::Park { deadline_ms } => {
+                write!(f, "LockSupport.park(deadline={deadline_ms:?})")
+            }
         }
     }
 }
@@ -872,7 +881,10 @@ impl JavaScheduler {
         if !reason.is_interruptible() {
             return false;
         }
-        t.resume_outcome = Some(ResumeOutcome::ThrowInterrupted);
+        t.resume_outcome = Some(match reason {
+            WaitReason::Park { .. } => ResumeOutcome::Continue,
+            _ => ResumeOutcome::ThrowInterrupted,
+        });
         if let WaitReason::ObjectWait {
             key, saved_count, ..
         } = *reason
@@ -881,6 +893,19 @@ impl JavaScheduler {
         } else {
             self.make_runnable(target_tid);
         }
+        true
+    }
+
+    /// Wakes `tid` if `LockSupport.park` holds it.
+    pub(crate) fn unpark(&mut self, tid: u64) -> bool {
+        let Some(t) = self.threads.get_mut(&tid) else {
+            return false;
+        };
+        if !matches!(t.state, JavaThreadState::Blocked(WaitReason::Park { .. })) {
+            return false;
+        }
+        t.resume_outcome = Some(ResumeOutcome::Continue);
+        self.make_runnable(tid);
         true
     }
 
@@ -931,6 +956,7 @@ impl JavaScheduler {
             match reason {
                 WaitReason::Sleep { .. }
                 | WaitReason::Join { .. }
+                | WaitReason::Park { .. }
                 | WaitReason::LooperIdle { .. } => {
                     if let Some(t) = self.threads.get_mut(&tid) {
                         t.resume_outcome = Some(ResumeOutcome::Continue);

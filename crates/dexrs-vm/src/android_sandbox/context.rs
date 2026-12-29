@@ -1049,6 +1049,9 @@ impl Evaluator<'_, '_> {
                             )
                             .map(Some);
                     }
+                    if svc == "account" {
+                        return self.account_manager().map(Some);
+                    }
                     let cls = system_service_class(&svc);
                     self.alloc_android_obj(cls, AndroidObj::SystemService)
                         .map(Some)

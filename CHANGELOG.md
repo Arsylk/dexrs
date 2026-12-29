@@ -18,6 +18,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - Default methods of an app's interfaces run.
 - `java.lang.reflect.Proxy`: `newProxyInstance`, `getProxyClass`, `isProxyClass` and `getInvocationHandler`. Calls on a proxy, `equals`, `hashCode` and `toString` included, go to its `InvocationHandler`. `UndeclaredThrowableException.getUndeclaredThrowable`.
 - `Uri.Builder`, `Uri.buildUpon`, `withAppendedPath`, `fromParts`, `encode(String, String)`, `getPathSegments` and the encoded getters of `Uri`. `Uri` now parses and decodes as Android does: opaque URIs have no path, `getHost` keeps the brackets of an IPv6 address, `getQueryParameter` reads `+` as a space.
+- `AccountManager` and `Account`: a store that starts empty and keeps the accounts, passwords, user data and tokens an app adds. No account authenticator runs, so `getAuthToken` without a stored token is refused, and so is an `AccountManagerCallback`.
+- `LockSupport`: `park`, `parkNanos`, `parkUntil` and `unpark`, on the thread scheduler.
 - `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.
 - `InflaterOutputStream`.
 - `PackageInfo.splitNames`, `null` for an app without splits.

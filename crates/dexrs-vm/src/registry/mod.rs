@@ -90,6 +90,7 @@ macro_rules! native_object {
     };
 }
 
+pub mod accounts;
 pub mod android;
 pub mod assets;
 pub mod builtins;
@@ -239,6 +240,7 @@ pub struct ClassDef {
 /// Every registered class, by module.
 static MODULES: &[&[&ClassDef]] = &[
     builtins::ALL_CLASSES,
+    accounts::ALL_CLASSES,
     android::ALL_CLASSES,
     assets::ALL_CLASSES,
     files::ALL_CLASSES,

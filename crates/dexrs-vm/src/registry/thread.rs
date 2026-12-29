@@ -25,6 +25,8 @@ pub struct Thread {
     started: bool,
     daemon: bool,
     interrupted: bool,
+    /// Left by `LockSupport.unpark` for the next `park`.
+    park_permit: bool,
     priority: i32,
     loader: Option<EvalValue>,
     handler: EvalValue,
@@ -187,6 +189,7 @@ impl Evaluator<'_, '_> {
                 started: true,
                 daemon: false,
                 interrupted: false,
+                park_permit: false,
                 priority: 5,
                 loader: None,
                 handler: EvalValue::Null,
@@ -213,6 +216,7 @@ impl Evaluator<'_, '_> {
             started: true,
             daemon: true,
             interrupted: false,
+            park_permit: false,
             priority: 5,
             loader: None,
             handler: EvalValue::Null,
@@ -232,6 +236,7 @@ impl Evaluator<'_, '_> {
             started: true,
             daemon: true,
             interrupted: false,
+            park_permit: false,
             priority: 5,
             loader: None,
             handler: EvalValue::Null,
@@ -389,6 +394,7 @@ fn thread_init(
             started: false,
             daemon: false,
             interrupted: false,
+            park_permit: false,
             priority: 5,
             loader: None,
             handler: EvalValue::Null,
@@ -1455,7 +1461,83 @@ class! {
     };
 }
 
+/// `LockSupport.park` and its timed forms, for the current thread. `Thread.interrupted()` still
+/// tells that an interrupt ended it.
+fn park(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    name: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let time = usize::from(desc.starts_with("(Ljava/lang/Object;"));
+    // `Long.MAX_VALUE` nanoseconds is how programs wait without a limit.
+    let wait_ms = match name {
+        "parkNanos" => match long(args, time)? {
+            i64::MAX => None,
+            n => Some(n.max(0) / 1_000_000 + i64::from(n > 0 && n % 1_000_000 != 0)),
+        },
+        "parkUntil" => Some(long(args, time)?.saturating_sub(ev.sandbox_now_ms())),
+        _ => None,
+    };
+    // `parkNanos(0)` returns without the permit.
+    if name == "parkNanos" && wait_ms == Some(0) {
+        return void();
+    }
+    let thread = ev.current_thread()?;
+    let h = ev.native_of::<Thread>(&thread).ok_or_else(lost_state)?;
+    let ready = with::<Thread, _>(&h, |t| std::mem::take(&mut t.park_permit) || t.interrupted)?;
+    if ready || wait_ms.is_some_and(|ms| ms <= 0) {
+        return void();
+    }
+    if let Some(ms) = wait_ms {
+        if !ev.should_park_java_sleep() {
+            if let Some(sb) = &mut ev.sandbox {
+                sb.advance_clock_ms(ms);
+            }
+            return void();
+        }
+    } else if !ev.allow_trampoline {
+        return refuse(
+            Reason::Unmodelled,
+            "LockSupport.park inside native callback",
+        );
+    }
+    let deadline_ms = wait_ms.map(|ms| ev.sandbox_now_ms().saturating_add(ms));
+    ev.coop_signal = Some(crate::sched::CoopSignal::Suspend {
+        reason: crate::sched::WaitReason::Park { deadline_ms },
+        retry_inst: false,
+    });
+    Err(crate::refusal::Refusal::coop_trampoline())
+}
+
+class! {
+    LOCK_SUPPORT = "Ljava/util/concurrent/locks/LockSupport;" extends "Ljava/lang/Object;" implements [];
+    static "park" "()V" => park;
+    static "park" "(Ljava/lang/Object;)V" => park;
+    static "parkNanos" | "parkUntil" "(J)V" => park;
+    static "parkNanos" | "parkUntil" "(Ljava/lang/Object;J)V" => park;
+    static "unpark" "(Ljava/lang/Thread;)V" => |ev, _, _, _, args| {
+        ev.charge(1)?;
+        let thread = arg(args, 0);
+        if thread.is_null() {
+            return void();
+        }
+        let Some(h) = ev.native_of::<Thread>(&thread) else {
+            return refuse(Reason::Unmodelled, "Thread to unpark");
+        };
+        let (tid, started) = with::<Thread, _>(&h, |t| (t.java_id(), t.started))?;
+        let woken = ev.sandbox.as_mut().is_some_and(|sb| sb.sched.unpark(tid));
+        if started && !woken {
+            with::<Thread, _>(&h, |t| t.park_permit = true)?;
+        }
+        void()
+    };
+}
+
 pub static ALL_CLASSES: &[&ClassDef] = &[
+    &LOCK_SUPPORT,
     &THREAD,
     &KILL_APPLICATION_HANDLER,
     &HANDLER_THREAD,

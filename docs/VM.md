@@ -109,7 +109,8 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `crypto` | `Cipher` (AES, DES, DESede, RC4; ECB, CBC, CTR, CFB, OFB, GCM), `Mac`, `SecretKeyFactory`, `KeyGenerator`, key and parameter specs, over `jdk/cipher.rs` |
 | `nio` | the seven typed buffers, their views, `CharBuffer` as a `CharSequence`, `FileChannel.MapMode` |
 | `collections`, `maps` | lists, deques, sets, `PriorityQueue`, maps, `Collections`, `Arrays`, with the JDK's iteration order, load factors and fail-fast iterators |
-| `concurrent`, `thread` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Message`, `Messenger` |
+| `concurrent`, `thread` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Message`, `Messenger`, `LockSupport` |
+| `accounts` | `Account`, `AccountManager` with a store that starts empty. The app may manage accounts of every type, as if it had the authenticator for each, but no authenticator runs: `blockingGetAuthToken` without a stored token gives `null`, `getAuthToken` is refused, `removeAccount` always succeeds. An `AccountManagerCallback` is refused |
 | `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
 | `text`, `timezone` | `Date`, `Instant` (its numbers and its ISO date in UTC), `SimpleDateFormat` (formatting only), `TimeZone` |
 | `uri` | `android.net.Uri` and `Uri.Builder` with Android's encoding and parsing. A `Uri` is its text: `build()` refuses the few parts the text would read back differently, such as an empty query or a path that starts with `//` without an authority |

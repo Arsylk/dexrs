@@ -18513,3 +18513,211 @@ fn uri_builder_encodes_as_android_does() {
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
+
+const ACCOUNTS_SMALI: &str = r#"
+.class public Ltest/Accounts;
+.super Ljava/lang/Object;
+
+.method public static run(Landroid/content/Context;)Ljava/lang/String;
+    .registers 12
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v10, " "
+    invoke-static {p0}, Landroid/accounts/AccountManager;->get(Landroid/content/Context;)Landroid/accounts/AccountManager;
+    move-result-object v1
+    const-string v2, "bank"
+    invoke-virtual {v1, v2}, Landroid/accounts/AccountManager;->getAccountsByType(Ljava/lang/String;)[Landroid/accounts/Account;
+    move-result-object v3
+    array-length v3, v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    new-instance v3, Landroid/accounts/Account;
+    const-string v4, "ann"
+    invoke-direct {v3, v4, v2}, Landroid/accounts/Account;-><init>(Ljava/lang/String;Ljava/lang/String;)V
+    new-instance v5, Landroid/os/Bundle;
+    invoke-direct {v5}, Landroid/os/Bundle;-><init>()V
+    const-string v6, "k"
+    const-string v7, "v"
+    invoke-virtual {v5, v6, v7}, Landroid/os/Bundle;->putString(Ljava/lang/String;Ljava/lang/String;)V
+    const-string v8, "pw"
+    # Added once, not twice.
+    invoke-virtual {v1, v3, v8, v5}, Landroid/accounts/AccountManager;->addAccountExplicitly(Landroid/accounts/Account;Ljava/lang/String;Landroid/os/Bundle;)Z
+    move-result v9
+    invoke-virtual {v0, v9}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v3, v8, v5}, Landroid/accounts/AccountManager;->addAccountExplicitly(Landroid/accounts/Account;Ljava/lang/String;Landroid/os/Bundle;)Z
+    move-result v9
+    invoke-virtual {v0, v9}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v10}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # The service of the context has the same store, and gives an equal account.
+    const-string v4, "account"
+    invoke-virtual {p0, v4}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Landroid/accounts/AccountManager;
+    invoke-virtual {v1, v2}, Landroid/accounts/AccountManager;->getAccountsByType(Ljava/lang/String;)[Landroid/accounts/Account;
+    move-result-object v4
+    const/4 v5, 0x0
+    aget-object v4, v4, v5
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4, v3}, Landroid/accounts/Account;->equals(Ljava/lang/Object;)Z
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Landroid/accounts/Account;->hashCode()I
+    move-result v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v10}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget-object v5, v4, Landroid/accounts/Account;->name:Ljava/lang/String;
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v4}, Landroid/accounts/AccountManager;->getPassword(Landroid/accounts/Account;)Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v4, v6}, Landroid/accounts/AccountManager;->getUserData(Landroid/accounts/Account;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v10}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    # A token is there until it is invalidated.
+    invoke-virtual {v1, v4, v6, v7}, Landroid/accounts/AccountManager;->setAuthToken(Landroid/accounts/Account;Ljava/lang/String;Ljava/lang/String;)V
+    invoke-virtual {v1, v4, v6}, Landroid/accounts/AccountManager;->peekAuthToken(Landroid/accounts/Account;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v2, v7}, Landroid/accounts/AccountManager;->invalidateAuthToken(Ljava/lang/String;Ljava/lang/String;)V
+    const/4 v5, 0x0
+    invoke-virtual {v1, v4, v6, v5}, Landroid/accounts/AccountManager;->blockingGetAuthToken(Landroid/accounts/Account;Ljava/lang/String;Z)Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v10}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    const/4 v5, 0x0
+    invoke-virtual {v1, v4, v5, v5}, Landroid/accounts/AccountManager;->removeAccount(Landroid/accounts/Account;Landroid/accounts/AccountManagerCallback;Landroid/os/Handler;)Landroid/accounts/AccountManagerFuture;
+    move-result-object v5
+    invoke-interface {v5}, Landroid/accounts/AccountManagerFuture;->getResult()Ljava/lang/Object;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Landroid/accounts/AccountManager;->getAccounts()[Landroid/accounts/Account;
+    move-result-object v5
+    array-length v5, v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn account_manager_starts_empty_and_keeps_what_the_app_adds() {
+    let text = with_smali(&[("Accounts.smali", ACCOUNTS_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let desc = "(Landroid/content/Context;)Ljava/lang/String;";
+        let run = find_method(p, "Ltest/Accounts;", "run", desc);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let context = "Landroid/content/Context;";
+        let unknown = WireValue::Unknown {
+            ty: context.into(),
+            receiver: false,
+        };
+        let req = base_req(run, vec![unknown]);
+        let rep = sess.call_with_constructed_args(&req, &[(0, context.to_owned())]);
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        wire_text(rep.response.value.as_ref().unwrap())
+    })
+    .expect("smali test ran");
+    assert_eq!(
+        text,
+        "0truefalse Account {name=ann, type=bank}true6031436 annpwv vnull true0"
+    );
+}
+
+const PARK_SMALI: &str = r#"
+.class public Ltest/Park;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field public static log:Ljava/lang/StringBuilder;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method static add(Ljava/lang/String;)V
+    .registers 2
+    sget-object v0, Ltest/Park;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+# Whether `parkNanos` of 50 ms let that much time go by.
+.method static timed()V
+    .registers 6
+    invoke-static {}, Ljava/lang/System;->nanoTime()J
+    move-result-wide v0
+    const-wide/32 v2, 0x2faf080
+    invoke-static {v2, v3}, Ljava/util/concurrent/locks/LockSupport;->parkNanos(J)V
+    invoke-static {}, Ljava/lang/System;->nanoTime()J
+    move-result-wide v4
+    sub-long/2addr v4, v0
+    cmp-long v0, v4, v2
+    if-ltz v0, :early
+    const-string v0, "waited "
+    invoke-static {v0}, Ltest/Park;->add(Ljava/lang/String;)V
+    return-void
+    :early
+    const-string v0, "early "
+    invoke-static {v0}, Ltest/Park;->add(Ljava/lang/String;)V
+    return-void
+.end method
+
+# The worker: parks until `unpark`, then until the interrupt, which stays set.
+.method public run()V
+    .registers 2
+    const-string v0, "parks "
+    invoke-static {v0}, Ltest/Park;->add(Ljava/lang/String;)V
+    invoke-static {}, Ljava/util/concurrent/locks/LockSupport;->park()V
+    const-string v0, "unparked "
+    invoke-static {v0}, Ltest/Park;->add(Ljava/lang/String;)V
+    invoke-static {p0}, Ljava/util/concurrent/locks/LockSupport;->park(Ljava/lang/Object;)V
+    invoke-static {}, Ljava/lang/Thread;->interrupted()Z
+    move-result v0
+    sget-object v1, Ltest/Park;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    sput-object v0, Ltest/Park;->log:Ljava/lang/StringBuilder;
+    # Alone, and with a permit, which `park` uses up at once.
+    invoke-static {}, Ltest/Park;->timed()V
+    invoke-static {}, Ljava/lang/Thread;->currentThread()Ljava/lang/Thread;
+    move-result-object v1
+    invoke-static {v1}, Ljava/util/concurrent/locks/LockSupport;->unpark(Ljava/lang/Thread;)V
+    invoke-static {}, Ljava/util/concurrent/locks/LockSupport;->park()V
+
+    new-instance v1, Ltest/Park;
+    invoke-direct {v1}, Ltest/Park;-><init>()V
+    new-instance v2, Ljava/lang/Thread;
+    invoke-direct {v2, v1}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+    invoke-virtual {v2}, Ljava/lang/Thread;->start()V
+    invoke-static {}, Ltest/Park;->timed()V
+    invoke-static {v2}, Ljava/util/concurrent/locks/LockSupport;->unpark(Ljava/lang/Thread;)V
+    invoke-static {}, Ltest/Park;->timed()V
+    invoke-virtual {v2}, Ljava/lang/Thread;->interrupt()V
+    invoke-virtual {v2}, Ljava/lang/Thread;->join()V
+    sget-object v0, Ltest/Park;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn park_ends_with_its_time_a_permit_or_an_interrupt() {
+    assert_eq!(
+        run_texts("Ltest/Park;", &[("Park.smali", PARK_SMALI)]),
+        "waited parks waited unparked waited true"
+    );
+}
