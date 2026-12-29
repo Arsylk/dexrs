@@ -1,4 +1,4 @@
-//! `Thread`, `Looper`, `Handler` and `HandlerThread`. In sandbox mode these run on the
+//! `Thread`, `Looper`, `Handler`, `Messenger` and `HandlerThread`. In sandbox mode these run on the
 //! deterministic M:1 cooperative scheduler in `crate::sched`, with child-first scheduling on
 //! `start()` and `post()` so fire-and-forget tasks finish immediately while blocking or looping
 //! threads park and interleave deterministically with other Java and native threads.
@@ -68,9 +68,35 @@ native_object!(Looper, _s => "Landroid/os/Looper;");
 #[derive(Debug)]
 pub struct Handler {
     looper: EvalValue,
+    /// `mMessenger`, made when a `Messenger` first asks for it.
+    messenger: Option<EvalValue>,
 }
 
 native_object!(Handler, _s => "Landroid/os/Handler;");
+
+/// The binder of a `Handler`, `Handler$MessengerImpl`.
+#[derive(Debug)]
+pub struct MessengerImpl;
+
+native_object!(MessengerImpl, _s => "Landroid/os/Handler$MessengerImpl;");
+
+/// A `Messenger` and the binder it sends to.
+#[derive(Debug)]
+pub struct Messenger {
+    target: EvalValue,
+}
+
+native_object!(Messenger, _s => "Landroid/os/Messenger;",
+    fn java_equals(&self, other: &dyn super::NativeObject) -> Option<bool> {
+        Some(other.as_any().downcast_ref::<Self>().is_some_and(|o| o.target == self.target))
+    }
+    fn java_hash_code(&self) -> Option<i32> {
+        match self.target {
+            EvalValue::Ref(id) => Some(crate::android_sandbox::sandbox_identity_hash(id)),
+            _ => None,
+        }
+    }
+);
 
 /// The handler `RuntimeInit` installs in every app process.
 #[derive(Debug)]
@@ -724,7 +750,13 @@ fn handler_init(
     args: &[EvalValue],
 ) -> EvalResult<()> {
     let looper = handler_looper(ev, desc, args, 1)?;
-    ev.init_native_obj(recv, make_native(Handler { looper }))
+    ev.init_native_obj(
+        recv,
+        make_native(Handler {
+            looper,
+            messenger: None,
+        }),
+    )
 }
 
 fn handler_async(
@@ -735,7 +767,11 @@ fn handler_async(
     args: &[EvalValue],
 ) -> Handled {
     let looper = handler_looper(ev, desc, args, 0)?;
-    ev.alloc_native(make_native(Handler { looper })).map(Some)
+    ev.alloc_native(make_native(Handler {
+        looper,
+        messenger: None,
+    }))
+    .map(Some)
 }
 
 fn handler_post(
@@ -887,10 +923,49 @@ class! {
     };
 }
 
+class! {
+    MESSENGER_IMPL = "Landroid/os/Handler$MessengerImpl;" extends "Landroid/os/Binder;" implements ["Landroid/os/IMessenger;"];
+}
+
+class! {
+    MESSENGER = "Landroid/os/Messenger;" extends "Ljava/lang/Object;" implements ["Landroid/os/Parcelable;"];
+    new "(Landroid/os/Handler;)V" => |ev, recv, _, args| {
+        ev.charge(1)?;
+        let handler = arg(args, 1);
+        ev.object_id(&handler)?;
+        let h = ev.native_of::<Handler>(&handler).ok_or_else(lost_state)?;
+        let kept = with::<Handler, _>(&h, |h| h.messenger.clone())?;
+        let target = if let Some(kept) = kept {
+            kept
+        } else {
+            let made = ev.alloc_native(make_native(MessengerImpl))?;
+            with::<Handler, _>(&h, |h| h.messenger = Some(made.clone()))?;
+            made
+        };
+        ev.init_native_obj(recv, make_native(Messenger { target }))
+    };
+    new "(Landroid/os/IBinder;)V" => |ev, recv, _, args| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Messenger { target: arg(args, 1) }))
+    };
+    fn "getBinder" "()Landroid/os/IBinder;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        let target = with::<Messenger, _>(h, |m| m.target.clone())?;
+        ev.object_id(&target)?;
+        Ok(Some(target))
+    };
+    fn "send" "(Landroid/os/Message;)V" => |_, _, _, _, _, _| {
+        // There is no model of `Message`.
+        refuse(Reason::Unmodelled, "Messenger.send")
+    };
+}
+
 pub static ALL_CLASSES: &[&ClassDef] = &[
     &THREAD,
     &KILL_APPLICATION_HANDLER,
     &HANDLER_THREAD,
     &LOOPER,
     &HANDLER,
+    &MESSENGER_IMPL,
+    &MESSENGER,
 ];

@@ -18,6 +18,8 @@ const REJECTED: &str = "Ljava/util/concurrent/RejectedExecutionException;";
 pub struct Executor {
     class: &'static str,
     shutdown: bool,
+    /// `allowCoreThreadTimeOut`.
+    core_timeout: bool,
 }
 
 native_object!(Executor, s => s.class);
@@ -250,6 +252,7 @@ fn new_executor(
     ev.alloc_native(make_native(Executor {
         class,
         shutdown: false,
+        core_timeout: false,
     }))
     .map(Some)
 }
@@ -410,6 +413,7 @@ fn pool_init(
         make_native(Executor {
             class,
             shutdown: false,
+            core_timeout: false,
         }),
     )
 }
@@ -486,8 +490,24 @@ class! {
         ev.charge(1)?;
         ret_bool(with::<Executor, _>(h, |e| e.shutdown)?)
     };
-    fn "allowCoreThreadTimeOut" "(Z)V" => |ev, _, _, _, _, _| {
+    fn "allowCoreThreadTimeOut" "(Z)V" => |ev, _, h, _, _, args| {
         ev.charge(1)?;
+        let on = int(args, 1)? != 0;
+        with::<Executor, _>(h, |e| e.core_timeout = on)?;
+        void()
+    };
+    // No worker outlives its task here, so the time itself has no effect.
+    fn "setKeepAliveTime" "(JLjava/util/concurrent/TimeUnit;)V" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let time = long(args, 1)?;
+        if time < 0 {
+            return ev.throw_java(IAE, None);
+        }
+        if time == 0 && with::<Executor, _>(h, |e| e.core_timeout)? {
+            let msg = "Core threads must have nonzero keep alive times";
+            return ev.throw_java(IAE, Some(msg));
+        }
+        ev.object_id(&arg(args, 2))?;
         void()
     };
 }

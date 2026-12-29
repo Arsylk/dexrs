@@ -317,6 +317,7 @@ pub static TYPES: &[ClassDef] = &[
     ),
     iface("Landroid/os/IInterface;", &[]),
     iface("Landroid/os/IBinder;", &[]),
+    iface("Landroid/os/IMessenger;", &["Landroid/os/IInterface;"]),
     class(
         "Landroid/os/BinderProxy;",
         OBJECT,

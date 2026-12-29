@@ -13821,3 +13821,84 @@ fn setenv_changes_what_getenv_reads() {
         "absetenv failed: EINVAL (Invalid argument)"
     );
 }
+
+const MESSENGER_SMALI: &str = r#".class public Ltest/Messengers;
+.super Landroid/os/Handler;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Landroid/os/Handler;-><init>()V
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 5
+    new-instance v0, Ltest/Messengers;
+    invoke-direct {v0}, Ltest/Messengers;-><init>()V
+    new-instance v1, Landroid/os/Messenger;
+    invoke-direct {v1, v0}, Landroid/os/Messenger;-><init>(Landroid/os/Handler;)V
+    new-instance v2, Landroid/os/Messenger;
+    invoke-direct {v2, v0}, Landroid/os/Messenger;-><init>(Landroid/os/Handler;)V
+    invoke-virtual {v1}, Landroid/os/Messenger;->getBinder()Landroid/os/IBinder;
+    move-result-object v0
+    invoke-virtual {v2}, Landroid/os/Messenger;->getBinder()Landroid/os/IBinder;
+    move-result-object v3
+    if-ne v0, v3, :wrong
+    new-instance v2, Landroid/os/Messenger;
+    invoke-direct {v2, v0}, Landroid/os/Messenger;-><init>(Landroid/os/IBinder;)V
+    invoke-virtual {v2, v1}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :wrong
+    instance-of v0, v2, Landroid/os/Parcelable;
+    if-eqz v0, :wrong
+    const-string v0, "same binder"
+    return-object v0
+    :wrong
+    const-string v0, "wrong"
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn messengers_of_one_handler_share_its_binder() {
+    assert_eq!(
+        run_text("Ltest/Messengers;", MESSENGER_SMALI),
+        "same binder"
+    );
+}
+
+const KEEP_ALIVE_SMALI: &str = r#".class public Ltest/KeepAlive;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 6
+    const/4 v0, 0x1
+    invoke-static {v0}, Ljava/util/concurrent/Executors;->newFixedThreadPool(I)Ljava/util/concurrent/ExecutorService;
+    move-result-object v1
+    check-cast v1, Ljava/util/concurrent/ThreadPoolExecutor;
+    sget-object v4, Ljava/util/concurrent/TimeUnit;->SECONDS:Ljava/util/concurrent/TimeUnit;
+    const-wide/16 v2, 0x5
+    invoke-virtual {v1, v2, v3, v4}, Ljava/util/concurrent/ThreadPoolExecutor;->setKeepAliveTime(JLjava/util/concurrent/TimeUnit;)V
+    invoke-virtual {v1, v0}, Ljava/util/concurrent/ThreadPoolExecutor;->allowCoreThreadTimeOut(Z)V
+    const-wide/16 v2, 0x0
+    :start
+    invoke-virtual {v1, v2, v3, v4}, Ljava/util/concurrent/ThreadPoolExecutor;->setKeepAliveTime(JLjava/util/concurrent/TimeUnit;)V
+    :end
+    .catch Ljava/lang/IllegalArgumentException; {:start .. :end} :caught
+    const-string v0, "wrong"
+    return-object v0
+    :caught
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn keep_alive_time_must_suit_core_threads() {
+    assert_eq!(
+        run_text("Ltest/KeepAlive;", KEEP_ALIVE_SMALI),
+        "Core threads must have nonzero keep alive times"
+    );
+}
