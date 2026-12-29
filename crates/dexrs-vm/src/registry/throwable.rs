@@ -33,6 +33,7 @@ impl Evaluator<'_, '_> {
                 | "addSuppressed"
                 | "getSuppressed"
                 | "printStackTrace"
+                | "getUndeclaredThrowable"
         ) {
             return None;
         }
@@ -83,6 +84,12 @@ impl Evaluator<'_, '_> {
                     self.replace_throwable(id, |i| i.cause = Some(cid));
                     Ok(Some(this))
                 })())
+            }
+            ("getUndeclaredThrowable", "()Ljava/lang/Throwable;") => {
+                Some(self.charge(1).map(|()| {
+                    let cause = self.heap.exception_info(id).and_then(|i| i.cause);
+                    Some(cause.map_or(EvalValue::Null, EvalValue::Ref))
+                }))
             }
             // Suppressed exceptions only show in traces and `getSuppressed`.
             ("addSuppressed", "(Ljava/lang/Throwable;)V") => Some(self.charge(1).map(|()| None)),

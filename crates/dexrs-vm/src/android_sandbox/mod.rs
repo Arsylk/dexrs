@@ -185,6 +185,8 @@ pub(crate) enum AndroidObj {
     Annotation(Rc<dexrs_model::ProgramAnnotation>),
     /// A generic `java.lang.reflect.Type` reflection returned.
     GenericType(Rc<crate::eval::GenericType>),
+    /// An object of a class `java.lang.reflect.Proxy` made, with its `InvocationHandler`.
+    Proxy(EvalValue),
     /// Any class registered in [`crate::registry::ClassRegistry`].
     Native(crate::registry::NativeHandle),
     FileDescriptor {
@@ -286,6 +288,8 @@ pub(crate) struct AndroidSandboxState {
     pub locale: Option<EvalValue>,
     /// The one object `Resources.getSystem` returns.
     pub system_resources: Option<EvalValue>,
+    /// The classes `java.lang.reflect.Proxy` made, by descriptor.
+    pub proxy_classes: BTreeMap<Rc<str>, crate::eval::ProxyClass>,
     /// The notification channels the app created, by id.
     pub channels: BTreeMap<String, EvalValue>,
     /// The package `NotificationManager.setNotificationDelegate` set.
@@ -1055,6 +1059,11 @@ impl Evaluator<'_, '_> {
         if recv.is_null() {
             return None;
         }
+        if matches!(kind, InvokeKind::Virtual | InvokeKind::Interface) {
+            if let Some(res) = self.try_proxy_call(class, name, desc, args) {
+                return Some(res);
+            }
+        }
         if name == "clone"
             && desc == "()Ljava/lang/Object;"
             && (class.starts_with('[')
@@ -1504,6 +1513,13 @@ impl Evaluator<'_, '_> {
             }
         }
         let text = match aobj {
+            AndroidObj::Proxy(_) => {
+                let out = self.proxy_object_member(obj, "toString", "()Ljava/lang/String;", &[])?;
+                return Some(out.and_then(|v| match self.heap.str_of(&v)? {
+                    Some(s) => Ok(s),
+                    None => refuse(Reason::Unmodelled, "toString returned null"),
+                }));
+            }
             AndroidObj::Annotation(a) => return Some(self.annotation_text(&a)),
             AndroidObj::GenericType(g) => return Some(self.generic_type_text(&g)),
             AndroidObj::Uri(s) | AndroidObj::File(s) | AndroidObj::Path(s) | AndroidObj::Url(s) => {
@@ -1549,6 +1565,11 @@ impl Evaluator<'_, '_> {
             if let Some(out) = self.native_member(obj, h, "equals", "(Ljava/lang/Object;)Z", arg) {
                 return Some(out.map(|v| v == EvalValue::I32(1)));
             }
+        }
+        if let AndroidObj::Proxy(_) = &aobj {
+            let arg = std::slice::from_ref(other);
+            let out = self.proxy_object_member(obj, "equals", "(Ljava/lang/Object;)Z", arg)?;
+            return Some(out.map(|v| v == EvalValue::I32(1)));
         }
         if let AndroidObj::Annotation(a) = &aobj {
             return Some(self.annotation_equals(a, other));
@@ -1612,6 +1633,10 @@ impl Evaluator<'_, '_> {
             }
         }
         let h = match aobj {
+            AndroidObj::Proxy(_) => {
+                let out = self.proxy_object_member(obj, "hashCode", "()I", &[])?;
+                return Some(out.map(|v| v.as_i32().unwrap_or(0)));
+            }
             AndroidObj::Annotation(a) => return Some(self.annotation_hash(&a)),
             AndroidObj::GenericType(g) => return Some(self.generic_type_hash(&g)),
             AndroidObj::Signature(bytes) => java_bytes_hash_code(&bytes),

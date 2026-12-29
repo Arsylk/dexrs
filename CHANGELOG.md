@@ -16,6 +16,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Context.createConfigurationContext`, with resources that have the locale of the given `Configuration`. Strings still come from the APK's default configuration. An app's `ContextWrapper` keeps the base its constructor gets, and has the resources of its base.
 - `UserManager`, of a phone with one user who has unlocked it, `LocaleManager`, `Class.isAssignableFrom`.
 - Default methods of an app's interfaces run.
+- `java.lang.reflect.Proxy`: `newProxyInstance`, `getProxyClass`, `isProxyClass` and `getInvocationHandler`. Calls on a proxy, `equals`, `hashCode` and `toString` included, go to its `InvocationHandler`. `UndeclaredThrowableException.getUndeclaredThrowable`.
 - `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.
 - `InflaterOutputStream`.
 - `PackageInfo.splitNames`, `null` for an app without splits.

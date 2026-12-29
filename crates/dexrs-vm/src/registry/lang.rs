@@ -1,6 +1,7 @@
 //! `java.lang` and `java.util` classes whose state is small: `Locale`, `Enum` (with
 //! `java.math.RoundingMode`), `Currency`, `Collator`, `ThreadLocal`, `StackTraceElement`,
-//! `Character`, `TimeUnit` and the atomic field updaters.
+//! `Character`, `TimeUnit`, the atomic field updaters and the statics of
+//! `java.lang.reflect.Proxy`.
 
 use std::rc::Rc;
 
@@ -1028,6 +1029,32 @@ class! {
     fn "compareAndSet" | "weakCompareAndSet" "(Ljava/lang/Object;JJ)Z" => updater_call;
 }
 
+class! {
+    /// The class above every class made at run time; the calls are in `eval/proxy.rs`.
+    PROXY = "Ljava/lang/reflect/Proxy;" extends "Ljava/lang/Object;" implements ["Ljava/io/Serializable;"];
+    static "newProxyInstance" "(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;" => |ev, _, _, _, args| {
+        ev.new_proxy(&arg(args, 1), arg(args, 2)).map(Some)
+    };
+    static "getProxyClass" "(Ljava/lang/ClassLoader;[Ljava/lang/Class;)Ljava/lang/Class;" => |ev, _, _, _, args| {
+        let class = ev.proxy_class_for(&arg(args, 1))?;
+        Ok(Some(EvalValue::Class(class)))
+    };
+    static "isProxyClass" "(Ljava/lang/Class;)Z" => |ev, _, _, _, args| {
+        ev.charge(1)?;
+        let class = ev.class_descriptor(args, 0)?;
+        ret_bool(ev.proxy_interfaces(&class).is_some())
+    };
+    static "getInvocationHandler" "(Ljava/lang/Object;)Ljava/lang/reflect/InvocationHandler;" => |ev, _, _, _, args| {
+        ev.charge(1)?;
+        let proxy = arg(args, 0);
+        ev.object_id_or_class(&proxy)?;
+        match ev.proxy_handler(&proxy) {
+            Some(handler) => Ok(Some(handler)),
+            None => ev.throw_java(IAE, Some("not a proxy instance")),
+        }
+    };
+}
+
 pub static ALL_CLASSES: &[&ClassDef] = &[
     &LOCALE,
     &ENUM,
@@ -1042,4 +1069,5 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &ATOMIC_REFERENCE_FIELD_UPDATER,
     &ATOMIC_INTEGER_FIELD_UPDATER,
     &ATOMIC_LONG_FIELD_UPDATER,
+    &PROXY,
 ];

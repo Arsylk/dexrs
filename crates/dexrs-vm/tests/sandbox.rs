@@ -18099,3 +18099,251 @@ fn configuration_context_keeps_its_own_locale() {
     })
     .expect("smali test ran");
 }
+
+const GREETER_SMALI: &str = r".class public interface abstract Ltest/Greeter;
+.super Ljava/lang/Object;
+.implements Ljava/util/concurrent/Callable;
+
+.method public abstract greet(Ljava/lang/String;J)I
+.end method
+
+.method public abstract quiet()V
+.end method
+";
+
+const PROXY_HANDLER_SMALI: &str = r#".class public Ltest/ProxyHandler;
+.super Ljava/lang/Object;
+.implements Ljava/lang/reflect/InvocationHandler;
+
+.field static final log:Ljava/lang/StringBuilder;
+.field static result:Ljava/lang/Object;
+
+.method static constructor <clinit>()V
+    .registers 1
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    sput-object v0, Ltest/ProxyHandler;->log:Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+# Logs the class of the proxy, the method and the arguments, then throws or returns `result`.
+.method public invoke(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;
+    .registers 7
+    sget-object v0, Ltest/ProxyHandler;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v1
+    invoke-virtual {v1}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, " "
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p2}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-static {p3}, Ljava/util/Arrays;->toString([Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, "\n"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    sget-object v0, Ltest/ProxyHandler;->result:Ljava/lang/Object;
+    instance-of v1, v0, Ljava/lang/Throwable;
+    if-eqz v1, :return
+    check-cast v0, Ljava/lang/Throwable;
+    throw v0
+    :return
+    return-object v0
+.end method
+"#;
+
+const PROXY_USE_SMALI: &str = r#".class public Ltest/ProxyUse;
+.super Ljava/lang/Object;
+
+.method static line(Ljava/lang/Object;)V
+    .registers 3
+    sget-object v0, Ltest/ProxyHandler;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v1, "\n"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method static line(I)V
+    .registers 2
+    invoke-static {p0}, Ljava/lang/String;->valueOf(I)Ljava/lang/String;
+    move-result-object v0
+    invoke-static {v0}, Ltest/ProxyUse;->line(Ljava/lang/Object;)V
+    return-void
+.end method
+
+# Calls `greet` with `result`, and appends what it returns or throws.
+.method static greet(Ltest/Greeter;Ljava/lang/Object;)V
+    .registers 6
+    sput-object p1, Ltest/ProxyHandler;->result:Ljava/lang/Object;
+    :try
+    const-string v0, "bob"
+    const-wide/16 v1, 0x5
+    invoke-interface {p0, v0, v1, v2}, Ltest/Greeter;->greet(Ljava/lang/String;J)I
+    move-result v0
+    invoke-static {v0}, Ltest/ProxyUse;->line(I)V
+    :end
+    .catch Ljava/lang/Throwable; {:try .. :end} :thrown
+    return-void
+    :thrown
+    move-exception v0
+    invoke-static {v0}, Ltest/ProxyUse;->line(Ljava/lang/Object;)V
+    invoke-virtual {v0}, Ljava/lang/Throwable;->getCause()Ljava/lang/Throwable;
+    move-result-object v0
+    invoke-static {v0}, Ltest/ProxyUse;->line(Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method static proxy([Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;
+    .registers 3
+    const-class v0, Ltest/Greeter;
+    invoke-virtual {v0}, Ljava/lang/Class;->getClassLoader()Ljava/lang/ClassLoader;
+    move-result-object v0
+    invoke-static {v0, p0, p1}, Ljava/lang/reflect/Proxy;->newProxyInstance(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 8
+    new-instance v0, Ltest/ProxyHandler;
+    invoke-direct {v0}, Ltest/ProxyHandler;-><init>()V
+    const/4 v1, 0x1
+    new-array v2, v1, [Ljava/lang/Class;
+    const-class v3, Ltest/Greeter;
+    const/4 v4, 0x0
+    aput-object v3, v2, v4
+    invoke-static {v2, v0}, Ltest/ProxyUse;->proxy([Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;
+    move-result-object v5
+    check-cast v5, Ltest/Greeter;
+
+    # An int, a short that widens, a String, null, and exceptions.
+    const/4 v3, 0x7
+    invoke-static {v3}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v3
+    invoke-static {v5, v3}, Ltest/ProxyUse;->greet(Ltest/Greeter;Ljava/lang/Object;)V
+    const/16 v3, -0x8
+    invoke-static {v3}, Ljava/lang/Short;->valueOf(S)Ljava/lang/Short;
+    move-result-object v3
+    invoke-static {v5, v3}, Ltest/ProxyUse;->greet(Ltest/Greeter;Ljava/lang/Object;)V
+    const-string v3, "text"
+    invoke-static {v5, v3}, Ltest/ProxyUse;->greet(Ltest/Greeter;Ljava/lang/Object;)V
+    const/4 v3, 0x0
+    invoke-static {v5, v3}, Ltest/ProxyUse;->greet(Ltest/Greeter;Ljava/lang/Object;)V
+    new-instance v3, Ljava/lang/IllegalStateException;
+    const-string v6, "own"
+    invoke-direct {v3, v6}, Ljava/lang/IllegalStateException;-><init>(Ljava/lang/String;)V
+    invoke-static {v5, v3}, Ltest/ProxyUse;->greet(Ltest/Greeter;Ljava/lang/Object;)V
+    new-instance v3, Ljava/io/IOException;
+    invoke-direct {v3, v6}, Ljava/io/IOException;-><init>(Ljava/lang/String;)V
+    invoke-static {v5, v3}, Ltest/ProxyUse;->greet(Ltest/Greeter;Ljava/lang/Object;)V
+
+    # `Callable.call` declares `Exception`.
+    :try
+    invoke-interface {v5}, Ltest/Greeter;->call()Ljava/lang/Object;
+    :end
+    .catch Ljava/io/IOException; {:try .. :end} :declared
+    goto :after
+    :declared
+    move-exception v3
+    invoke-static {v3}, Ltest/ProxyUse;->line(Ljava/lang/Object;)V
+    :after
+
+    # The members of `Object`, called by the app and by the framework.
+    sput-object v6, Ltest/ProxyHandler;->result:Ljava/lang/Object;
+    invoke-interface {v5}, Ltest/Greeter;->quiet()V
+    invoke-static {v5}, Ltest/ProxyUse;->line(Ljava/lang/Object;)V
+    sget-object v3, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;
+    sput-object v3, Ltest/ProxyHandler;->result:Ljava/lang/Object;
+    invoke-virtual {v5, v6}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v3
+    invoke-static {v3}, Ltest/ProxyUse;->line(I)V
+
+    # The class: one for each list of interfaces.
+    invoke-static {v5}, Ljava/lang/reflect/Proxy;->getInvocationHandler(Ljava/lang/Object;)Ljava/lang/reflect/InvocationHandler;
+    move-result-object v3
+    if-ne v3, v0, :bad
+    invoke-static {v2, v0}, Ltest/ProxyUse;->proxy([Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;
+    move-result-object v3
+    invoke-virtual {v3}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v3
+    invoke-virtual {v5}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v6
+    if-ne v3, v6, :bad
+    invoke-static {v3}, Ljava/lang/reflect/Proxy;->isProxyClass(Ljava/lang/Class;)Z
+    move-result v6
+    if-eqz v6, :bad
+    invoke-virtual {v3}, Ljava/lang/Class;->getInterfaces()[Ljava/lang/Class;
+    move-result-object v6
+    invoke-static {v6}, Ljava/util/Arrays;->toString([Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v6
+    invoke-static {v6}, Ltest/ProxyUse;->line(Ljava/lang/Object;)V
+    instance-of v6, v5, Ljava/util/concurrent/Callable;
+    if-eqz v6, :bad
+    instance-of v6, v5, Ljava/lang/Runnable;
+    if-nez v6, :bad
+    const-class v6, Ltest/ProxyUse;
+    aput-object v6, v2, v4
+    :class
+    invoke-static {v2, v0}, Ltest/ProxyUse;->proxy([Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;
+    :class_end
+    .catch Ljava/lang/IllegalArgumentException; {:class .. :class_end} :no_interface
+    :bad
+    const-string v0, "bad"
+    return-object v0
+    :no_interface
+    move-exception v6
+    invoke-static {v6}, Ltest/ProxyUse;->line(Ljava/lang/Object;)V
+    sget-object v0, Ltest/ProxyHandler;->log:Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn a_proxy_hands_its_calls_to_the_handler() {
+    let sources = [
+        ("Greeter.smali", GREETER_SMALI),
+        ("ProxyHandler.smali", PROXY_HANDLER_SMALI),
+        ("ProxyUse.smali", PROXY_USE_SMALI),
+    ];
+    let text = run_texts("Ltest/ProxyUse;", &sources);
+    let greet = "$Proxy0 public abstract int test.Greeter.greet(java.lang.String,long) [bob, 5]";
+    let expected = [
+        greet,
+        "7",
+        greet,
+        "-8",
+        greet,
+        "java.lang.ClassCastException: Couldn't convert result of type java.lang.String to int",
+        "null",
+        greet,
+        "java.lang.NullPointerException: Expected to unbox a 'int' primitive type but was returned null",
+        "null",
+        greet,
+        "java.lang.IllegalStateException: own",
+        "null",
+        greet,
+        "java.lang.reflect.UndeclaredThrowableException",
+        "java.io.IOException: own",
+        "$Proxy0 public abstract java.lang.Object java.util.concurrent.Callable.call() null",
+        "java.io.IOException: own",
+        "$Proxy0 public abstract void test.Greeter.quiet() null",
+        "$Proxy0 public java.lang.String java.lang.Object.toString() null",
+        "own",
+        "$Proxy0 public boolean java.lang.Object.equals(java.lang.Object) [own]",
+        "1",
+        "[interface test.Greeter]",
+        "java.lang.IllegalArgumentException: test.ProxyUse is not an interface",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+}

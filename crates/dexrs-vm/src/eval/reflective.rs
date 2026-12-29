@@ -91,7 +91,7 @@ fn box_bits(v: &EvalValue, desc: &str) -> Option<(BoxKind, i64)> {
     clippy::cast_precision_loss,
     reason = "JLS §5.1.2's widening to float and double rounds to nearest, as Rust's casts do"
 )]
-fn unbox_to(kind: BoxKind, bits: i64, want: &str, exact: bool) -> Option<EvalValue> {
+pub(super) fn unbox_to(kind: BoxKind, bits: i64, want: &str, exact: bool) -> Option<EvalValue> {
     let from = kind.prim();
     if from == want {
         return Some(match kind {
@@ -2399,6 +2399,9 @@ impl Evaluator<'_, '_> {
                 None => refuse(Reason::Reflection, "superclass of an unknown class"),
             };
         }
+        if self.proxy_interfaces(class).is_some() {
+            return Ok(class_of("Ljava/lang/reflect/Proxy;"));
+        }
         // A class the class set does not list, such as a hidden one.
         match crate::registry::registry().get(class) {
             Some(def) => Ok(def.superclass.map_or(EvalValue::Null, class_of)),
@@ -2417,6 +2420,9 @@ impl Evaluator<'_, '_> {
             return Ok(["Ljava/lang/Cloneable;", "Ljava/io/Serializable;"]
                 .map(class_of)
                 .to_vec());
+        }
+        if let Some(list) = self.proxy_interfaces(class) {
+            return Ok(list.iter().map(|i| class_of(i)).collect());
         }
         let p = self.cx.program;
         // The registry mixes other supertypes in, so it cannot tell the interfaces.

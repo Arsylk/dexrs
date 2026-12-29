@@ -1641,6 +1641,9 @@ impl<'a> Evaluator<'a, '_> {
         if class == t || jdk::is_jdk_supertype(class, t) {
             return Ok(true);
         }
+        if let Some(res) = self.proxy_subtype(class, t) {
+            return res;
+        }
         let s = self.cx.program.symbols();
         if self.is_sandbox() {
             if let (Some(a), Some(b)) = (s.lookup_type(class), s.lookup_type(t)) {
@@ -1693,6 +1696,9 @@ impl<'a> Evaluator<'a, '_> {
         }
         if self.env_is_subtype(sub, sup) {
             return Ok(true);
+        }
+        if let Some(res) = self.proxy_subtype(sub, sup) {
+            return res;
         }
         // Between two classes the registry models, its hierarchy is complete.
         let registry = crate::registry::registry();
