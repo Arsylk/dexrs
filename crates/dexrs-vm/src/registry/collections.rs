@@ -195,22 +195,33 @@ impl Evaluator<'_, '_> {
         self.java_call(&copy, name, desc, args.get(1..).unwrap_or(&[]))
     }
 
-    /// The handle of collection `v` with any unmodifiable wrappers taken off.
-    fn coll_of(&mut self, v: &EvalValue) -> EvalResult<Option<NativeHandle>> {
+    /// Collection `v` with any unmodifiable wrappers taken off.
+    fn unwrapped(&mut self, v: &EvalValue) -> EvalResult<EvalValue> {
         self.object_id(v)?;
-        let Some(h) = self.native_of::<Coll>(v) else {
-            return Ok(None);
-        };
-        match kind(&h)? {
-            Kind::Fixed(inner) => self.nested(|ev| ev.coll_of(&inner)),
-            _ => Ok(Some(h)),
+        let mut v = v.clone();
+        while let Some(h) = self.native_of::<Coll>(&v) {
+            let Kind::Fixed(inner) = kind(&h)? else {
+                break;
+            };
+            self.charge(1)?;
+            v = inner;
         }
+        Ok(v)
+    }
+
+    /// The handle of the [`unwrapped`](Self::unwrapped) `v`, `None` for a program's own
+    /// collection. A member asked of that one goes to the unwrapped value: the wrapper would
+    /// ask itself.
+    fn coll_of(&mut self, v: &EvalValue) -> EvalResult<Option<NativeHandle>> {
+        let v = self.unwrapped(v)?;
+        Ok(self.native_of::<Coll>(&v))
     }
 
     /// The elements of any `Collection` (or `Iterable`), in iteration order.
     pub(crate) fn coll_items(&mut self, v: &EvalValue) -> EvalResult<Vec<EvalValue>> {
         let Some(h) = self.coll_of(v)? else {
-            return self.iterate(v);
+            let own = self.unwrapped(v)?;
+            return self.iterate(&own);
         };
         let items = match kind(&h)? {
             Kind::List(_) => with::<Coll, _>(&h, |c| match &c.kind {
@@ -271,7 +282,8 @@ impl Evaluator<'_, '_> {
     /// The number of elements of `v`.
     pub(crate) fn coll_len(&mut self, v: &EvalValue) -> EvalResult<usize> {
         let Some(h) = self.coll_of(v)? else {
-            return Ok(self.java_call_int(v, "size", "()I", &[])?.max(0) as usize);
+            let own = self.unwrapped(v)?;
+            return Ok(self.java_call_int(&own, "size", "()I", &[])?.max(0) as usize);
         };
         match kind(&h)? {
             Kind::List(_) | Kind::Heap(..) | Kind::Frozen(_) => {
@@ -321,9 +333,10 @@ impl Evaluator<'_, '_> {
     /// Element `i` of list `v`, whose length the caller checked.
     fn list_at(&mut self, v: &EvalValue, i: usize) -> EvalResult<EvalValue> {
         let Some(h) = self.coll_of(v)? else {
+            let own = self.unwrapped(v)?;
             let i = EvalValue::I32(i as i32);
             return Ok(self
-                .java_call(v, "get", "(I)Ljava/lang/Object;", &[i])?
+                .java_call(&own, "get", "(I)Ljava/lang/Object;", &[i])?
                 .unwrap_or(EvalValue::Null));
         };
         match kind(&h)? {
@@ -482,21 +495,16 @@ impl Evaluator<'_, '_> {
     }
 
     pub(crate) fn coll_contains(&mut self, v: &EvalValue, x: &EvalValue) -> EvalResult<bool> {
-        match self.coll_of(v)? {
-            Some(h) => match kind(&h)? {
-                Kind::Set { map: m, .. } => {
-                    let m = self.map_of(&m)?;
-                    Ok(self.map_find(&m, x)?.is_some())
-                }
-                _ => Ok(self.coll_position(v, x)?.is_some()),
-            },
-            None => Ok(self.java_call_int(
-                v,
-                "contains",
-                "(Ljava/lang/Object;)Z",
-                std::slice::from_ref(x),
-            )? != 0),
+        let Some(h) = self.coll_of(v)? else {
+            let own = self.unwrapped(v)?;
+            let desc = "(Ljava/lang/Object;)Z";
+            return Ok(self.java_call_int(&own, "contains", desc, std::slice::from_ref(x))? != 0);
+        };
+        if let Kind::Set { map: m, .. } = kind(&h)? {
+            let m = self.map_of(&m)?;
+            return Ok(self.map_find(&m, x)?.is_some());
         }
+        Ok(self.coll_position(v, x)?.is_some())
     }
 
     /// Removes the element at `i` of the iteration order.
@@ -888,7 +896,24 @@ fn coll_object(
     }
     ev.charge(1)?;
     let this = EvalValue::Ref(id);
-    let target = ev.coll_of(&this)?.unwrap_or_else(|| std::rc::Rc::clone(h));
+    let own = ev.unwrapped(&this)?;
+    let Some(target) = ev.native_of::<Coll>(&own) else {
+        // The wrapper of a program's own collection asks it, except that
+        // `unmodifiableCollection` keeps the `equals` and `hashCode` of `Object`.
+        let same = arg(args, 1) == this;
+        let class = with::<Coll, _>(h, |c| c.class)?;
+        return if name != "toString" && class == "Ljava/util/Collections$UnmodifiableCollection;" {
+            if name == "hashCode" {
+                ret_int(crate::android_sandbox::sandbox_identity_hash(id))
+            } else {
+                ret_bool(same)
+            }
+        } else if name == "equals" && same {
+            ret_bool(true)
+        } else {
+            ev.java_call(&own, name, desc, args.get(1..).unwrap_or(&[]))
+        };
+    };
     let (list, set) = (is_list(&target)?, is_set(&target)?);
     if name == "toString" {
         let items = ev.coll_items(&this)?;
@@ -2081,6 +2106,22 @@ class! {
 // Collections, Arrays, List
 // ---------------------------------------------------------------------------
 
+/// `EMPTY_LIST` and its siblings, which `emptyList()` and the others return.
+fn empty(ev: &mut Evaluator<'_, '_>, _: &str, name: &str, _: &str) -> EvalResult<EvalValue> {
+    match name {
+        "EMPTY_MAP" | "emptyMap" => ev.singleton("empty:map", super::maps::empty_map),
+        "EMPTY_SET" | "emptySet" => ev.singleton("empty:set", |ev| {
+            ev.new_coll("Ljava/util/Collections$EmptySet;", Kind::Frozen(Vec::new()))
+        }),
+        _ => ev.singleton("empty:list", |ev| {
+            ev.new_coll(
+                "Ljava/util/Collections$EmptyList;",
+                Kind::Frozen(Vec::new()),
+            )
+        }),
+    }
+}
+
 fn constant(
     ev: &mut Evaluator<'_, '_>,
     _: &str,
@@ -2090,12 +2131,10 @@ fn constant(
 ) -> Handled {
     ev.charge(1)?;
     let (class, items) = match name {
-        "emptyMap" => return super::maps::empty_map(ev).map(Some),
+        "emptyMap" | "emptyList" | "emptySet" => return empty(ev, "", name, "").map(Some),
         "singletonMap" => {
             return super::maps::singleton_map(ev, arg(args, 0), arg(args, 1)).map(Some);
         }
-        "emptyList" => ("Ljava/util/Collections$EmptyList;", Vec::new()),
-        "emptySet" => ("Ljava/util/Collections$EmptySet;", Vec::new()),
         "emptyIterator" | "emptyEnumeration" => {
             return ev.new_enumeration(Vec::new()).map(Some);
         }
@@ -2270,6 +2309,9 @@ fn algorithm(
 
 class! {
     COLLECTIONS = "Ljava/util/Collections;" extends "Ljava/lang/Object;" implements [];
+    sget "EMPTY_LIST" "Ljava/util/List;" => empty;
+    sget "EMPTY_SET" "Ljava/util/Set;" => empty;
+    sget "EMPTY_MAP" "Ljava/util/Map;" => empty;
     static "emptyList" "()Ljava/util/List;" => constant;
     static "emptyMap" "()Ljava/util/Map;" => constant;
     static "emptySet" "()Ljava/util/Set;" => constant;

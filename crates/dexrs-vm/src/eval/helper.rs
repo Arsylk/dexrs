@@ -159,6 +159,37 @@ fn locale_field(tag: &str) -> Option<&'static str> {
     })
 }
 
+/// The recipe of the modelled `Locale` with tag `tag`: a constant, or the constructor with
+/// language and country. `None` for the languages whose old and new codes the constructor
+/// exchanges differently by Java version.
+pub(crate) fn locale_recipe(tag: &str) -> Option<WireValue> {
+    const LOCALE: &str = "Ljava/util/Locale;";
+    let step = if let Some(field) = locale_field(tag) {
+        BuildStep {
+            member: MemberRef::new(LOCALE, field, LOCALE),
+            args: Vec::new(),
+        }
+    } else {
+        let (language, country) = tag.split_once('_').unwrap_or((tag, ""));
+        if !matches!(language.len(), 2 | 3)
+            || !language.bytes().all(|b| b.is_ascii_lowercase())
+            || !country.bytes().all(|b| b.is_ascii_alphanumeric())
+            || matches!(language, "he" | "iw" | "id" | "in" | "yi" | "ji")
+        {
+            return None;
+        }
+        let desc = "(Ljava/lang/String;Ljava/lang/String;)V";
+        BuildStep {
+            member: MemberRef::new(LOCALE, "<init>", desc),
+            args: vec![WireValue::string(language), WireValue::string(country)],
+        }
+    };
+    Some(WireValue::Object {
+        ty: LOCALE.into(),
+        build: vec![step],
+    })
+}
+
 impl<'a> Evaluator<'a, '_> {
     /// Sets the JVM helper the evaluation calls (`StageCx::jdk`, `docs/DEOBF.md` §3.4);
     /// `None` (the default) refuses every helper call with [`Reason::HelperAbsent`].
@@ -518,15 +549,7 @@ impl<'a> Evaluator<'a, '_> {
                 build: build.clone(),
             }),
             Some(Obj::Locale(tag)) => {
-                let field = locale_field(tag)
-                    .ok_or(Refusal::new(Reason::Unmodelled, "Locale for the helper"))?;
-                Ok(WireValue::Object {
-                    ty: "Ljava/util/Locale;".into(),
-                    build: vec![BuildStep {
-                        member: MemberRef::new("Ljava/util/Locale;", field, "Ljava/util/Locale;"),
-                        args: Vec::new(),
-                    }],
-                })
+                locale_recipe(tag).ok_or(Refusal::new(Reason::Unmodelled, "Locale for the helper"))
             }
             Some(Obj::Boxed(k, bits)) => Ok(crate::value::box_value(*k, *bits)),
             _ => refuse(Reason::Unrepresentable, "object for the helper"),
@@ -649,5 +672,11 @@ mod tests {
         assert!(!resets_input("Ljavax/crypto/Cipher;", "doFinal"));
         assert_eq!(locale_field("en_US"), Some("US"));
         assert_eq!(locale_field("tr"), None);
+        let Some(WireValue::Object { build, .. }) = locale_recipe("pl_PL") else {
+            panic!("no recipe");
+        };
+        let parts = [WireValue::string("pl"), WireValue::string("PL")];
+        assert_eq!(build.first().map(|s| &s.args[..]), Some(&parts[..]));
+        assert!(locale_recipe("he_IL").is_none());
     }
 }

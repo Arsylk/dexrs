@@ -1,6 +1,6 @@
 //! `java.lang` and `java.util` classes whose state is small: `Locale`, `Enum` (with
-//! `java.math.RoundingMode`), `Currency`, `ThreadLocal`, `StackTraceElement`, `Character`,
-//! `TimeUnit` and the atomic field updaters.
+//! `java.math.RoundingMode`), `Currency`, `Collator`, `ThreadLocal`, `StackTraceElement`,
+//! `Character`, `TimeUnit` and the atomic field updaters.
 
 use std::rc::Rc;
 
@@ -525,6 +525,121 @@ class! {
 }
 
 // ---------------------------------------------------------------------------
+// Collator
+// ---------------------------------------------------------------------------
+
+/// A `Collator` of `Collator.getInstance`: whether its locale sorts ASCII as the root does,
+/// and its strength.
+#[derive(Debug)]
+pub struct Collator {
+    plain: bool,
+    strength: i32,
+}
+
+native_object!(Collator, _s => "Ljava/text/RuleBasedCollator;");
+
+/// Languages whose CLDR collation leaves ASCII letters and digits in the root's order.
+const PLAIN_COLLATION: [&str; 9] = ["", "de", "en", "es", "fr", "it", "nl", "pl", "pt"];
+
+fn new_collator(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    _: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let locale = if desc.starts_with("()") {
+        ev.default_locale()?.unwrap_or(EvalValue::Null)
+    } else {
+        arg(args, 0)
+    };
+    if locale.is_null() {
+        return ev.throw_java(NPE, Some("locale == null"));
+    }
+    let plain = match ev.native_of::<Locale>(&locale) {
+        Some(l) => with::<Locale, _>(&l, |l| PLAIN_COLLATION.contains(&l.language.as_str()))?,
+        None => false,
+    };
+    // `TERTIARY`, ICU's default.
+    let state = Collator { plain, strength: 2 };
+    ev.alloc_native(make_native(state)).map(Some)
+}
+
+/// `compare` and `equals(String, String)`. The model knows spaces, ASCII digits and ASCII
+/// letters, in this order, and refuses other text.
+fn collate(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let (plain, strength) = with::<Collator, _>(h, |c| (c.plain, c.strength))?;
+    let (a, b) = (arg(args, 1), arg(args, 2));
+    if a.is_null() || b.is_null() {
+        return ev.throw_java(NPE, None);
+    }
+    let a = ev.read_str_req(&a, "Collator.compare(null, _)")?;
+    let b = ev.read_str_req(&b, "Collator.compare(_, null)")?;
+    ev.charge((a.len() + b.len()) as u64 / 16)?;
+    let known = |s: &str| s.bytes().all(|c| c == b' ' || c.is_ascii_alphanumeric());
+    if !(plain && known(&a) && known(&b)) {
+        return refuse(Reason::Unmodelled, "Collator order of this text");
+    }
+    // Letters first without their case; from `TERTIARY` on, lower case before upper case.
+    let base = |s: &str| s.to_ascii_lowercase();
+    let mut order = base(&a).cmp(&base(&b));
+    if strength >= 2 {
+        order = order.then_with(|| b.cmp(&a));
+    }
+    if name == "equals" {
+        return ret_bool(order.is_eq());
+    }
+    ret_int(order as i32)
+}
+
+class! {
+    COLLATOR = "Ljava/text/Collator;" extends "Ljava/lang/Object;"
+        implements ["Ljava/util/Comparator;", "Ljava/lang/Cloneable;"];
+    static "getInstance" "()Ljava/text/Collator;" => new_collator;
+    static "getInstance" "(Ljava/util/Locale;)Ljava/text/Collator;" => new_collator;
+    fn "getStrength" "()I" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        ret_int(with::<Collator, _>(h, |c| c.strength)?)
+    };
+    fn "setStrength" "(I)V" => |ev, _, h, _, _, args| {
+        ev.charge(1)?;
+        let strength = int(args, 1)?;
+        if !(0..=3).contains(&strength) {
+            let message = format!("illegal strength value {strength}");
+            return ev.throw_java(IAE, Some(&message));
+        }
+        with::<Collator, _>(h, |c| c.strength = strength)?;
+        void()
+    };
+    fn "compare" "(Ljava/lang/String;Ljava/lang/String;)I" => collate;
+    fn "compare" "(Ljava/lang/Object;Ljava/lang/Object;)I" => collate;
+    fn "equals" "(Ljava/lang/String;Ljava/lang/String;)Z" => collate;
+    // By the rules and settings of ICU's collator.
+    fn "equals" "(Ljava/lang/Object;)Z" => |ev, id, _, _, _, args| {
+        ev.charge(1)?;
+        let other = arg(args, 1);
+        if ev.native_of::<Collator>(&other).is_some() && other != EvalValue::Ref(id) {
+            return refuse(Reason::Unmodelled, "Collator.equals");
+        }
+        ret_bool(other == EvalValue::Ref(id))
+    };
+    fn "hashCode" "()I" => |_, _, _, _, _, _| refuse(Reason::Unmodelled, "Collator.hashCode");
+}
+
+class! {
+    RULE_BASED_COLLATOR = "Ljava/text/RuleBasedCollator;" extends "Ljava/text/Collator;" implements [];
+}
+
+// ---------------------------------------------------------------------------
 // ThreadLocal
 // ---------------------------------------------------------------------------
 
@@ -912,6 +1027,8 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &ENUM,
     &ROUNDING_MODE,
     &CURRENCY,
+    &COLLATOR,
+    &RULE_BASED_COLLATOR,
     &THREAD_LOCAL,
     &INHERITABLE_THREAD_LOCAL,
     &STACK_TRACE_ELEMENT,

@@ -801,6 +801,7 @@ struct DirApkContext<'a> {
     version_code: Option<i64>,
     version_name: Option<String>,
     min_sdk: Option<u32>,
+    icon: Option<u32>,
     extract_native_libs: Option<bool>,
     components: Vec<dexrs_plugin::EvalManifestComponent>,
     meta_data: Vec<(String, dexrs_plugin::EvalMetaValue)>,
@@ -830,6 +831,7 @@ impl<'a> DirApkContext<'a> {
                 .and_then(|m| m.version_name.as_deref())
                 .map(str::to_owned);
             let min_sdk = manifest.as_ref().and_then(|m| m.min_sdk);
+            let icon = manifest.as_ref().and_then(|m| m.icon);
             let extract_native_libs = manifest.as_ref().and_then(|m| m.extract_native_libs);
             let resources =
                 read_dir_bounded_file(dir, "resources.arsc", dexrs_server::MAX_ARSC_BYTES as u64)
@@ -846,6 +848,7 @@ impl<'a> DirApkContext<'a> {
                 version_code,
                 version_name,
                 min_sdk,
+                icon,
                 extract_native_libs,
                 components: manifest
                     .as_ref()
@@ -863,6 +866,7 @@ impl<'a> DirApkContext<'a> {
                 version_code: None,
                 version_name: None,
                 min_sdk: None,
+                icon: None,
                 extract_native_libs: None,
                 components: Vec::new(),
                 meta_data: Vec::new(),
@@ -940,6 +944,10 @@ impl dexrs_plugin::EvalApkContext for DirApkContext<'_> {
 
     fn application_meta_data(&self) -> Vec<(String, dexrs_plugin::EvalMetaValue)> {
         self.meta_data.clone()
+    }
+
+    fn application_icon(&self) -> Option<u32> {
+        self.icon
     }
 
     fn extract_native_libs(&self) -> Option<bool> {
@@ -1183,6 +1191,13 @@ impl dexrs_plugin::EvalApkContext for CliApkContext<'_> {
         }
     }
 
+    fn application_icon(&self) -> Option<u32> {
+        match self {
+            Self::File(c) => c.application_icon(),
+            Self::Dir(c) => c.application_icon(),
+        }
+    }
+
     fn extract_native_libs(&self) -> Option<bool> {
         match self {
             Self::File(c) => c.extract_native_libs(),
@@ -1278,6 +1293,7 @@ pub struct ArtifactApkContext<'a> {
     version_code: Option<i64>,
     version_name: Option<String>,
     min_sdk: Option<u32>,
+    icon: Option<u32>,
     extract_native_libs: Option<bool>,
     components: Vec<dexrs_plugin::EvalManifestComponent>,
     meta_data: Vec<(String, dexrs_plugin::EvalMetaValue)>,
@@ -1304,6 +1320,7 @@ impl<'a> ArtifactApkContext<'a> {
                 .and_then(|m| m.version_name.as_deref())
                 .map(str::to_owned);
             let min_sdk = manifest.as_ref().and_then(|m| m.min_sdk);
+            let icon = manifest.as_ref().and_then(|m| m.icon);
             let extract_native_libs = manifest.as_ref().and_then(|m| m.extract_native_libs);
             let resources = dexrs_server::parse_resources_from_artifact(artifact)
                 .and_then(std::result::Result::ok);
@@ -1313,6 +1330,7 @@ impl<'a> ArtifactApkContext<'a> {
                 version_code,
                 version_name,
                 min_sdk,
+                icon,
                 extract_native_libs,
                 components: manifest
                     .as_ref()
@@ -1330,6 +1348,7 @@ impl<'a> ArtifactApkContext<'a> {
                 version_code: None,
                 version_name: None,
                 min_sdk: None,
+                icon: None,
                 extract_native_libs: None,
                 components: Vec::new(),
                 meta_data: Vec::new(),
@@ -1428,6 +1447,10 @@ impl dexrs_plugin::EvalApkContext for ArtifactApkContext<'_> {
 
     fn application_meta_data(&self) -> Vec<(String, dexrs_plugin::EvalMetaValue)> {
         self.meta_data.clone()
+    }
+
+    fn application_icon(&self) -> Option<u32> {
+        self.icon
     }
 
     fn extract_native_libs(&self) -> Option<bool> {

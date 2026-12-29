@@ -852,6 +852,11 @@ pub trait EvalApkContext: Send + Sync {
         Vec::new()
     }
 
+    /// The resource of the manifest's `<application android:icon>`, if it names one.
+    fn application_icon(&self) -> Option<u32> {
+        None
+    }
+
     /// Reads a raw resource (e.g. `res/raw/*`) by its 32-bit Android resource ID, bounded to a
     /// safe maximum size.
     fn raw_resource(&self, _res_id: u32) -> Option<Vec<u8>> {

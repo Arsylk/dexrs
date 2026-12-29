@@ -414,7 +414,7 @@ pub(crate) fn resolve_packer_framework_field_sig(
         ("Landroid/content/pm/ApplicationInfo;", "splitSourceDirs") => {
             ("[Ljava/lang/String;", false)
         }
-        ("Landroid/content/pm/ApplicationInfo;", "uid" | "flags" | "targetSdkVersion") => {
+        ("Landroid/content/pm/ApplicationInfo;", "uid" | "flags" | "icon" | "targetSdkVersion") => {
             ("I", false)
         }
         // DisplayMetrics
@@ -1442,6 +1442,7 @@ impl Evaluator<'_, '_> {
                 name,
                 "className"
                     | "flags"
+                    | "icon"
                     | "metaData"
                     | "splitSourceDirs"
                     | "uid"

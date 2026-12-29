@@ -47,7 +47,7 @@ All existing `JdkOracle` (Protocol v1) types remain unchanged. `dexrs-plugin` ad
    - `JdkSession`: `open_session()`, `call(session, &SessionCall)`, `close_session(session)`.
 2. **Server-neutral evaluation bridge (`EvalService`)**:
    - `EvalRequest { method, args, mocks, max_fuel, max_depth, use_jdk_helper, trace_calls, caller }` (`max_depth` bounded by `MAX_EVAL_DEPTH = 64` / `dexrs_vm::MAX_SANDBOX_DEPTH = 64`).
-   - `EvalApkContext` trait methods: `package_name(&self) -> Option<&str>`, `version_code(&self) -> Option<i64>`, `string_resource(&self, res_id: u32) -> Option<String>`, `resource_entry(&self, res_id: u32) -> Option<EvalResourceEntry>` (package, type, name and value of any resource, for `Resources.getResourceName`, `getBoolean`, `getInteger`), `read_asset(&self, path: &str) -> Option<Vec<u8>>`, `manifest_components(&self) -> Vec<EvalManifestComponent>` and `application_meta_data(&self) -> Vec<(String, EvalMetaValue)>` (what `PackageManager.getServiceInfo` and its siblings, and `ApplicationInfo.metaData`, answer from).
+   - `EvalApkContext` trait methods: `package_name(&self) -> Option<&str>`, `version_code(&self) -> Option<i64>`, `string_resource(&self, res_id: u32) -> Option<String>`, `resource_entry(&self, res_id: u32) -> Option<EvalResourceEntry>` (package, type, name and value of any resource, for `Resources.getResourceName`, `getBoolean`, `getInteger`), `read_asset(&self, path: &str) -> Option<Vec<u8>>`, `manifest_components(&self) -> Vec<EvalManifestComponent>`, `application_meta_data(&self) -> Vec<(String, EvalMetaValue)>` and `application_icon(&self) -> Option<u32>` (what `PackageManager.getServiceInfo` and its siblings, `ApplicationInfo.metaData` and `ApplicationInfo.icon` answer from).
    - `EvalResponse { status, value, threw_class, threw_message, stack_trace, refusal, trace, mutated_statics, fuel_used }`.
    - `EvalService::eval_method(program, lift, apk_ctx, &EvalRequest) -> EvalResponse`.
    - `dexrs-server::HookFactory::eval_service(&self) -> Option<&dyn EvalService>` (defaulting to `None`).
@@ -112,7 +112,7 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `concurrent`, `thread` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Message`, `Messenger` |
 | `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
 | `text`, `timezone` | `Date`, `SimpleDateFormat` (formatting only), `TimeZone` |
-| `throwable`, `lang`, `builtins`, `android` | exceptions, `Locale`, `Enum`, `RoundingMode`, `Currency`, `ThreadLocal`, `Character`, small classes, `File` and `DexPathList` factories |
+| `throwable`, `lang`, `builtins`, `android` | exceptions, `Locale`, `Enum`, `RoundingMode`, `Currency`, `Collator`, `ThreadLocal`, `Character`, small classes, `File` and `DexPathList` factories |
 
 Rules every model follows:
 

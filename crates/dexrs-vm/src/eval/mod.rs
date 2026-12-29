@@ -41,6 +41,7 @@ mod reflective;
 mod reflective_jvm;
 
 pub(crate) use dispatch::MethodNames;
+pub(crate) use helper::locale_recipe;
 pub use helper::{HELPER_CONSTRUCTED, P15_CONFIRMED};
 pub(crate) use interp::default_of as default_value_of;
 pub use outparam::OutParamOutcome;

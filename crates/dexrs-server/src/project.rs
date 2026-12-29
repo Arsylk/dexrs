@@ -12951,6 +12951,10 @@ impl EvalApkContext for ServerApkContext {
             .map_or_else(Vec::new, |m| m.meta_data.clone())
     }
 
+    fn application_icon(&self) -> Option<u32> {
+        self.manifest.as_ref().and_then(|m| m.icon)
+    }
+
     fn extract_native_libs(&self) -> Option<bool> {
         self.manifest.as_ref().and_then(|m| m.extract_native_libs)
     }

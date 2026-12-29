@@ -13592,6 +13592,56 @@ impl EvalApkContext for DiscoveryApk {
         };
         vec![service("com.acme.On", true), service("com.acme.Off", false)]
     }
+    fn application_icon(&self) -> Option<u32> {
+        Some(0x7f01_0002)
+    }
+}
+
+const ICON_SMALI: &str = r#".class public Ltest/Icon;
+.super Ljava/lang/Object;
+
+.method public static run(Landroid/content/Context;)Z
+    .registers 4
+    invoke-virtual {p0}, Landroid/content/Context;->getApplicationInfo()Landroid/content/pm/ApplicationInfo;
+    move-result-object v0
+    const-class v1, Landroid/content/pm/ApplicationInfo;
+    const-string v2, "icon"
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v1
+    invoke-virtual {v1, v0}, Ljava/lang/reflect/Field;->getInt(Ljava/lang/Object;)I
+    move-result v1
+    iget v0, v0, Landroid/content/pm/ApplicationInfo;->icon:I
+    const v2, 0x7f010002
+    if-ne v0, v1, :no
+    if-ne v0, v2, :no
+    const/4 v0, 0x1
+    return v0
+    :no
+    const/4 v0, 0x0
+    return v0
+.end method
+"#;
+
+#[test]
+fn application_icon_comes_from_the_manifest() {
+    with_smali(&[("Icon.smali", ICON_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, "Ltest/Icon;", "run", "(Landroid/content/Context;)Z");
+        let context = WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+        for (apk, expected) in [
+            (Some(&DiscoveryApk as &dyn EvalApkContext), true),
+            (None, false),
+        ] {
+            let mut sess = SandboxSession::new(p, &lift, None, apk, SandboxPolicy::default());
+            let rep = sess.call(&base_req(run, vec![context.clone()]));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(rep.response.value, Some(WireValue::Boolean(expected)));
+        }
+    })
+    .expect("smali test ran");
 }
 
 #[test]
@@ -14965,4 +15015,134 @@ const CURRENCY_SMALI: &str = r#".class public Ltest/Money;
 #[test]
 fn currencies_are_one_object_per_code() {
     assert_eq!(run_text("Ltest/Money;", CURRENCY_SMALI), "truePLNzłUSD$");
+}
+
+const OWN_LIST_SMALI: &str = r#".class public Ltest/Own;
+.super Ljava/util/AbstractList;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/util/AbstractList;-><init>()V
+    return-void
+.end method
+
+.method public size()I
+    .registers 2
+    const/4 v0, 0x1
+    return v0
+.end method
+
+.method public get(I)Ljava/lang/Object;
+    .registers 3
+    const-string v0, "x"
+    return-object v0
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 5
+    new-instance v0, Ltest/Own;
+    invoke-direct {v0}, Ltest/Own;-><init>()V
+    invoke-static {v0}, Ljava/util/Collections;->unmodifiableList(Ljava/util/List;)Ljava/util/List;
+    move-result-object v0
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-interface {v0}, Ljava/util/List;->size()I
+    move-result v2
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const/4 v2, 0x0
+    invoke-interface {v0, v2}, Ljava/util/List;->get(I)Ljava/lang/Object;
+    move-result-object v2
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-interface {v0, v2}, Ljava/util/List;->contains(Ljava/lang/Object;)Z
+    move-result v3
+    invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-static {v2}, Ljava/util/Collections;->singletonList(Ljava/lang/Object;)Ljava/util/List;
+    move-result-object v2
+    invoke-interface {v0, v2}, Ljava/util/List;->equals(Ljava/lang/Object;)Z
+    move-result v3
+    invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-interface {v0}, Ljava/util/List;->hashCode()I
+    move-result v3
+    invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-interface {v0}, Ljava/util/List;->iterator()Ljava/util/Iterator;
+    move-result-object v3
+    invoke-interface {v3}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+    move-result-object v3
+    invoke-virtual {v1, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    sget-object v2, Ljava/util/Collections;->EMPTY_SET:Ljava/util/Set;
+    invoke-static {}, Ljava/util/Collections;->emptySet()Ljava/util/Set;
+    move-result-object v3
+    if-ne v2, v3, :end
+    :try_start
+    invoke-interface {v0, v2}, Ljava/util/List;->add(Ljava/lang/Object;)Z
+    :try_end
+    .catch Ljava/lang/UnsupportedOperationException; {:try_start .. :try_end} :caught
+    goto :end
+    :caught
+    move-exception v0
+    const-string v0, "!"
+    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :end
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+/// The wrapper asked itself until the depth limit.
+#[test]
+fn unmodifiable_views_read_an_apps_own_collection() {
+    assert_eq!(run_text("Ltest/Own;", OWN_LIST_SMALI), "[x]1xtruetrue151x!");
+}
+
+const COLLATOR_SMALI: &str = r#".class public Ltest/Sort;
+.super Ljava/lang/Object;
+
+.method private static add(Ljava/lang/StringBuilder;Ljava/text/Collator;Ljava/lang/String;Ljava/lang/String;)V
+    .registers 5
+    invoke-virtual {p1, p2, p3}, Ljava/text/Collator;->compare(Ljava/lang/String;Ljava/lang/String;)I
+    move-result p1
+    invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run(Ljava/lang/String;)Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v1, Ljava/util/Locale;
+    const-string v2, "pl"
+    const-string v3, "PL"
+    invoke-direct {v1, v2, v3}, Ljava/util/Locale;-><init>(Ljava/lang/String;Ljava/lang/String;)V
+    invoke-static {v1}, Ljava/text/Collator;->getInstance(Ljava/util/Locale;)Ljava/text/Collator;
+    move-result-object v1
+    # Lower case first, but only where the letters are equal.
+    invoke-static {v0, v1, v2, v3}, Ltest/Sort;->add(Ljava/lang/StringBuilder;Ljava/text/Collator;Ljava/lang/String;Ljava/lang/String;)V
+    const-string v4, "Pk 1"
+    invoke-static {v0, v1, v2, v4}, Ltest/Sort;->add(Ljava/lang/StringBuilder;Ljava/text/Collator;Ljava/lang/String;Ljava/lang/String;)V
+    const/4 v4, 0x1
+    invoke-virtual {v1, v4}, Ljava/text/Collator;->setStrength(I)V
+    invoke-static {v0, v1, v2, v3}, Ltest/Sort;->add(Ljava/lang/StringBuilder;Ljava/text/Collator;Ljava/lang/String;Ljava/lang/String;)V
+    invoke-static {v0, v1, p0, v3}, Ltest/Sort;->add(Ljava/lang/StringBuilder;Ljava/text/Collator;Ljava/lang/String;Ljava/lang/String;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn collator_orders_ascii_and_refuses_the_rest() {
+    with_smali(&[("Sort.smali", COLLATOR_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let desc = "(Ljava/lang/String;)Ljava/lang/String;";
+        let run = find_method(p, "Ltest/Sort;", "run", desc);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let rep = sess.call(&base_req(run, vec![WireValue::string("p")]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), "-110-1");
+        let rep = sess.call(&base_req(run, vec![WireValue::string("ł")]));
+        assert_eq!(rep.response.status, EvalStatus::Refused, "{rep:?}");
+    })
+    .expect("smali test ran");
 }

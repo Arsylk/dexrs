@@ -436,6 +436,7 @@ fn build_full_manifest(encoding: PoolEncoding, strip_attr_names: bool) -> Vec<u8
     let a_port = b.add_res_attr(&attr_label("port", 18), ATTR_PORT);
     let a_path_prefix = b.add_res_attr(&attr_label("pathPrefix", 19), ATTR_PATH_PREFIX);
     let a_mime_type = b.add_res_attr(&attr_label("mimeType", 20), ATTR_MIME_TYPE);
+    let a_icon = b.add_res_attr(&attr_label("icon", 21), 0x0101_0002);
 
     // Non-resource strings (tag names, package attr, namespaces, values).
     let s_ns_prefix = b.add_str("android");
@@ -554,6 +555,7 @@ fn build_full_manifest(encoding: PoolEncoding, strip_attr_names: bool) -> Vec<u8
             attr_bool(s_ns_uri, a_allow_backup, false),
             attr_bool(s_ns_uri, a_cleartext, false),
             attr_ref(s_ns_uri, a_net_sec, 0x7f13_0001),
+            attr_ref(s_ns_uri, a_icon, 0x7f0d_0002),
             attr_bool(s_ns_uri, a_extract_native, true),
         ],
     );
@@ -685,6 +687,7 @@ fn assert_full_manifest(bytes: &[u8], expect_stripped_anomaly: bool) {
     assert_eq!(manifest.allow_backup, Some(false));
     assert_eq!(manifest.uses_cleartext_traffic, Some(false));
     assert_eq!(manifest.network_security_config, Some(0x7f13_0001));
+    assert_eq!(manifest.icon, Some(0x7f0d_0002));
     assert_eq!(manifest.extract_native_libs, Some(true));
 
     assert_eq!(

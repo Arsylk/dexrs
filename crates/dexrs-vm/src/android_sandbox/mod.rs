@@ -838,6 +838,16 @@ impl Evaluator<'_, '_> {
                     self.charge(1)?;
                     Ok(Some(EvalValue::I32(self.policy.sandbox.device.sdk_int())))
                 }
+                // 0 without the attribute, or without a manifest.
+                ("icon", "I") => {
+                    self.charge(1)?;
+                    let icon = self
+                        .sandbox
+                        .as_ref()
+                        .and_then(|sb| sb.apk_ctx)
+                        .and_then(dexrs_plugin::EvalApkContext::application_icon);
+                    Ok(Some(EvalValue::I32(icon.unwrap_or(0) as i32)))
+                }
                 ("minSdkVersion", "I") => {
                     self.charge(1)?;
                     let min_sdk = self

@@ -18,8 +18,8 @@ use std::rc::Rc;
 use dexrs_ir::{Fuel, MethodIr};
 use dexrs_model::{FieldId, InvokeKind, MethodId, Program, ProgramValue, TypeId};
 use dexrs_plugin::{
-    BuildStep, EvalApkContext, EvalArtifact, EvalCapturedEvent, EvalEventKind, EvalHttpMock,
-    EvalMock, EvalRequest, EvalResponse, EvalStaticChange, EvalTraceEntry, JdkSession, MemberRef,
+    EvalApkContext, EvalArtifact, EvalCapturedEvent, EvalEventKind, EvalHttpMock, EvalMock,
+    EvalRequest, EvalResponse, EvalStaticChange, EvalTraceEntry, JdkSession, MemberRef,
     SessionCall, SessionReply, SessionValue, WireArray, WireValue,
 };
 
@@ -2029,21 +2029,9 @@ impl Evaluator<'_, '_> {
                 }));
             }
             Some(Obj::Locale(tag)) => {
-                let field = match &**tag {
-                    "" => "ROOT",
-                    "en" => "ENGLISH",
-                    "en_US" => "US",
-                    "en_GB" => "UK",
-                    "en_CA" => "CANADA",
-                    _ => return refuse(Reason::Unmodelled, "Locale for session"),
-                };
-                return Ok(SessionValue::Wire(WireValue::Object {
-                    ty: "Ljava/util/Locale;".into(),
-                    build: vec![BuildStep {
-                        member: MemberRef::new("Ljava/util/Locale;", field, "Ljava/util/Locale;"),
-                        args: Vec::new(),
-                    }],
-                }));
+                return crate::eval::locale_recipe(tag)
+                    .map(SessionValue::Wire)
+                    .ok_or(Refusal::new(Reason::Unmodelled, "Locale for session"));
             }
             Some(Obj::ByteArrayStream { .. } | Obj::Scratch(_)) => {}
             _ => return refuse(Reason::Unrepresentable, "object for session"),

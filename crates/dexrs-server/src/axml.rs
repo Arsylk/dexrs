@@ -69,6 +69,7 @@ const TYPE_LAST_INT: u8 = 0x1f;
 
 // Well-known `android.R.attr` resource IDs.
 const ATTR_LABEL: u32 = 0x0101_0001;
+const ATTR_ICON: u32 = 0x0101_0002;
 const ATTR_NAME: u32 = 0x0101_0003;
 const ATTR_PERMISSION: u32 = 0x0101_0006;
 const ATTR_ENABLED: u32 = 0x0101_000e;
@@ -389,6 +390,8 @@ pub struct AndroidManifest {
     pub max_sdk: Option<u32>,
     /// Resolved custom `Application` subclass name (`<application android:name>`), if declared.
     pub application_name: Option<Box<str>>,
+    /// Raw resource ID of `<application android:icon>`, if present.
+    pub icon: Option<u32>,
     /// Whether `<application android:debuggable="true">` is set.
     pub debuggable: bool,
     /// Explicit `<application android:allowBackup>` value, if present.
@@ -1102,6 +1105,7 @@ struct ChunkHeader {
 enum KnownAttr {
     Package,
     Label,
+    Icon,
     Name,
     Permission,
     Debuggable,
@@ -1134,6 +1138,7 @@ impl KnownAttr {
     const fn from_res_id(id: u32) -> Option<Self> {
         match id {
             ATTR_LABEL => Some(Self::Label),
+            ATTR_ICON => Some(Self::Icon),
             ATTR_NAME => Some(Self::Name),
             ATTR_PERMISSION => Some(Self::Permission),
             ATTR_DEBUGGABLE => Some(Self::Debuggable),
@@ -1168,6 +1173,7 @@ impl KnownAttr {
         match self {
             Self::Package => "package",
             Self::Label => "label",
+            Self::Icon => "icon",
             Self::Name => "name",
             Self::Permission => "permission",
             Self::Debuggable => "debuggable",
@@ -1201,6 +1207,7 @@ impl KnownAttr {
         match name {
             "package" => Some(Self::Package),
             "label" => Some(Self::Label),
+            "icon" => Some(Self::Icon),
             "name" => Some(Self::Name),
             "permission" => Some(Self::Permission),
             "debuggable" => Some(Self::Debuggable),
@@ -1329,6 +1336,7 @@ struct ParserState {
     target_sdk: Option<u32>,
     max_sdk: Option<u32>,
     application_raw_name: Option<Box<str>>,
+    icon: Option<u32>,
     debuggable: bool,
     allow_backup: Option<bool>,
     uses_cleartext_traffic: Option<bool>,
@@ -1361,6 +1369,7 @@ impl ParserState {
             target_sdk: None,
             max_sdk: None,
             application_raw_name: None,
+            icon: None,
             debuggable: false,
             allow_backup: None,
             uses_cleartext_traffic: None,
@@ -1617,6 +1626,7 @@ impl ParserState {
             target_sdk: self.target_sdk,
             max_sdk: self.max_sdk,
             application_name,
+            icon: self.icon,
             debuggable: self.debuggable,
             allow_backup: self.allow_backup,
             uses_cleartext_traffic: self.uses_cleartext_traffic,
@@ -2223,6 +2233,9 @@ fn parse_start_element(
                         Some(KnownAttr::Name) => {
                             state.application_raw_name =
                                 state.attr_as_string(attr)?.map(String::into_boxed_str);
+                        }
+                        Some(KnownAttr::Icon) => {
+                            state.icon = ParserState::attr_as_res_id(attr);
                         }
                         Some(KnownAttr::Debuggable) => {
                             if let Some(v) = state.attr_as_bool(attr) {
