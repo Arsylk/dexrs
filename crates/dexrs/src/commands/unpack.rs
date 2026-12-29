@@ -969,11 +969,11 @@ fn extract_provider_init_orders_from_xml(
         ) {
             let raw_name = name.trim();
             let raw_order = order.trim();
-            if !raw_name.is_empty()
-                && let Ok(value) = raw_order.parse::<i32>()
-            {
-                let java = resolve_manifest_class_name(raw_name, package);
-                out.insert(format!("L{};", java.replace('.', "/")), value);
+            if !raw_name.is_empty() {
+                if let Ok(value) = raw_order.parse::<i32>() {
+                    let java = resolve_manifest_class_name(raw_name, package);
+                    out.insert(format!("L{};", java.replace('.', "/")), value);
+                }
             }
         }
         rest = after.get(end..).unwrap_or_default();
