@@ -37,6 +37,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Date.toInstant` and an `Instant` that gives its seconds, nanoseconds and milliseconds, and its ISO date in UTC through `atOffset`. The rest of `java.time` is refused.
 - `getAnnotation`, `getAnnotations`, their `getDeclared` forms and `isAnnotationPresent` of `Class`, `Field`, `Method` and `Constructor`, from the annotations in the DEX file, with `@Inherited`. The annotation objects give their elements, the defaults included, and have `annotationType`, `equals`, `hashCode` and `toString`. Annotations of framework classes and members are refused.
 - `Class.isRecord`.
+- `Class.getSuperclass` of an app's classes and of every framework class dexrs knows.
 - `android.util.JsonWriter`. `float` and `double` values are refused, as their text is everywhere.
 - `Bundle.clone`, `StatFs` of `/data` and shared storage, with the numbers native code gets from runidbg, and `PackageManager.checkPermission`.
 - `getClass()` of a `Charset`: `CharsetICU`, in the package it has on the device's Android version.
@@ -64,6 +65,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `clone()` of an array through `Object`, which `values()` of an enum uses, works.
 - `dexrs unpack` reports the first phase that failed. It said `void` when only a later phase was fine.
 - `Class.getAnnotations` and `getDeclaredAnnotations` no longer leave out annotations silently. They gave an empty array for every class; a framework class is now refused.
+- `getConstructor` and `getDeclaredConstructor` throw `NoSuchMethodException` for a constructor an app's class, an interface or an array does not have, and `Class.newInstance` throws `InstantiationException`. They were refused, or gave a constructor that does not exist.
+- `getConstructors` and `getDeclaredConstructors` of an app's class list its constructors. They gave an empty array.
 - A missing member of a modelled class is in `missing_env`. The refusal only said "object for session".
 - `getApplicationContext()` of an `Activity` or `Service` gives the app, not the component itself.
 - `getClass()` of a `Class` works. R8 uses it as a null check.

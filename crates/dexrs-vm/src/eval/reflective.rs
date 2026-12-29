@@ -36,7 +36,7 @@ use dexrs_model::{AccessFlags, InvokeKind, TypeId};
 
 use super::{Evaluator, Missing};
 use crate::android_sandbox::AndroidObj;
-use crate::jdk::{self, JdkMember};
+use crate::jdk::{self, Host, JdkMember};
 use crate::reflect::{
     self, LookupScope, ReflectField, ReflectMethod, ReflectOrigin, ReflectRefusal,
 };
@@ -262,7 +262,30 @@ impl Evaluator<'_, '_> {
                         self.note_member_api(&m.name, &m.descriptor, m.home)?;
                         self.handle(MemberHandle::Constructor(m))
                     }
+                    // An interface, a primitive or an array class has no constructor, and an
+                    // app class only those its DEX entry lists.
+                    Err(e)
+                        if self.is_sandbox()
+                            && (e == ReflectRefusal::NoMembers
+                                || e == ReflectRefusal::NotFound
+                                    && self.is_program_desc(&class)) =>
+                    {
+                        self.no_such_constructor(&class, &params)
+                    }
                     Err(e) if self.is_sandbox() && !self.is_program_desc(&class) => {
+                        if scope == LookupScope::Public
+                            && reflect::find_constructor(
+                                p,
+                                &class,
+                                &params,
+                                LookupScope::Declared,
+                                &mut self.fuel,
+                            )
+                            .is_ok()
+                        {
+                            // The class set lists it, but not as public.
+                            return self.no_such_constructor(&class, &params);
+                        }
                         if let Some(desc) = self.resolve_sandbox_framework_ctor_sig(&class, &params)
                         {
                             return self
@@ -474,14 +497,29 @@ impl Evaluator<'_, '_> {
             ("Ljava/lang/Class;", "newInstance") if self.is_sandbox() => {
                 let class = Self::class_arg(args, 0)?;
                 let p = self.cx.program;
-                let c = reflect::find_constructor(
+                let c = match reflect::find_constructor(
                     p,
                     &class,
                     &[],
                     LookupScope::Declared,
                     &mut self.fuel,
-                )
-                .map_err(refusal)?;
+                ) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let why = match e {
+                            ReflectRefusal::NoMembers => "cannot be instantiated",
+                            ReflectRefusal::NotFound if self.is_program_desc(&class) => {
+                                "has no zero argument constructor"
+                            }
+                            _ => return Err(refusal(e)),
+                        };
+                        let name = binary_name(&class).unwrap_or_default();
+                        return self.throw_java(
+                            "Ljava/lang/InstantiationException;",
+                            Some(&format!("java.lang.Class<{name}> {why}")),
+                        );
+                    }
+                };
                 self.note_member_api(&c.name, &c.descriptor, c.home)?;
                 self.check_access(false, c.declaring, c.home, c.access, None)?;
                 let abstract_class = p
@@ -755,8 +793,24 @@ impl Evaluator<'_, '_> {
             .ok_or(Refusal::new(Reason::Throws, "null name"))
     }
 
-    /// A `Class[]` argument as parameter descriptors: `null` or empty for no parameters.
-    fn class_array(&self, v: Option<&EvalValue>) -> EvalResult<Vec<Rc<str>>> {
+    /// Throws what `getConstructor` and `getDeclaredConstructor` do for a constructor `class`
+    /// does not have (libcore `Class.getConstructor0`).
+    fn no_such_constructor<T>(&mut self, class: &str, params: &[&str]) -> EvalResult<T> {
+        let params: Vec<String> = params
+            .iter()
+            .map(|p| {
+                self.class_text(p)
+                    .unwrap_or_else(|| format!("class {}", binary_name(p).unwrap_or_default()))
+            })
+            .collect();
+        let class = binary_name(class).unwrap_or_default();
+        let message = format!("{class}.<init> [{}]", params.join(", "));
+        self.throw_java("Ljava/lang/NoSuchMethodException;", Some(&message))
+    }
+
+    /// A `Class[]` argument as parameter descriptors: `null` or empty for no parameters. In the
+    /// sandbox a `null` element throws, as the member lookups do.
+    fn class_array(&mut self, v: Option<&EvalValue>) -> EvalResult<Vec<Rc<str>>> {
         let Some(v) = v else {
             return refuse(Reason::Unmodelled, "argument count");
         };
@@ -766,6 +820,12 @@ impl Evaluator<'_, '_> {
         let ArrData::L(items) = &a.data else {
             return refuse(Reason::Unmodelled, "not a Class[]");
         };
+        if self.is_sandbox() && items.iter().any(EvalValue::is_null) {
+            return self.throw_java(
+                "Ljava/lang/NoSuchMethodException;",
+                Some("parameter type is null"),
+            );
+        }
         items
             .iter()
             .map(|e| match e {
@@ -1953,13 +2013,17 @@ impl Evaluator<'_, '_> {
                 "()[Ljava/lang/reflect/Constructor;",
             ) => {
                 let res = (|| {
-                    let _ = Self::class_arg(args, 0)?;
+                    let c = Self::class_arg(args, 0)?;
                     self.charge(1)?;
-                    jdk::new_array(
-                        self,
-                        "[Ljava/lang/reflect/Constructor;",
-                        ArrData::L(Vec::new()),
-                    )
+                    self.sandbox_class_constructors(&c, name == "getConstructors")
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getSuperclass", "()Ljava/lang/Class;") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    self.superclass_of(&c).map(Some)
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }
@@ -2199,6 +2263,75 @@ impl Evaluator<'_, '_> {
             }
         }
         Ok(ordered)
+    }
+
+    /// `Class.getSuperclass()` of `class`: `null` for `Object`, an interface and a primitive
+    /// class, `Object` for an array class.
+    fn superclass_of(&self, class: &str) -> EvalResult<EvalValue> {
+        const OBJECT: &str = "Ljava/lang/Object;";
+        if class == OBJECT || class.len() == 1 {
+            return Ok(EvalValue::Null);
+        }
+        if class.starts_with('[') {
+            return Ok(EvalValue::Class(Rc::from(OBJECT)));
+        }
+        let p = self.cx.program;
+        let class_of = |desc: &str| EvalValue::Class(Rc::from(desc));
+        if let Some(d) = p.symbols().lookup_type(class).and_then(|t| p.class_decl(t)) {
+            return match d.superclass {
+                _ if d.class_access.is_interface() => Ok(EvalValue::Null),
+                Some(t) => Ok(class_of(self.desc(t))),
+                None => refuse(Reason::Reflection, "superclass of an unknown class"),
+            };
+        }
+        // A class the class set does not list, such as a hidden one.
+        match crate::registry::registry().get(class) {
+            Some(def) => Ok(def.superclass.map_or(EvalValue::Null, class_of)),
+            None => refuse(Reason::Reflection, "superclass of an unknown class"),
+        }
+    }
+
+    /// `getDeclaredConstructors()`, or with `public_only` `getConstructors()`, of `class`; none
+    /// of a framework class.
+    fn sandbox_class_constructors(
+        &mut self,
+        class: &str,
+        public_only: bool,
+    ) -> EvalResult<Option<EvalValue>> {
+        let p = self.cx.program;
+        let s = p.symbols();
+        let def = s
+            .lookup_type(class)
+            .filter(|&t| self.is_program_class(t))
+            .and_then(|t| p.class(t));
+        let mut handles = Vec::new();
+        for md in def.iter().flat_map(|cd| &cd.methods) {
+            self.charge(1)?;
+            let Some(sym) = s.get_method(md.id) else {
+                continue;
+            };
+            if s.get_string(sym.name) != Some("<init>") || public_only && !md.access.is_public() {
+                continue;
+            }
+            let id = self.heap.alloc(Obj::Member {
+                handle: MemberHandle::Constructor(ReflectMethod {
+                    declaring: sym.class,
+                    home: sym.class,
+                    name: "<init>".into(),
+                    descriptor: s.proto_descriptor(sym.proto).into(),
+                    access: md.access,
+                    origin: ReflectOrigin::Program,
+                    id: Some(md.id),
+                }),
+                accessible: false,
+            })?;
+            handles.push(EvalValue::Ref(id));
+        }
+        jdk::new_array(
+            self,
+            "[Ljava/lang/reflect/Constructor;",
+            ArrData::L(handles),
+        )
     }
 
     fn sandbox_class_methods(

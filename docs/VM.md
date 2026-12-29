@@ -118,6 +118,8 @@ A framework class is one `class!` block in the module of its family, and nothing
 
 The annotations of an app's classes, fields, methods and constructors are read from the DEX file (`eval/annotations.rs`). An annotation object is an instance of its annotation type that answers each element from the file or its default; `getClass()` of one, a `Proxy` on a device, is refused.
 
+A constructor lookup on an app's class throws `NoSuchMethodException` when its DEX file has no such constructor. A framework class may have hidden constructors the class set does not list, so a lookup of one gives a handle, and running it decides; `getConstructors` and `getDeclaredConstructors` of a framework class are empty. `Class.getSuperclass()` answers from the DEX file, then the class set, then the registry.
+
 Rules every model follows:
 
 - **State lives where Java keeps it.** A filter stream reads through the stream it wraps, a buffer view and `ByteBuffer.wrap(array)` share the array, and a map view reads the map. Copying state into a wrapper diverges from Java as soon as both are used.

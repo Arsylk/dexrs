@@ -16549,3 +16549,231 @@ const UTC_DATE_SMALI: &str = r".class public Ltest/UtcDate;
 fn an_instant_has_its_iso_date_in_utc() {
     assert_eq!(run_text("Ltest/UtcDate;", UTC_DATE_SMALI), "2024-02-29");
 }
+
+const CTORS_SMALI: &str = r".class public Ltest/Ctors;
+.super Ljava/lang/Object;
+
+.method private constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+
+.method public constructor <init>(ILjava/lang/String;)V
+    .registers 3
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+";
+
+const NO_NULLARY_SMALI: &str = r".class public Ltest/NoNullary;
+.super Ltest/Ctors;
+
+.method public constructor <init>(ILjava/lang/String;)V
+    .registers 3
+    invoke-direct {p0, p1, p2}, Ltest/Ctors;-><init>(ILjava/lang/String;)V
+    return-void
+.end method
+";
+
+const APP_IFACE_SMALI: &str = r".class public interface abstract Ltest/AppIface;
+.super Ljava/lang/Object;
+";
+
+const FIND_CTORS_SMALI: &str = r#".class public Ltest/FindCtors;
+.super Ljava/lang/Object;
+
+# Appends the parameter count of the constructor, or the message of the exception.
+.method static find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+    .registers 6
+    :try_start
+    if-eqz p3, :declared
+    invoke-virtual {p1, p2}, Ljava/lang/Class;->getConstructor([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;
+    move-result-object v0
+    goto :found
+    :declared
+    invoke-virtual {p1, p2}, Ljava/lang/Class;->getDeclaredConstructor([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;
+    move-result-object v0
+    :try_end
+    .catch Ljava/lang/NoSuchMethodException; {:try_start .. :try_end} :missing
+    :found
+    invoke-virtual {v0}, Ljava/lang/reflect/Constructor;->getParameterTypes()[Ljava/lang/Class;
+    move-result-object v0
+    array-length v0, v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    goto :end
+    :missing
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/NoSuchMethodException;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :end
+    const-string v0, "\n"
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 9
+    const/4 v7, 0x0
+    const/4 v6, 0x1
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-class v1, Ltest/Ctors;
+    const-class v2, Ltest/NoNullary;
+    const/4 v3, 0x0
+    # The private constructor is declared, but not public; a subclass does not inherit it.
+    invoke-static {v0, v1, v3, v7}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+    invoke-static {v0, v1, v3, v6}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+    invoke-static {v0, v2, v3, v7}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+
+    const/4 v4, 0x2
+    new-array v3, v4, [Ljava/lang/Class;
+    # A null parameter type.
+    invoke-static {v0, v2, v3, v7}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+    sget-object v4, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+    aput-object v4, v3, v7
+    const-class v5, Ljava/lang/String;
+    aput-object v5, v3, v6
+    invoke-static {v0, v2, v3, v6}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+    # Parameters match by class, not by assignability.
+    const-class v5, Ljava/lang/CharSequence;
+    aput-object v5, v3, v6
+    invoke-static {v0, v2, v3, v7}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+
+    # Interfaces and arrays have none; ClassLoader's is protected.
+    const/4 v3, 0x0
+    const-class v5, Ltest/AppIface;
+    invoke-static {v0, v5, v3, v7}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+    const-class v5, Ljava/util/List;
+    invoke-static {v0, v5, v3, v7}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+    const-class v5, [I
+    invoke-static {v0, v5, v3, v7}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+    const-class v5, Ljava/lang/ClassLoader;
+    invoke-static {v0, v5, v3, v6}, Ltest/FindCtors;->find(Ljava/lang/StringBuilder;Ljava/lang/Class;[Ljava/lang/Class;Z)V
+
+    invoke-virtual {v1}, Ljava/lang/Class;->getDeclaredConstructors()[Ljava/lang/reflect/Constructor;
+    move-result-object v5
+    array-length v5, v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/lang/Class;->getConstructors()[Ljava/lang/reflect/Constructor;
+    move-result-object v5
+    array-length v6, v5
+    invoke-virtual {v0, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    aget-object v5, v5, v7
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v5, "\n"
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    :try_start
+    invoke-virtual {v2}, Ljava/lang/Class;->newInstance()Ljava/lang/Object;
+    :try_end
+    .catch Ljava/lang/InstantiationException; {:try_start .. :try_end} :no_instance
+    goto :end
+    :no_instance
+    move-exception v5
+    invoke-virtual {v5}, Ljava/lang/InstantiationException;->getMessage()Ljava/lang/String;
+    move-result-object v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :end
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn a_constructor_lookup_finds_it_or_throws() {
+    let sources = [
+        ("Ctors.smali", CTORS_SMALI),
+        ("NoNullary.smali", NO_NULLARY_SMALI),
+        ("AppIface.smali", APP_IFACE_SMALI),
+        ("FindCtors.smali", FIND_CTORS_SMALI),
+    ];
+    let text = run_texts("Ltest/FindCtors;", &sources);
+    let expected = [
+        "0",
+        "test.Ctors.<init> []",
+        "test.NoNullary.<init> []",
+        "parameter type is null",
+        "2",
+        "test.NoNullary.<init> [int, interface java.lang.CharSequence]",
+        "test.AppIface.<init> []",
+        "java.util.List.<init> []",
+        "[I.<init> []",
+        "java.lang.ClassLoader.<init> []",
+        "21public test.Ctors(int,java.lang.String)",
+        "java.lang.Class<test.NoNullary> has no zero argument constructor",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+}
+
+const APP_ACTIVITY_SMALI: &str = r".class public Ltest/AppActivity;
+.super Landroid/app/Activity;
+";
+
+const SUPERCLASSES_SMALI: &str = r#".class public Ltest/Superclasses;
+.super Ljava/lang/Object;
+
+# Appends the class and its superclasses.
+.method static walk(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    .registers 4
+    :next
+    if-eqz p1, :end
+    invoke-virtual {p1}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v0, " "
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p1}, Ljava/lang/Class;->getSuperclass()Ljava/lang/Class;
+    move-result-object p1
+    goto :next
+    :end
+    const-string v0, "\n"
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 3
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-class v1, Ltest/NoNullary;
+    invoke-static {v0, v1}, Ltest/Superclasses;->walk(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    const-class v1, Ltest/AppActivity;
+    invoke-static {v0, v1}, Ltest/Superclasses;->walk(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    const-class v1, Ltest/AppIface;
+    invoke-static {v0, v1}, Ltest/Superclasses;->walk(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    const-class v1, Ljava/util/List;
+    invoke-static {v0, v1}, Ltest/Superclasses;->walk(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    const-class v1, [Ltest/NoNullary;
+    invoke-static {v0, v1}, Ltest/Superclasses;->walk(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    sget-object v1, Ljava/lang/Integer;->TYPE:Ljava/lang/Class;
+    invoke-static {v0, v1}, Ltest/Superclasses;->walk(Ljava/lang/StringBuilder;Ljava/lang/Class;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn a_class_tells_its_superclass() {
+    let sources = [
+        ("Ctors.smali", CTORS_SMALI),
+        ("NoNullary.smali", NO_NULLARY_SMALI),
+        ("AppIface.smali", APP_IFACE_SMALI),
+        ("AppActivity.smali", APP_ACTIVITY_SMALI),
+        ("Superclasses.smali", SUPERCLASSES_SMALI),
+    ];
+    let text = run_texts("Ltest/Superclasses;", &sources);
+    let expected = [
+        "test.NoNullary test.Ctors java.lang.Object ",
+        "test.AppActivity android.app.Activity android.view.ContextThemeWrapper \
+         android.content.ContextWrapper android.content.Context java.lang.Object ",
+        "test.AppIface ",
+        "java.util.List ",
+        "[Ltest.NoNullary; java.lang.Object ",
+        "int ",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+}

@@ -1149,19 +1149,6 @@ impl Evaluator<'_, '_> {
             }
         }
 
-        // Class.getSuperclass() for sandbox ART/Android framework classes.
-        if class == "Ljava/lang/Class;" && name == "getSuperclass" && desc == "()Ljava/lang/Class;"
-        {
-            if let EvalValue::Class(cls) = recv {
-                if let Some(sup) = crate::registry::registry().superclass(cls) {
-                    return Some(
-                        self.charge(1)
-                            .map(|()| Some(EvalValue::Class(Rc::from(sup)))),
-                    );
-                }
-            }
-        }
-
         if let Some(res) = self.try_throwable_call(class, name, desc, args) {
             return Some(res);
         }
