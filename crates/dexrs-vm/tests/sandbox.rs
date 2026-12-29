@@ -18893,3 +18893,94 @@ fn string_resources_format_their_arguments() {
     })
     .expect("smali test ran");
 }
+
+const URL_CODEC_SMALI: &str = r"
+.class public Ltest/UrlCodec;
+.super Ljava/lang/Object;
+
+.method public static encode(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    .registers 3
+    :start
+    invoke-static {p0, p1}, Ljava/net/URLEncoder;->encode(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    :end
+    .catch Ljava/io/UnsupportedEncodingException; {:start .. :end} :unsupported
+    return-object v0
+    :unsupported
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/Throwable;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static decode(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    .registers 3
+    :start
+    invoke-static {p0, p1}, Ljava/net/URLDecoder;->decode(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    :end
+    .catch Ljava/lang/IllegalArgumentException; {:start .. :end} :illegal
+    return-object v0
+    :illegal
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static defaults(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    .registers 3
+    invoke-static {p0}, Ljava/net/URLEncoder;->encode(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    invoke-static {v0}, Ljava/net/URLDecoder;->decode(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+#[test]
+fn url_encoder_and_decoder_follow_libcore() {
+    with_smali(&[("UrlCodec.smali", URL_CODEC_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let desc = "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let mut call = |name, text: &str, charset: &str| {
+            let args = [text, charset]
+                .map(|s| WireValue::String(s.encode_utf16().collect()))
+                .to_vec();
+            let method = find_method(p, "Ltest/UrlCodec;", name, desc);
+            let rep = sess.call(&base_req(method, args));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            wire_text(rep.response.value.as_ref().unwrap())
+        };
+        let form = "a b+c/d?e=f&g";
+        let encoded = "a+b%2Bc%2Fd%3Fe%3Df%26g";
+        assert_eq!(call("encode", form, "UTF-8"), encoded);
+        assert_eq!(call("decode", encoded, "utf8"), form);
+        assert_eq!(call("encode", "aZ09.-*_~!", "utf-8"), "aZ09.-*_%7E%21");
+        let wide = "zażółć 😀";
+        let encoded = "za%C5%BC%C3%B3%C5%82%C4%87+%F0%9F%98%80";
+        assert_eq!(call("encode", wide, "UTF-8"), encoded);
+        assert_eq!(call("decode", encoded, "UTF-8"), wide);
+        assert_eq!(call("defaults", wide, ""), wide);
+        assert_eq!(call("encode", "é/a", "ISO-8859-1"), "%E9%2Fa");
+        assert_eq!(call("encode", "é/a", "UTF-16"), "%FE%FF%00%E9%00%2Fa");
+        assert_eq!(call("decode", "%FE%FF%00%E9%00%2Fa", "UTF-16"), "é/a");
+        assert_eq!(
+            call("encode", "a", "nope"),
+            "java.io.UnsupportedEncodingException: nope"
+        );
+        assert_eq!(call("decode", "%ff", "UTF-8"), "\u{fffd}");
+        assert_eq!(
+            call("decode", "a%+1b", "UTF-8"),
+            "URLDecoder: Illegal hex characters in escape (%) pattern : %+1"
+        );
+        for text in ["%4", "%41%"] {
+            assert_eq!(
+                call("decode", text, "UTF-8"),
+                "URLDecoder: Incomplete trailing escape (%) pattern"
+            );
+        }
+    })
+    .expect("smali test ran");
+}

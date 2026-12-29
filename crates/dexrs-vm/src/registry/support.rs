@@ -319,12 +319,15 @@ impl Evaluator<'_, '_> {
             Some(Obj::Charset(cs)) => Ok(*cs),
             Some(Obj::Str(name)) => {
                 let name = std::rc::Rc::clone(name);
+                let text = String::from_utf16_lossy(&name);
                 if let Some(cs) =
                     crate::jdk::charset::charset_by_name(&name, self.effective_opts().min_sdk)
                 {
                     Ok(cs)
+                } else if ["utf8", "utf_8"].contains(&text.to_ascii_lowercase().as_str()) {
+                    // ICU, which Android asks, ignores the separators of a name.
+                    Ok(CharsetKind::Utf8)
                 } else {
-                    let text = String::from_utf16_lossy(&name);
                     self.throw_java(unknown, Some(&text))
                 }
             }

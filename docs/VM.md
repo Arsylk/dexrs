@@ -115,6 +115,7 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
 | `text`, `timezone` | `Date`, `Instant` (its numbers and its ISO date in UTC), `SimpleDateFormat` (formatting only), `TimeZone` |
 | `uri` | `android.net.Uri` and `Uri.Builder` with Android's encoding and parsing. A `Uri` is its text: `build()` refuses the few parts the text would read back differently, such as an empty query or a path that starts with `//` without an authority |
+| `net` | `URLEncoder.encode` and `URLDecoder.decode` with a charset name or the default UTF-8. The overloads with a `Charset` are not modelled |
 | `service_loader` | `java.util.ServiceLoader` over the `META-INF/services` files of the APK, without `stream` and `findFirst` |
 | `stream` | `Stream` over object arrays and the modelled collections, lazy and with early stops, `Collectors.toList` and `toSet`, `Optional`. The primitive streams, `sorted`, `distinct`, `flatMap`, `reduce` and an app's own `Collector` are refused, and so is `stream()` of an app class that implements `Collection` without a framework superclass. `count()` skips the `map` functions of a stream that knows its size, as Android does from API 34 on, at every API level |
 | `sqlite` | `SQLiteOpenHelper` with its callbacks and versions, `SQLiteDatabase` with transactions. Changes to data are accepted and not run, reading a cursor is refused |

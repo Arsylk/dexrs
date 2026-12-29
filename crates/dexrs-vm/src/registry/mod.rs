@@ -105,6 +105,7 @@ pub mod json;
 pub mod lang;
 pub mod logging;
 pub mod maps;
+pub mod net;
 pub mod nio;
 pub mod os;
 pub mod regex;
@@ -259,6 +260,7 @@ static MODULES: &[&[&ClassDef]] = &[
     io_text::ALL_CLASSES,
     zip::ALL_CLASSES,
     crypto::ALL_CLASSES,
+    net::ALL_CLASSES,
     nio::ALL_CLASSES,
     regex::ALL_CLASSES,
     small::ALL_CLASSES,
