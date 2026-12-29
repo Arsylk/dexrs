@@ -1667,6 +1667,9 @@ impl Evaluator<'_, '_> {
                 return Some((row.descriptor.to_owned(), true));
             }
         }
+        if let Some(ty) = crate::registry::registry().static_field_type(class, name) {
+            return Some((ty.to_owned(), true));
+        }
         match (class, name) {
             (
                 "Ldalvik/system/BaseDexClassLoader;"

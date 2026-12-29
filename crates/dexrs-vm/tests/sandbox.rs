@@ -17215,3 +17215,219 @@ fn generic_types_come_from_the_signatures() {
     ];
     assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
+
+/// Its class initialiser adds 10 to `made`, its constructor 1; the constructors set `base` and `held`.
+const NO_CTOR_SMALI: &str = r".class public Ltest/NoCtor;
+.super Ltest/NoCtorBase;
+
+.field static made:I = 0x64
+.field private final held:Ljava/lang/String;
+.field size:J
+
+.method static constructor <clinit>()V
+    .registers 1
+    sget v0, Ltest/NoCtor;->made:I
+    add-int/lit8 v0, v0, 0xa
+    sput v0, Ltest/NoCtor;->made:I
+    return-void
+.end method
+
+.method public constructor <init>(Ljava/lang/String;)V
+    .registers 3
+    invoke-direct {p0}, Ltest/NoCtorBase;-><init>()V
+    iput-object p1, p0, Ltest/NoCtor;->held:Ljava/lang/String;
+    sget v0, Ltest/NoCtor;->made:I
+    add-int/lit8 v0, v0, 0x1
+    sput v0, Ltest/NoCtor;->made:I
+    return-void
+.end method
+
+.method public toString()Ljava/lang/String;
+    .registers 4
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    iget v1, p0, Ltest/NoCtorBase;->base:I
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    iget-object v1, p0, Ltest/NoCtor;->held:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    iget-wide v1, p0, Ltest/NoCtor;->size:J
+    invoke-virtual {v0, v1, v2}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    sget v1, Ltest/NoCtor;->made:I
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+const NO_CTOR_BASE_SMALI: &str = r".class public abstract Ltest/NoCtorBase;
+.super Ljava/lang/Object;
+
+.field base:I
+
+.method public constructor <init>()V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    const/4 v0, 0x7
+    iput v0, p0, Ltest/NoCtorBase;->base:I
+    return-void
+.end method
+";
+
+const UNSAFE_SMALI: &str = r#".class public Ltest/UseUnsafe;
+.super Ljava/lang/Object;
+
+.method static line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    .registers 3
+    invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    const-string v0, "\n"
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method static offset(Lsun/misc/Unsafe;Ljava/lang/Class;Ljava/lang/String;)J
+    .registers 5
+    invoke-virtual {p1, p2}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v0
+    invoke-virtual {p0, v0}, Lsun/misc/Unsafe;->objectFieldOffset(Ljava/lang/reflect/Field;)J
+    move-result-wide v0
+    return-wide v0
+.end method
+
+# What a class that cannot be instantiated gives.
+.method static fail(Lsun/misc/Unsafe;Ljava/lang/Class;)Ljava/lang/Object;
+    .registers 3
+    :try
+    invoke-virtual {p0, p1}, Lsun/misc/Unsafe;->allocateInstance(Ljava/lang/Class;)Ljava/lang/Object;
+    move-result-object v0
+    :end
+    .catch Ljava/lang/InstantiationException; {:try .. :end} :caught
+    return-object v0
+    :caught
+    move-exception v0
+    invoke-virtual {v0}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 14
+    const/4 v12, 0x0
+    const/4 v11, 0x1
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+
+    # As gson's UnsafeAllocator does.
+    const-string v1, "sun.misc.Unsafe"
+    invoke-static {v1}, Ljava/lang/Class;->forName(Ljava/lang/String;)Ljava/lang/Class;
+    move-result-object v1
+    const-string v2, "theUnsafe"
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v2
+    invoke-virtual {v2, v11}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+    invoke-virtual {v2, v12}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v2
+    new-array v3, v11, [Ljava/lang/Class;
+    const-class v4, Ljava/lang/Class;
+    aput-object v4, v3, v12
+    const-string v4, "allocateInstance"
+    invoke-virtual {v1, v4, v3}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v3
+    new-array v4, v11, [Ljava/lang/Object;
+    const-class v5, Ltest/NoCtor;
+    aput-object v5, v4, v12
+    invoke-virtual {v3, v2, v4}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v3
+    invoke-virtual {v3}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v4
+    invoke-static {v0, v4}, Ltest/UseUnsafe;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-static {v0, v3}, Ltest/UseUnsafe;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    invoke-static {}, Lsun/misc/Unsafe;->getUnsafe()Lsun/misc/Unsafe;
+    move-result-object v1
+    if-eq v1, v2, :same
+    const/4 v1, 0x0
+    :same
+
+    # A superclass field has one offset, and each field its own.
+    const-class v5, Ltest/NoCtorBase;
+    const-string v6, "base"
+    invoke-static {v1, v5, v6}, Ltest/UseUnsafe;->offset(Lsun/misc/Unsafe;Ljava/lang/Class;Ljava/lang/String;)J
+    move-result-wide v5
+    const/4 v7, 0x5
+    move-object v8, v3
+    invoke-static {v1, v8, v5, v6, v7}, Ltest/UseUnsafe;->putInt(Lsun/misc/Unsafe;Ljava/lang/Object;JI)V
+    const-class v5, Ltest/NoCtor;
+    const-string v6, "held"
+    invoke-static {v1, v5, v6}, Ltest/UseUnsafe;->offset(Lsun/misc/Unsafe;Ljava/lang/Class;Ljava/lang/String;)J
+    move-result-wide v5
+    const-string v7, "set"
+    invoke-static {v1, v8, v5, v6, v7}, Ltest/UseUnsafe;->putObject(Lsun/misc/Unsafe;Ljava/lang/Object;JLjava/lang/Object;)V
+    invoke-static {v0, v3}, Ltest/UseUnsafe;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    const-class v5, Ltest/NoCtorBase;
+    invoke-static {v1, v5}, Ltest/UseUnsafe;->fail(Lsun/misc/Unsafe;Ljava/lang/Class;)Ljava/lang/Object;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/UseUnsafe;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    const-class v5, Ljava/lang/Runnable;
+    invoke-static {v1, v5}, Ltest/UseUnsafe;->fail(Lsun/misc/Unsafe;Ljava/lang/Class;)Ljava/lang/Object;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/UseUnsafe;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    const-class v5, [I
+    invoke-static {v1, v5}, Ltest/UseUnsafe;->fail(Lsun/misc/Unsafe;Ljava/lang/Class;)Ljava/lang/Object;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/UseUnsafe;->line(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+
+    # The second element of a long[].
+    const/4 v5, 0x2
+    new-array v5, v5, [J
+    const-wide/16 v6, 0x2a
+    aput-wide v6, v5, v11
+    const-class v6, [J
+    invoke-virtual {v1, v6}, Lsun/misc/Unsafe;->arrayBaseOffset(Ljava/lang/Class;)I
+    move-result v7
+    invoke-virtual {v1, v6}, Lsun/misc/Unsafe;->arrayIndexScale(Ljava/lang/Class;)I
+    move-result v6
+    add-int/2addr v6, v7
+    int-to-long v6, v6
+    invoke-virtual {v1, v5, v6, v7}, Lsun/misc/Unsafe;->getLong(Ljava/lang/Object;J)J
+    move-result-wide v6
+    invoke-virtual {v0, v6, v7}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method static putInt(Lsun/misc/Unsafe;Ljava/lang/Object;JI)V
+    .registers 5
+    invoke-virtual/range {p0 .. p4}, Lsun/misc/Unsafe;->putInt(Ljava/lang/Object;JI)V
+    return-void
+.end method
+
+.method static putObject(Lsun/misc/Unsafe;Ljava/lang/Object;JLjava/lang/Object;)V
+    .registers 5
+    invoke-virtual/range {p0 .. p4}, Lsun/misc/Unsafe;->putObject(Ljava/lang/Object;JLjava/lang/Object;)V
+    return-void
+.end method
+"#;
+
+#[test]
+fn unsafe_allocates_without_a_constructor() {
+    let sources = [
+        ("NoCtorBase.smali", NO_CTOR_BASE_SMALI),
+        ("NoCtor.smali", NO_CTOR_SMALI),
+        ("UseUnsafe.smali", UNSAFE_SMALI),
+    ];
+    let text = run_texts("Ltest/UseUnsafe;", &sources);
+    let expected = [
+        "class test.NoCtor",
+        // `base`, `held`, `size`, and `made`: the class initialiser ran, no constructor did.
+        "0null0110",
+        "5set0110",
+        "java.lang.Class<test.NoCtorBase> cannot be instantiated",
+        "java.lang.Class<java.lang.Runnable> cannot be instantiated",
+        "java.lang.Class<[I> cannot be instantiated",
+        "42",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+}

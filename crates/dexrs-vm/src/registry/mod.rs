@@ -111,6 +111,7 @@ pub(crate) mod regex_engine;
 pub mod scanner;
 pub mod small;
 pub mod sqlite;
+pub mod sun_misc;
 pub(crate) mod support;
 pub mod text;
 pub mod thread;
@@ -256,6 +257,7 @@ static MODULES: &[&[&ClassDef]] = &[
     regex::ALL_CLASSES,
     small::ALL_CLASSES,
     sqlite::ALL_CLASSES,
+    sun_misc::ALL_CLASSES,
     logging::ALL_CLASSES,
     text::ALL_CLASSES,
 ];
@@ -429,6 +431,13 @@ impl ClassRegistry {
     #[must_use]
     pub fn static_field(&self, class: &str, name: &str, ty: &str) -> Option<StaticFieldFn> {
         self.static_fields.get(&(class, name, ty)).copied()
+    }
+
+    /// The type of static field `name` of `class`, which a reflective lookup does not name.
+    #[must_use]
+    pub fn static_field_type(&self, class: &str, name: &str) -> Option<&'static str> {
+        let fields = self.get(class)?.static_fields;
+        fields.iter().find(|f| f.name == name).map(|f| f.ty)
     }
 
     #[must_use]

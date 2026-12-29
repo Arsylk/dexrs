@@ -54,7 +54,7 @@ fn refusal(r: ReflectRefusal) -> Refusal {
 
 /// The binary name `Class.getName()` returns for descriptor `desc`: `java.lang.String`, `[I`,
 /// `[Ljava.lang.String;`, `int`.
-pub(super) fn binary_name(desc: &str) -> Option<String> {
+pub(crate) fn binary_name(desc: &str) -> Option<String> {
     Some(match desc {
         "Z" => "boolean".into(),
         "B" => "byte".into(),
