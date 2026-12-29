@@ -14,6 +14,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - Default methods of an app's interfaces run.
 - `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.
 - `InflaterOutputStream`.
+- `PackageInfo.splitNames`, `null` for an app without splits.
 
 ### Fixes
 

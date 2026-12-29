@@ -391,7 +391,7 @@ pub(crate) fn resolve_packer_framework_field_sig(
         ("Landroid/content/pm/PackageInfo;", "signingInfo") => {
             ("Landroid/content/pm/SigningInfo;", false)
         }
-        ("Landroid/content/pm/PackageInfo;", "requestedPermissions") => {
+        ("Landroid/content/pm/PackageInfo;", "requestedPermissions" | "splitNames") => {
             ("[Ljava/lang/String;", false)
         }
         ("Landroid/content/pm/PackageInfo;", "services") => {
@@ -1113,6 +1113,11 @@ impl Evaluator<'_, '_> {
                         .array("[Ljava/lang/String;", ArrData::L(Vec::new()))
                         .map(Some)
                 }
+                // `null` for an app without splits, as `ApplicationInfo.splitSourceDirs`.
+                ("splitNames", "[Ljava/lang/String;" | "Ljava/lang/Object;") => {
+                    self.charge(1)?;
+                    Ok(Some(EvalValue::Null))
+                }
                 ("services", "[Landroid/content/pm/ServiceInfo;" | "Ljava/lang/Object;") => {
                     self.charge(1)?;
                     self.heap
@@ -1434,6 +1439,7 @@ impl Evaluator<'_, '_> {
                     | "applicationInfo"
                     | "requestedPermissions"
                     | "services"
+                    | "splitNames"
             ),
             AndroidObj::Packer(PackerObj::AppBindData) => {
                 matches!(name, "info" | "appInfo" | "processName" | "providers")

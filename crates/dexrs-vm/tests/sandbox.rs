@@ -13695,3 +13695,39 @@ fn get_class_of_a_class_is_class() {
         "java.lang.Class"
     );
 }
+
+const SPLIT_NAMES_SMALI: &str = r#".class public Ltest/SplitNames;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 5
+    invoke-static {}, Landroid/app/AppGlobals;->getInitialApplication()Landroid/app/Application;
+    move-result-object v0
+    invoke-virtual {v0}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
+    move-result-object v1
+    invoke-virtual {v0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v0
+    const/4 v2, 0x0
+    invoke-virtual {v1, v0, v2}, Landroid/content/pm/PackageManager;->getPackageInfo(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;
+    move-result-object v0
+    iget-object v1, v0, Landroid/content/pm/PackageInfo;->splitNames:[Ljava/lang/String;
+    if-nez v1, :splits
+    const-class v1, Landroid/content/pm/PackageInfo;
+    const-string v2, "splitNames"
+    invoke-virtual {v1, v2}, Ljava/lang/Class;->getField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+    move-result-object v1
+    invoke-virtual {v1, v0}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v1
+    if-nez v1, :splits
+    const-string v0, "one APK"
+    return-object v0
+    :splits
+    const-string v0, "splits"
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn split_names_are_null_without_splits() {
+    assert_eq!(run_text("Ltest/SplitNames;", SPLIT_NAMES_SMALI), "one APK");
+}
