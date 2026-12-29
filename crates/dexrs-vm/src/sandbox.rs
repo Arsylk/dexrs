@@ -26,6 +26,7 @@ use dexrs_plugin::{
 use crate::android_sandbox::{AndroidObj, AndroidSandboxState};
 use crate::device::{DeviceProfile, VmClock};
 use crate::eval::{Evaluator, MethodNames};
+use crate::jdk;
 use crate::policy::{
     DEFAULT_TRACE_LIMIT, JniBridgeHost, MethodWire, SandboxHookHost, SandboxPolicy, TraceConfig,
 };
@@ -1824,6 +1825,23 @@ impl Evaluator<'_, '_> {
                     None,
                     "null receiver",
                 );
+            }
+        }
+
+        if name == "getClass" && instance {
+            // Answered from the class of the handle, as `run_jdk_row` does.
+            if let Some(row) = jdk::lookup("Ljava/lang/Object;", name, desc) {
+                let out = jdk::call(self, row, args);
+                if let Err(r) = &out {
+                    self.record_missing_env(
+                        MissingEnvKind::Method,
+                        class,
+                        name,
+                        desc,
+                        r.to_string(),
+                    );
+                }
+                return out;
             }
         }
 

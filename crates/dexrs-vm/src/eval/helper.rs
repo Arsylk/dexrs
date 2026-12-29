@@ -251,6 +251,11 @@ impl<'a> Evaluator<'a, '_> {
         if row.home == Home::Reflection {
             return self.reflect_row(row, args);
         }
+        // The class of a helper object is the one it is held with: neither protocol has a row
+        // for `getClass`.
+        if row.class == "Ljava/lang/Object;" && row.name == "getClass" {
+            return jdk::call(self, row, args);
+        }
         let remote_receiver = instance
             && args.first().is_some_and(|a| {
                 matches!(a, EvalValue::Ref(id) if matches!(self.heap.get(*id), Some(Obj::Remote { .. })))

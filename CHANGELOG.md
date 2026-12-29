@@ -93,6 +93,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - A missing member of a modelled class is in `missing_env`. The refusal only said "object for session".
 - `getApplicationContext()` of an `Activity` or `Service` gives the app, not the component itself.
 - `getClass()` of a `Class` works. R8 uses it as a null check.
+- `getClass()` of an object the JVM helper holds, such as a `BigDecimal` or `Cipher`, works. It is refused if the helper knows only an interface or abstract class of the object.
 - An array of direct buffers from native code reaches Java as buffers. `InMemoryDexClassLoader(ByteBuffer[], ...)` refused it.
 
 ## [0.11.1] - 2026-12-28

@@ -636,12 +636,65 @@ pub enum Obj {
     },
 }
 
+/// The JVM helper's classes that are the run-time class of every object it holds as one, here
+/// and on Android: concrete classes no whitelisted member returns a subclass of. The helper
+/// names an object by its most specific public whitelisted class, so an implementation class
+/// goes by its abstract class or interface (`MessageDigest`, `SecretKey`, `InputStream`,
+/// `Set`): those, and any class not listed, are not exact.
+const EXACT_HELPER_CLASSES: [&str; 45] = [
+    "Ljava/io/BufferedInputStream;",
+    "Ljava/io/BufferedReader;",
+    "Ljava/io/ByteArrayInputStream;",
+    "Ljava/io/ByteArrayOutputStream;",
+    "Ljava/io/DataInputStream;",
+    "Ljava/io/DataOutputStream;",
+    "Ljava/io/InputStreamReader;",
+    "Ljava/io/OutputStreamWriter;",
+    "Ljava/io/StringReader;",
+    "Ljava/io/StringWriter;",
+    "Ljava/math/BigDecimal;",
+    "Ljava/math/BigInteger;",
+    "Ljava/math/RoundingMode;",
+    "Ljava/security/KeyFactory;",
+    "Ljava/security/spec/PKCS8EncodedKeySpec;",
+    "Ljava/security/spec/X509EncodedKeySpec;",
+    "Ljava/util/ArrayDeque;",
+    "Ljava/util/ArrayList;",
+    "Ljava/util/BitSet;",
+    "Ljava/util/HashMap;",
+    "Ljava/util/HashSet;",
+    "Ljava/util/LinkedHashMap;",
+    "Ljava/util/LinkedHashSet;",
+    "Ljava/util/LinkedList;",
+    "Ljava/util/Locale;",
+    "Ljava/util/TreeMap;",
+    "Ljava/util/regex/Matcher;",
+    "Ljava/util/regex/Pattern;",
+    "Ljava/util/zip/Adler32;",
+    "Ljava/util/zip/CRC32;",
+    "Ljava/util/zip/Deflater;",
+    "Ljava/util/zip/DeflaterOutputStream;",
+    "Ljava/util/zip/GZIPInputStream;",
+    "Ljava/util/zip/GZIPOutputStream;",
+    "Ljava/util/zip/Inflater;",
+    "Ljava/util/zip/InflaterInputStream;",
+    "Ljava/util/zip/ZipEntry;",
+    "Ljava/util/zip/ZipInputStream;",
+    "Ljavax/crypto/Cipher;",
+    "Ljavax/crypto/Mac;",
+    "Ljavax/crypto/SecretKeyFactory;",
+    "Ljavax/crypto/spec/GCMParameterSpec;",
+    "Ljavax/crypto/spec/IvParameterSpec;",
+    "Ljavax/crypto/spec/PBEKeySpec;",
+    "Ljavax/crypto/spec/SecretKeySpec;",
+];
+
 impl Obj {
     /// Whether [`class`](Self::class) is the object's run-time class on every release, so
     /// that `getClass()` may give it: not for a `MessageDigest`, `Charset`, `ByteBuffer` or
     /// `CharBuffer`, whose class is abstract and whose run-time class an implementation
-    /// subclass that varies with the release and the provider, nor for a helper object other
-    /// than one its own class's constructor built (a factory may return a subclass).
+    /// subclass that varies with the release and the provider, nor for a helper object unless
+    /// its own class's constructor built it or its class is one of [`EXACT_HELPER_CLASSES`].
     #[must_use]
     pub fn class_is_exact(&self) -> bool {
         match self {
@@ -650,9 +703,13 @@ impl Obj {
             | Self::ByteBuffer { .. }
             | Self::CharView { .. }
             | Self::NumView { .. } => false,
-            Self::Recipe { ty, build } => build
-                .first()
-                .is_some_and(|s| &*s.member.name == "<init>" && *s.member.class == **ty),
+            Self::Recipe { ty, build } => {
+                EXACT_HELPER_CLASSES.contains(&&**ty)
+                    || build
+                        .first()
+                        .is_some_and(|s| &*s.member.name == "<init>" && *s.member.class == **ty)
+            }
+            Self::Remote { class, .. } => EXACT_HELPER_CLASSES.contains(&&**class),
             Self::Str(_)
             | Self::Array(_)
             | Self::Scratch(_)
@@ -667,7 +724,6 @@ impl Obj {
             | Self::Exception { .. }
             | Self::Thread
             | Self::StackTraceElement(_)
-            | Self::Remote { .. }
             | Self::ByteArrayStream { .. }
             | Self::ByteArrayOut(_)
             | Self::DataInputStream { .. }

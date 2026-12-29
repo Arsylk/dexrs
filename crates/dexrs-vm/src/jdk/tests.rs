@@ -1497,7 +1497,8 @@ fn objects_and_object_members_refuse_identity() {
 
 /// `getClass()` gives only a class every release gives: an abstract class (`MessageDigest`,
 /// `Charset`, `ByteBuffer`, `CharBuffer`) is never the run-time class, and a helper object
-/// only by its own class's constructor (DEOBF §3.1).
+/// only by its own class's constructor or for a class whose factories return no subclass
+/// (DEOBF §3.1).
 #[test]
 fn get_class_refuses_abstract_and_factory_classes() {
     use crate::value::{CharsetKind, DigestAlg, Obj};
@@ -1532,6 +1533,11 @@ fn get_class_refuses_abstract_and_factory_classes() {
                 "(Ljava/lang/String;)Ljava/security/MessageDigest;",
             )],
         },
+        // An implementation class goes by the interface the helper's table has.
+        Obj::Remote {
+            handle: 1,
+            class: "Ljavax/crypto/SecretKey;".into(),
+        },
     ];
     for obj in not_exact {
         assert!(!obj.class_is_exact(), "{obj:?}");
@@ -1556,6 +1562,15 @@ fn get_class_refuses_abstract_and_factory_classes() {
         )],
     };
     assert!(spec.class_is_exact());
+    let big = Obj::Recipe {
+        ty: std::rc::Rc::from("Ljava/math/BigInteger;"),
+        build: vec![step(
+            "Ljava/math/BigInteger;",
+            "valueOf",
+            "(J)Ljava/math/BigInteger;",
+        )],
+    };
+    assert!(big.class_is_exact());
     for obj in [
         Obj::Charset(CharsetKind::Utf8),
         Obj::Locale(std::rc::Rc::from("en_US")),

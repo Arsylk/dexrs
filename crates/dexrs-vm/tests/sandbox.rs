@@ -1178,7 +1178,8 @@ impl JdkSession for FakeJdkSession {
                     Ok(SessionReply::Refused("bad cipher handle".into()))
                 }
             }
-            ("Ljava/math/BigDecimal;", "<init>", "(Ljava/lang/String;)V") => {
+            ("Ljava/math/BigDecimal;", "<init>", "(Ljava/lang/String;)V")
+            | ("Ljava/math/BigDecimal;", "valueOf", "(J)Ljava/math/BigDecimal;") => {
                 Ok(SessionReply::Value(SessionValue::Handle {
                     id: self.next_handle.fetch_add(1, Ordering::SeqCst),
                     class: "Ljava/math/BigDecimal;".into(),
@@ -15423,6 +15424,46 @@ fn classes_and_helper_numbers_append_as_text() {
         assert_eq!(
             wire_text(resp.value.as_ref().unwrap()),
             "1.50|class test.Append|interface java.util.List|class [Ljava.lang.String;|int"
+        );
+    })
+    .expect("smali test ran");
+}
+
+const HELPER_CLASS_SMALI: &str = r".class public Ltest/HelperClass;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 3
+    const-wide/16 v0, 0x1
+    invoke-static {v0, v1}, Ljava/math/BigDecimal;->valueOf(J)Ljava/math/BigDecimal;
+    move-result-object v0
+    # R8's null check.
+    invoke-virtual {v0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    invoke-virtual {v0}, Ljava/math/BigDecimal;->getClass()Ljava/lang/Class;
+    move-result-object v0
+    const-class v1, Ljava/math/BigDecimal;
+    if-ne v0, v1, :other
+    invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+    :other
+    const/4 v0, 0x0
+    return-object v0
+.end method
+";
+
+#[test]
+fn a_helper_object_knows_its_class() {
+    with_smali(&[("HelperClass.smali", HELPER_CLASS_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, "Ltest/HelperClass;", "run", "()Ljava/lang/String;");
+        let mut req = base_req(run, vec![]);
+        req.use_jdk_helper = true;
+        let resp = eval_sandbox(p, &lift, Some(&FakeJdkSession::new()), None, &req);
+        assert_eq!(resp.status, EvalStatus::Returned, "{resp:?}");
+        assert_eq!(
+            wire_text(resp.value.as_ref().unwrap()),
+            "java.math.BigDecimal"
         );
     })
     .expect("smali test ran");

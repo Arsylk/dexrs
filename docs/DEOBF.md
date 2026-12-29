@@ -405,8 +405,9 @@ evaluated as its specification says, for instance `Integer.rotateLeft`, `bitCoun
   `charSequenceLen`). On a scratch object such a call goes to the program class's override,
   and `Object`'s own `toString` and `hashCode` refuse (identity-based, §3.3). `getClass` gives
   a `Class` only for a value whose run-time class every release gives: it refuses on a
-  `MessageDigest`, a `Charset`, a `ByteBuffer`, a `CharBuffer` and a helper object (§3.4) that
-  a factory built, whose implementation classes differ.
+  `MessageDigest`, a `Charset`, a `ByteBuffer`, a `CharBuffer` and a helper object (§3.4) held
+  as an abstract class or interface, whose implementation classes differ. The helper is not
+  asked: a helper object is held with its class.
 - **Integer arithmetic.** The width comes from the IR (`NumKind::Int` or `Long`, which the
   opcode fixes). Int arithmetic wraps at 32 bits: overflow wraps, `/` and `%` see the wrapped
   operands, shift counts mask to 5 bits (6 for long), `-Integer.MIN_VALUE` is
