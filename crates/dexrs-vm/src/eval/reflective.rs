@@ -1774,6 +1774,53 @@ impl Evaluator<'_, '_> {
         Ok(None)
     }
 
+    /// The runtime annotations of `class`, with the `@Inherited` ones of its superclasses if
+    /// `inherited`. Those of a framework class are not known: refuses, unless only an app's
+    /// annotation is `wanted`, which no framework class has.
+    fn class_annotations(
+        &mut self,
+        class: &str,
+        wanted: Option<&str>,
+        inherited: bool,
+    ) -> EvalResult<Vec<TypeId>> {
+        self.charge(1)?;
+        if !class.starts_with('L') {
+            return Ok(Vec::new());
+        }
+        let p = self.cx.program;
+        let s = p.symbols();
+        let in_dex = |desc: &str| s.lookup_type(desc).filter(|&ty| p.class(ty).is_some());
+        let unreadable = Refusal::new(Reason::Unmodelled, "annotations of this class");
+        let Some(first) = in_dex(class) else {
+            return match wanted.and_then(in_dex) {
+                Some(_) => Ok(Vec::new()),
+                None => refuse(Reason::Unmodelled, "annotations of a framework class"),
+            };
+        };
+        let mut found = p.runtime_annotations(first).ok_or(unreadable)?;
+        self.charge(found.len() as u64)?;
+        let marker = s.lookup_type("Ljava/lang/annotation/Inherited;");
+        let mut next = p.class(first).and_then(|c| c.superclass);
+        while let Some((ty, def)) = next
+            .filter(|_| inherited)
+            .and_then(|ty| Some((ty, p.class(ty)?)))
+        {
+            let own = p.runtime_annotations(ty).ok_or(unreadable)?;
+            self.charge(1 + own.len() as u64)?;
+            for a in own {
+                // The framework has no `@Inherited` annotation.
+                let passed_on = p
+                    .runtime_annotations(a)
+                    .is_some_and(|on| marker.is_some_and(|m| on.contains(&m)));
+                if passed_on && !found.contains(&a) {
+                    found.push(a);
+                }
+            }
+            next = def.superclass;
+        }
+        Ok(found)
+    }
+
     /// Sandbox-only `java.lang.Class` reflection methods (`getClassLoader`, `getResourceAsStream`,
     /// `getDeclaredMethods`, `getMethods`, `getDeclaredFields`, `getFields`).
     ///
@@ -1919,13 +1966,41 @@ impl Evaluator<'_, '_> {
                 "()[Ljava/lang/annotation/Annotation;",
             ) => {
                 let res = (|| {
-                    let _ = Self::class_arg(args, 0)?;
-                    self.charge(1)?;
+                    let class = Self::class_arg(args, 0)?;
+                    let found = self.class_annotations(&class, None, name == "getAnnotations")?;
+                    if !found.is_empty() {
+                        return refuse(Reason::Unmodelled, "an annotation as an object");
+                    }
                     jdk::new_array(
                         self,
                         "[Ljava/lang/annotation/Annotation;",
                         ArrData::L(Vec::new()),
                     )
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            (
+                "getAnnotation" | "getDeclaredAnnotation",
+                "(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;",
+            )
+            | ("isAnnotationPresent", "(Ljava/lang/Class;)Z") => {
+                let res = (|| {
+                    let asks = name == "isAnnotationPresent";
+                    let class = Self::class_arg(args, 0)?;
+                    if args.get(1).is_some_and(EvalValue::is_null) {
+                        let message = asks.then_some("annotationClass == null");
+                        return self.throw_java("Ljava/lang/NullPointerException;", message);
+                    }
+                    let wanted = Self::class_arg(args, 1)?;
+                    let inherited = name != "getDeclaredAnnotation";
+                    let wanted_ty = self.cx.program.symbols().lookup_type(&wanted);
+                    let found = self.class_annotations(&class, Some(&wanted), inherited)?;
+                    let present = wanted_ty.is_some_and(|ty| found.contains(&ty));
+                    match (asks, present) {
+                        (true, _) => Ok(Some(EvalValue::boolean(present))),
+                        (false, false) => Ok(Some(EvalValue::Null)),
+                        (false, true) => refuse(Reason::Unmodelled, "an annotation as an object"),
+                    }
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }

@@ -78,6 +78,16 @@ class! {
             Some(EvalValue::I64(if millis { i.0 } else { i.parts().0 }))
         })
     };
+    fn "atOffset" "(Ljava/time/ZoneOffset;)Ljava/time/OffsetDateTime;"
+        => |ev, _, h, _, _, args| {
+            ev.charge(1)?;
+            ev.object_id(&arg(args, 1))?;
+            if ev.native_of::<Utc>(&arg(args, 1)).is_none() {
+                return refuse(Reason::Unmodelled, "Instant.atOffset of this offset");
+            }
+            let ms = with::<Instant, _>(h, |i| i.0)?;
+            ev.alloc_native(make_native(DateTime(ms, OFFSET_DATE_TIME.desc))).map(Some)
+        };
     fn "getNano" "()I" => |ev, _, h, _, _, _| {
         ev.charge(1)?;
         ret_int(with::<Instant, _>(h, |i| i.parts().1)?)
@@ -85,6 +95,100 @@ class! {
     fn "toString" "()Ljava/lang/String;" => |_, _, _, _, _, _| {
         refuse(Reason::Unmodelled, "Instant.toString")
     };
+}
+
+/// `ZoneOffset.UTC`, the only offset there is.
+#[derive(Debug)]
+pub struct Utc;
+
+native_object!(Utc, _s => "Ljava/time/ZoneOffset;",
+    fn to_java_string(&self) -> Option<String> {
+        Some("Z".to_owned())
+    }
+    fn java_equals(&self, other: &dyn super::NativeObject) -> Option<bool> {
+        Some(other.as_any().is::<Self>())
+    }
+    fn java_hash_code(&self) -> Option<i32> {
+        Some(0)
+    }
+);
+
+/// An `OffsetDateTime` or `LocalDateTime` in UTC: its instant and its class.
+#[derive(Debug)]
+pub struct DateTime(i64, &'static str);
+
+native_object!(DateTime, s => s.1);
+
+/// `DateTimeFormatter.ISO_LOCAL_DATE`.
+#[derive(Debug)]
+pub struct IsoLocalDate;
+
+native_object!(IsoLocalDate, _s => "Ljava/time/format/DateTimeFormatter;");
+
+class! {
+    ZONE_OFFSET = "Ljava/time/ZoneOffset;" extends "Ljava/time/ZoneId;"
+        implements ["Ljava/lang/Comparable;"];
+    sget "UTC" "Ljava/time/ZoneOffset;" => |ev, _, _, _| {
+        ev.charge(1)?;
+        ev.singleton("java.time:UTC", |ev| ev.alloc_native(make_native(Utc)))
+    };
+}
+
+class! {
+    OFFSET_DATE_TIME = "Ljava/time/OffsetDateTime;" extends "Ljava/lang/Object;"
+        implements ["Ljava/io/Serializable;", "Ljava/lang/Comparable;"];
+    fn "toLocalDateTime" "()Ljava/time/LocalDateTime;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        let ms = with::<DateTime, _>(h, |d| d.0)?;
+        ev.alloc_native(make_native(DateTime(ms, LOCAL_DATE_TIME.desc))).map(Some)
+    };
+    fn "equals" "(Ljava/lang/Object;)Z" => unmodelled_date_time;
+    fn "hashCode" "()I" => unmodelled_date_time;
+    fn "toString" "()Ljava/lang/String;" => unmodelled_date_time;
+}
+
+class! {
+    LOCAL_DATE_TIME = "Ljava/time/LocalDateTime;" extends "Ljava/lang/Object;"
+        implements ["Ljava/io/Serializable;", "Ljava/lang/Comparable;"];
+    fn "format" "(Ljava/time/format/DateTimeFormatter;)Ljava/lang/String;"
+        => |ev, _, h, _, _, args| {
+            ev.charge(1)?;
+            ev.object_id(&arg(args, 1))?;
+            let ms = with::<DateTime, _>(h, |d| d.0)?;
+            let (year, month, day) = civil_from(ms.div_euclid(DAY));
+            // Other years have a sign.
+            if ev.native_of::<IsoLocalDate>(&arg(args, 1)).is_none() || !(0..=9999).contains(&year)
+            {
+                return refuse(Reason::Unmodelled, "LocalDateTime.format of this format or year");
+            }
+            ev.alloc_str(&format!("{year:04}-{month:02}-{day:02}")).map(Some)
+        };
+    fn "equals" "(Ljava/lang/Object;)Z" => unmodelled_date_time;
+    fn "hashCode" "()I" => unmodelled_date_time;
+    fn "toString" "()Ljava/lang/String;" => unmodelled_date_time;
+}
+
+class! {
+    DATE_TIME_FORMATTER = "Ljava/time/format/DateTimeFormatter;" extends "Ljava/lang/Object;"
+        implements [];
+    sget "ISO_LOCAL_DATE" "Ljava/time/format/DateTimeFormatter;"
+        => |ev, _, _, _| {
+            ev.charge(1)?;
+            ev.singleton("java.time:ISO_LOCAL_DATE", |ev| {
+                ev.alloc_native(make_native(IsoLocalDate))
+            })
+        };
+}
+
+fn unmodelled_date_time(
+    _: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    _: &NativeHandle,
+    _: &str,
+    _: &str,
+    _: &[EvalValue],
+) -> Handled {
+    refuse(Reason::Unmodelled, "member of a java.time date")
 }
 
 fn date_compare(
@@ -441,8 +545,17 @@ class! {
     };
 }
 
-pub static ALL_CLASSES: &[&ClassDef] =
-    &[&DATE, &INSTANT, &FORMAT, &DATE_FORMAT, &SIMPLE_DATE_FORMAT];
+pub static ALL_CLASSES: &[&ClassDef] = &[
+    &DATE,
+    &INSTANT,
+    &ZONE_OFFSET,
+    &OFFSET_DATE_TIME,
+    &LOCAL_DATE_TIME,
+    &DATE_TIME_FORMATTER,
+    &FORMAT,
+    &DATE_FORMAT,
+    &SIMPLE_DATE_FORMAT,
+];
 
 #[cfg(test)]
 mod tests {

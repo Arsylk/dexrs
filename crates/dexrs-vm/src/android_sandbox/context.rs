@@ -1377,6 +1377,18 @@ impl Evaluator<'_, '_> {
                 self.charge(1)
                     .and_then(|()| self.alloc_str("com.android.vending").map(Some)),
             ),
+            ("checkPermission", "(Ljava/lang/String;Ljava/lang/String;)I") => {
+                let (permission, pkg) = (args.get(1)?.clone(), args.get(2)?.clone());
+                Some((|| {
+                    self.charge(1)?;
+                    let own = self.effective_package_name();
+                    // No other app is installed.
+                    if permission.is_null() || self.read_str_opt(&pkg)?.is_none_or(|p| p != own) {
+                        return Ok(Some(EvalValue::I32(-1)));
+                    }
+                    self.check_own_permission(&permission)
+                })())
+            }
             ("hasSystemFeature", "(Ljava/lang/String;)Z") => {
                 // No feature is modelled; optional features report absent.
                 Some(self.charge(1).map(|()| Some(EvalValue::boolean(false))))

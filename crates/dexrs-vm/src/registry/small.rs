@@ -1489,6 +1489,84 @@ class! {
     };
 }
 
+// ---------------------------------------------------------------------------
+// StatFs
+// ---------------------------------------------------------------------------
+
+/// `StatFs` of `/data`, which shared storage is on too.
+#[derive(Debug)]
+pub struct DataSpace;
+
+native_object!(DataSpace, _s => "Landroid/os/StatFs;");
+
+/// The size of a block, and how many there are, are free, and are free for apps: what runidbg
+/// tells native code.
+const DATA_BLOCK: i64 = 4096;
+const DATA_BLOCKS: i64 = 28_835_840;
+const DATA_FREE: i64 = 17_301_504;
+const DATA_AVAILABLE: i64 = 17_268_736;
+
+fn stat_fs(ev: &mut Evaluator<'_, '_>, path: &EvalValue) -> EvalResult<()> {
+    ev.charge(1)?;
+    let Some(raw) = ev.read_str_opt(path)? else {
+        return ev.throw_java(NPE, None);
+    };
+    if !ev.file_exists(&raw) {
+        return ev.throw_java(IAE, Some(&format!("Invalid path: {raw}")));
+    }
+    let path = ev.resolve_vfs_path(&raw);
+    let on_data = ["/data", "/storage/emulated", "/sdcard"]
+        .iter()
+        .filter_map(|root| path.strip_prefix(root))
+        .any(|rest| rest.is_empty() || rest.starts_with('/'));
+    if on_data {
+        Ok(())
+    } else {
+        refuse(Reason::Unmodelled, "StatFs of another file system")
+    }
+}
+
+fn space_call(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    _: &NativeHandle,
+    name: &str,
+    desc: &str,
+    _: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let n = match name.trim_end_matches("Long") {
+        "getBlockSize" => DATA_BLOCK,
+        "getBlockCount" => DATA_BLOCKS,
+        "getFreeBlocks" => DATA_FREE,
+        "getAvailableBlocks" => DATA_AVAILABLE,
+        "getTotalBytes" => DATA_BLOCKS * DATA_BLOCK,
+        "getFreeBytes" => DATA_FREE * DATA_BLOCK,
+        _ => DATA_AVAILABLE * DATA_BLOCK,
+    };
+    Ok(Some(if desc == "()I" {
+        EvalValue::I32(n as i32)
+    } else {
+        EvalValue::I64(n)
+    }))
+}
+
+class! {
+    STAT_FS = "Landroid/os/StatFs;" extends "Ljava/lang/Object;" implements [];
+    new "(Ljava/lang/String;)V" => |ev, recv, _, args| {
+        stat_fs(ev, &arg(args, 1))?;
+        ev.init_native_obj(recv, make_native(DataSpace))
+    };
+    fn "restat" "(Ljava/lang/String;)V" => |ev, _, _, _, _, args| {
+        stat_fs(ev, &arg(args, 1))?;
+        void()
+    };
+    fn "getBlockSize" | "getBlockCount" | "getFreeBlocks" | "getAvailableBlocks" "()I"
+        => space_call;
+    fn "getBlockSizeLong" | "getBlockCountLong" | "getFreeBlocksLong" | "getAvailableBlocksLong"
+        | "getTotalBytes" | "getFreeBytes" | "getAvailableBytes" "()J" => space_call;
+}
+
 class! {
     TRACE = "Landroid/os/Trace;" extends "Ljava/lang/Object;" implements [];
     static "beginSection" "(Ljava/lang/String;)V" => |ev, _, _, _, _| {
@@ -1558,5 +1636,6 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &THREAD_POLICY_BUILDER,
     &VM_POLICY_BUILDER,
     &GLES20,
+    &STAT_FS,
     &TRACE,
 ];

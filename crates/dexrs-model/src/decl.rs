@@ -17,7 +17,8 @@
 use std::collections::HashMap;
 
 use dexrs_format::{
-    AccessFlags, AnnotationSet, ClassDefItem, Dex, EncodedAnnotation, EncodedValue, MethodHandleIdx,
+    AccessFlags, AnnotationSet, ClassDefItem, Dex, EncodedAnnotation, EncodedValue,
+    MethodHandleIdx, Visibility,
 };
 
 use crate::classset::{SetClass, SetField, SetMethod, SetValue};
@@ -382,6 +383,28 @@ impl Program<'_> {
         }
         decl.signature = self.signature_of(dex, map, set);
         decl
+    }
+
+    /// The types of the annotations that reflection sees on class `ty` itself, those of
+    /// `VISIBILITY_RUNTIME`. `None` for a class no DEX file defines, and when they cannot be
+    /// read.
+    #[must_use]
+    pub fn runtime_annotations(&self, ty: TypeId) -> Option<Vec<TypeId>> {
+        let (dex, map, item) = self.dex_parts(self.class(ty)?)?;
+        let Some(dir) = dex.annotations_directory(&item).ok()? else {
+            return Some(Vec::new());
+        };
+        let Some(set) = dir.class_annotations().ok()? else {
+            return Some(Vec::new());
+        };
+        let mut out = Vec::new();
+        for a in &set {
+            let a = a.ok()?;
+            if a.visibility == Visibility::Runtime {
+                out.push(map.ty(a.annotation.type_idx)?);
+            }
+        }
+        Some(out)
     }
 
     fn set_class_decl(

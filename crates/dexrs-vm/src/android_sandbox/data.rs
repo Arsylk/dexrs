@@ -1531,6 +1531,17 @@ impl Evaluator<'_, '_> {
                     Ok(None)
                 })())
             }
+            // `new Bundle(this)`: a copy of the map, with the same values.
+            ("clone", "()Ljava/lang/Object;") => Some((|| {
+                self.charge(1)?;
+                let map = match self.android_obj_by_id(recv_id) {
+                    Some(AndroidObj::Bundle(map)) => map.clone(),
+                    _ => BTreeMap::new(),
+                };
+                self.charge(map.len() as u64)?;
+                self.alloc_android_obj("Landroid/os/Bundle;", AndroidObj::Bundle(map))
+                    .map(Some)
+            })()),
             ("getString", "(Ljava/lang/String;)Ljava/lang/String;") => {
                 let key_arg = args.get(1)?.clone();
                 Some((|| {

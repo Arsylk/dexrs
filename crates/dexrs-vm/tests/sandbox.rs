@@ -15879,6 +15879,19 @@ const PERMISSIONS_SMALI: &str = r#".class public Ltest/Permissions;
     invoke-virtual {p0, v1}, Landroid/content/Context;->checkSelfPermission(Ljava/lang/String;)I
     move-result v1
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    # Of the app by its name, and of one that is not installed.
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
+    move-result-object v2
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageName()Ljava/lang/String;
+    move-result-object v3
+    const-string v1, "android.permission.WAKE_LOCK"
+    invoke-virtual {v2, v1, v3}, Landroid/content/pm/PackageManager;->checkPermission(Ljava/lang/String;Ljava/lang/String;)I
+    move-result v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v3, "com.google.android.gms"
+    invoke-virtual {v2, v1, v3}, Landroid/content/pm/PackageManager;->checkPermission(Ljava/lang/String;Ljava/lang/String;)I
+    move-result v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
     invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v0
     return-object v0
@@ -15898,7 +15911,7 @@ fn an_app_has_the_install_time_permissions_of_its_manifest() {
         let req = base_req(run, vec![context]);
         let resp = eval_sandbox(p, &lift, None, Some(&DiscoveryApk), &req);
         assert_eq!(resp.status, EvalStatus::Returned, "{resp:?}");
-        assert_eq!(wire_text(resp.value.as_ref().unwrap()), "00-1-1");
+        assert_eq!(wire_text(resp.value.as_ref().unwrap()), "00-1-10-1");
     })
     .expect("smali test ran");
 }
@@ -16045,4 +16058,230 @@ fn an_open_helper_creates_and_upgrades_its_database() {
         );
     })
     .expect("smali test ran");
+}
+
+const MARK_SMALI: &str = r".class public interface abstract annotation Ltest/Mark;
+.super Ljava/lang/Object;
+.implements Ljava/lang/annotation/Annotation;
+
+.annotation runtime Ljava/lang/annotation/Inherited;
+.end annotation
+";
+
+const PLAIN_SMALI: &str = r".class public interface abstract annotation Ltest/Plain;
+.super Ljava/lang/Object;
+.implements Ljava/lang/annotation/Annotation;
+";
+
+const ANNOTATED_SMALI: &str = r".class public Ltest/Annotated;
+.super Ljava/lang/Object;
+
+.annotation runtime Ltest/Mark;
+.end annotation
+
+.annotation runtime Ltest/Plain;
+.end annotation
+
+.annotation build Ltest/Annotations;
+.end annotation
+";
+
+const ANNOTATIONS_SMALI: &str = r#".class public Ltest/Annotations;
+.super Ltest/Annotated;
+
+.method private static ask(Ljava/lang/StringBuilder;Ljava/lang/Class;Ljava/lang/Class;)V
+    .registers 4
+    invoke-virtual {p1, p2}, Ljava/lang/Class;->isAnnotationPresent(Ljava/lang/Class;)Z
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method private static none(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    .registers 3
+    if-nez p1, :some
+    const-string v0, "-"
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :some
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 7
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-class v1, Ltest/Annotated;
+    const-class v2, Ltest/Annotations;
+    const-class v3, Ltest/Mark;
+    const-class v4, Ltest/Plain;
+    invoke-static {v0, v1, v3}, Ltest/Annotations;->ask(Ljava/lang/StringBuilder;Ljava/lang/Class;Ljava/lang/Class;)V
+    invoke-static {v0, v1, v4}, Ltest/Annotations;->ask(Ljava/lang/StringBuilder;Ljava/lang/Class;Ljava/lang/Class;)V
+    # Not kept for reflection.
+    invoke-static {v0, v1, v2}, Ltest/Annotations;->ask(Ljava/lang/StringBuilder;Ljava/lang/Class;Ljava/lang/Class;)V
+    # The subclass inherits one of them.
+    invoke-static {v0, v2, v3}, Ltest/Annotations;->ask(Ljava/lang/StringBuilder;Ljava/lang/Class;Ljava/lang/Class;)V
+    invoke-static {v0, v2, v4}, Ltest/Annotations;->ask(Ljava/lang/StringBuilder;Ljava/lang/Class;Ljava/lang/Class;)V
+    invoke-virtual {v2, v4}, Ljava/lang/Class;->getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Annotations;->none(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v2, v3}, Ljava/lang/Class;->getDeclaredAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Annotations;->none(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    const-class v5, Ljava/lang/String;
+    invoke-virtual {v5, v3}, Ljava/lang/Class;->getAnnotation(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;
+    move-result-object v5
+    invoke-static {v0, v5}, Ltest/Annotations;->none(Ljava/lang/StringBuilder;Ljava/lang/Object;)V
+    invoke-virtual {v2}, Ljava/lang/Class;->getDeclaredAnnotations()[Ljava/lang/annotation/Annotation;
+    move-result-object v5
+    array-length v5, v5
+    invoke-virtual {v0, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static present()Ljava/lang/String;
+    .registers 1
+    const-class v0, Ltest/Annotations;
+    invoke-virtual {v0}, Ljava/lang/Class;->getAnnotations()[Ljava/lang/annotation/Annotation;
+    const/4 v0, 0x0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn a_class_tells_its_runtime_annotations() {
+    let sources = [
+        ("Mark.smali", MARK_SMALI),
+        ("Plain.smali", PLAIN_SMALI),
+        ("Annotated.smali", ANNOTATED_SMALI),
+        ("Annotations.smali", ANNOTATIONS_SMALI),
+    ];
+    assert_eq!(run_texts("Ltest/Annotations;", &sources), "11010---0");
+    // An annotation that is there is refused, not left out.
+    with_smali(&sources, |p| {
+        let lift = lift_fn(p);
+        let present = find_method(p, "Ltest/Annotations;", "present", "()Ljava/lang/String;");
+        let resp = eval_sandbox(p, &lift, None, None, &base_req(present, vec![]));
+        assert_ne!(resp.status, EvalStatus::Returned, "{resp:?}");
+    })
+    .expect("smali test ran");
+}
+
+const BUNDLE_CLONE_SMALI: &str = r#".class public Ltest/BundleClone;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v1, Landroid/os/Bundle;
+    invoke-direct {v1}, Landroid/os/Bundle;-><init>()V
+    new-instance v2, Landroid/os/Bundle;
+    invoke-direct {v2}, Landroid/os/Bundle;-><init>()V
+    const-string v3, "k"
+    invoke-virtual {v1, v3, v2}, Landroid/os/Bundle;->putBundle(Ljava/lang/String;Landroid/os/Bundle;)V
+    invoke-virtual {v1}, Landroid/os/Bundle;->clone()Ljava/lang/Object;
+    move-result-object v4
+    check-cast v4, Landroid/os/Bundle;
+    invoke-virtual {v1}, Landroid/os/Bundle;->clear()V
+    invoke-virtual {v1}, Landroid/os/Bundle;->size()I
+    move-result v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Landroid/os/Bundle;->size()I
+    move-result v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    # The values are not copied.
+    invoke-virtual {v4, v3}, Landroid/os/Bundle;->getBundle(Ljava/lang/String;)Landroid/os/Bundle;
+    move-result-object v1
+    if-ne v1, v2, :copied
+    const-string v1, "same"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :copied
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn a_cloned_bundle_has_its_own_map_of_the_same_values() {
+    assert_eq!(run_text("Ltest/BundleClone;", BUNDLE_CLONE_SMALI), "01same");
+}
+
+const STAT_FS_SMALI: &str = r#".class public Ltest/Space;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 8
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v1, Landroid/os/StatFs;
+    const-string v2, "/data"
+    invoke-direct {v1, v2}, Landroid/os/StatFs;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v1}, Landroid/os/StatFs;->getBlockSize()I
+    move-result v2
+    int-to-long v2, v2
+    invoke-virtual {v1}, Landroid/os/StatFs;->getAvailableBlocks()I
+    move-result v4
+    int-to-long v4, v4
+    mul-long/2addr v2, v4
+    invoke-virtual {v1}, Landroid/os/StatFs;->getAvailableBytes()J
+    move-result-wide v4
+    cmp-long v2, v2, v4
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Landroid/os/StatFs;->getTotalBytes()J
+    move-result-wide v2
+    cmp-long v2, v2, v4
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    :try_start
+    const-string v2, "/data/none"
+    invoke-virtual {v1, v2}, Landroid/os/StatFs;->restat(Ljava/lang/String;)V
+    :try_end
+    .catch Ljava/lang/IllegalArgumentException; {:try_start .. :try_end} :bad
+    goto :done
+    :bad
+    move-exception v2
+    invoke-virtual {v2}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :done
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn stat_fs_tells_the_space_of_the_data_partition() {
+    assert_eq!(
+        run_text("Ltest/Space;", STAT_FS_SMALI),
+        "01Invalid path: /data/none"
+    );
+}
+
+const UTC_DATE_SMALI: &str = r".class public Ltest/UtcDate;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 3
+    # 2024-02-29T12:00:00Z
+    const-wide v0, 0x18df4bc5600L
+    invoke-static {v0, v1}, Ljava/time/Instant;->ofEpochMilli(J)Ljava/time/Instant;
+    move-result-object v0
+    sget-object v1, Ljava/time/ZoneOffset;->UTC:Ljava/time/ZoneOffset;
+    invoke-virtual {v0, v1}, Ljava/time/Instant;->atOffset(Ljava/time/ZoneOffset;)Ljava/time/OffsetDateTime;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/time/OffsetDateTime;->toLocalDateTime()Ljava/time/LocalDateTime;
+    move-result-object v0
+    sget-object v1, Ljava/time/format/DateTimeFormatter;->ISO_LOCAL_DATE:Ljava/time/format/DateTimeFormatter;
+    invoke-virtual {v0, v1}, Ljava/time/LocalDateTime;->format(Ljava/time/format/DateTimeFormatter;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+#[test]
+fn an_instant_has_its_iso_date_in_utc() {
+    assert_eq!(run_text("Ltest/UtcDate;", UTC_DATE_SMALI), "2024-02-29");
 }
