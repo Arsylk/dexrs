@@ -948,9 +948,8 @@ fn extract_provider_init_orders_from_xml(
     let mut out = std::collections::HashMap::new();
     let mut rest = xml;
     while let Some(pos) = rest.find("<provider") {
-        let after = match rest.get(pos + "<provider".len()..) {
-            Some(after) => after,
-            None => break,
+        let Some(after) = rest.get(pos + "<provider".len()..) else {
+            break;
         };
         let next = after.as_bytes().first().copied();
         if !matches!(next, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')) {
