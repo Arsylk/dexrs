@@ -620,6 +620,107 @@ class! {
     fn "setSound" "(Landroid/net/Uri;Landroid/media/AudioAttributes;)V" => channel_setting;
 }
 
+/// `PowerManager.WakeLock`. Nothing here sleeps, so it only keeps the counts.
+#[derive(Debug)]
+pub struct WakeLock {
+    tag: String,
+    counted: bool,
+    held: bool,
+    /// Acquired and not released, by a call or by a timeout.
+    internal: i32,
+    /// Acquired and not released by a call.
+    external: i32,
+    /// When the `acquire(long)` calls time out, in uptime.
+    timeouts: Vec<i64>,
+}
+
+native_object!(WakeLock, _s => "Landroid/os/PowerManager$WakeLock;");
+
+impl WakeLock {
+    fn acquire(&mut self) {
+        self.internal = self.internal.saturating_add(1);
+        self.external = self.external.saturating_add(1);
+        if !self.counted || self.internal == 1 {
+            self.timeouts.clear();
+            self.held = true;
+        }
+    }
+
+    fn release(&mut self, timeout: bool) {
+        self.internal = (self.internal - 1).max(0);
+        if !timeout {
+            self.external = self.external.saturating_sub(1);
+        }
+        if !self.counted || self.internal == 0 {
+            self.timeouts.clear();
+            self.held = false;
+        }
+    }
+
+    /// Lets the timeouts up to `now` happen.
+    fn expire(&mut self, now: i64) {
+        while let Some(i) = self.timeouts.iter().position(|&at| at <= now) {
+            self.timeouts.swap_remove(i);
+            self.release(true);
+        }
+    }
+}
+
+fn wake_lock(
+    ev: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    let now = ev.sandbox.as_ref().map_or(0, |sb| sb.clock.uptime_ms());
+    let pending = with::<WakeLock, _>(h, |w| w.timeouts.len())?;
+    ev.charge(1 + pending as u64)?;
+    with::<WakeLock, _>(h, |w| w.expire(now))?;
+    match name {
+        "isHeld" => return ret_bool(with::<WakeLock, _>(h, |w| w.held)?),
+        "setReferenceCounted" => {
+            let on = int(args, 1)? != 0;
+            with::<WakeLock, _>(h, |w| w.counted = on)?;
+        }
+        "acquire" => {
+            let timeout = if desc == "(J)V" {
+                Some(now.saturating_add(long(args, 1)?.max(0)))
+            } else {
+                None
+            };
+            with::<WakeLock, _>(h, |w| {
+                w.acquire();
+                w.timeouts.extend(timeout);
+            })?;
+        }
+        _ => {
+            let missing = with::<WakeLock, _>(h, |w| {
+                w.release(false);
+                (w.counted && w.external < 0).then(|| w.tag.clone())
+            })?;
+            if let Some(tag) = missing {
+                let msg = format!("WakeLock under-locked {tag}");
+                return ev.throw_java("Ljava/lang/RuntimeException;", Some(&msg));
+            }
+        }
+    }
+    void()
+}
+
+class! {
+    WAKE_LOCK = "Landroid/os/PowerManager$WakeLock;" extends "Ljava/lang/Object;" implements [];
+    fn "acquire" | "release" "()V" => wake_lock;
+    fn "acquire" "(J)V" => wake_lock;
+    fn "release" "(I)V" => wake_lock;
+    fn "setReferenceCounted" "(Z)V" => wake_lock;
+    fn "isHeld" "()Z" => wake_lock;
+    fn "toString" "()Ljava/lang/String;" => |_, _, _, _, _, _| {
+        refuse(Reason::Unmodelled, "WakeLock.toString")
+    };
+}
+
 /// How a notification looks and sounds, which nothing here shows.
 fn channel_setting(
     ev: &mut Evaluator<'_, '_>,
@@ -634,6 +735,45 @@ fn channel_setting(
 }
 
 impl Evaluator<'_, '_> {
+    /// `PowerManager.newWakeLock(level, tag)`.
+    pub(crate) fn new_wake_lock(&mut self, args: &[EvalValue]) -> Handled {
+        self.charge(1)?;
+        // The levels from PARTIAL_WAKE_LOCK to DRAW_WAKE_LOCK; the high half holds flags.
+        if !matches!(
+            int(args, 1)? & 0xffff,
+            0x01 | 0x06 | 0x0a | 0x1a | 0x20 | 0x40 | 0x80
+        ) {
+            return self.throw_java(IAE, Some("Must specify a valid wake lock level."));
+        }
+        let Some(tag) = self.read_str_opt(&arg(args, 2))? else {
+            return self.throw_java(IAE, Some("The tag must not be null."));
+        };
+        self.alloc_native(make_native(WakeLock {
+            tag,
+            counted: true,
+            held: false,
+            internal: 0,
+            external: 0,
+            timeouts: Vec::new(),
+        }))
+        .map(Some)
+    }
+
+    /// `NotificationManager.setNotificationDelegate(delegate)`: a package that is not
+    /// installed changes nothing.
+    pub(crate) fn set_notification_delegate(&mut self, delegate: &EvalValue) -> Handled {
+        self.charge(1)?;
+        let delegate = self.read_str_opt(delegate)?;
+        if let Some(sb) = &mut self.sandbox {
+            let own = sb.apk_ctx.and_then(|c| c.package_name());
+            let installed = |d: &String| own.is_none_or(|own| own == d);
+            if delegate.as_ref().is_none_or(installed) {
+                sb.android.notification_delegate = delegate;
+            }
+        }
+        void()
+    }
+
     /// The members of `NotificationManager` about channels.
     pub(crate) fn notification_channel_call(
         &mut self,
@@ -1338,6 +1478,7 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &RESULT_RECEIVER,
     &FILE_OBSERVER,
     &NOTIFICATION_CHANNEL,
+    &WAKE_LOCK,
     &SETTINGS_SECURE,
     &SETTINGS_GLOBAL,
     &SETTINGS_SYSTEM,

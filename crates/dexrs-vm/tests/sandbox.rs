@@ -15419,3 +15419,405 @@ fn classes_and_helper_numbers_append_as_text() {
     })
     .expect("smali test ran");
 }
+
+const CLONE_BASE_SMALI: &str = r".class public Ltest/CloneBase;
+.super Ljava/lang/Object;
+
+.field private a:I
+.field public arr:[I
+
+.method public constructor <init>()V
+    .registers 3
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    const/4 v0, 0x5
+    iput v0, p0, Ltest/CloneBase;->a:I
+    const/4 v1, 0x1
+    new-array v1, v1, [I
+    iput-object v1, p0, Ltest/CloneBase;->arr:[I
+    return-void
+.end method
+
+.method public setA(I)V
+    .registers 2
+    iput p1, p0, Ltest/CloneBase;->a:I
+    return-void
+.end method
+
+.method public getA()I
+    .registers 2
+    iget v0, p0, Ltest/CloneBase;->a:I
+    return v0
+.end method
+
+.method public copy()Ljava/lang/Object;
+    .registers 2
+    invoke-super {p0}, Ljava/lang/Object;->clone()Ljava/lang/Object;
+    move-result-object v0
+    return-object v0
+.end method
+";
+
+const CLONE_MAP_SMALI: &str = r".class public Ltest/CloneMap;
+.super Ljava/util/HashMap;
+
+.field public tag:I
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/util/HashMap;-><init>()V
+    return-void
+.end method
+";
+
+const CLONE_SMALI: &str = r#".class public Ltest/Clone;
+.super Ltest/CloneBase;
+.implements Ljava/lang/Cloneable;
+
+.field public b:J
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ltest/CloneBase;-><init>()V
+    return-void
+.end method
+
+.method private static add(Ljava/lang/StringBuilder;I)V
+    .registers 3
+    invoke-virtual {p0, p1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v0, ","
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 9
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    new-instance v1, Ltest/Clone;
+    invoke-direct {v1}, Ltest/Clone;-><init>()V
+    const-wide/16 v4, 0x7
+    iput-wide v4, v1, Ltest/Clone;->b:J
+    invoke-virtual {v1}, Ltest/Clone;->copy()Ljava/lang/Object;
+    move-result-object v2
+    check-cast v2, Ltest/Clone;
+    # The copy has its own fields and shares what they refer to.
+    const/16 v3, 0x9
+    invoke-virtual {v1, v3}, Ltest/Clone;->setA(I)V
+    iget-object v6, v1, Ltest/CloneBase;->arr:[I
+    const/4 v7, 0x0
+    aput v3, v6, v7
+    invoke-virtual {v2}, Ltest/Clone;->getA()I
+    move-result v3
+    invoke-static {v0, v3}, Ltest/Clone;->add(Ljava/lang/StringBuilder;I)V
+    iget-wide v4, v2, Ltest/Clone;->b:J
+    long-to-int v3, v4
+    invoke-static {v0, v3}, Ltest/Clone;->add(Ljava/lang/StringBuilder;I)V
+    iget-object v6, v2, Ltest/CloneBase;->arr:[I
+    aget v3, v6, v7
+    invoke-static {v0, v3}, Ltest/Clone;->add(Ljava/lang/StringBuilder;I)V
+    invoke-virtual {v1, v2}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v3
+    invoke-static {v0, v3}, Ltest/Clone;->add(Ljava/lang/StringBuilder;I)V
+    # A subclass of a framework class keeps its class and fields.
+    new-instance v1, Ltest/CloneMap;
+    invoke-direct {v1}, Ltest/CloneMap;-><init>()V
+    const/4 v3, 0x3
+    iput v3, v1, Ltest/CloneMap;->tag:I
+    const-string v6, "k"
+    invoke-virtual {v1, v6, v6}, Ltest/CloneMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    invoke-virtual {v1}, Ltest/CloneMap;->clone()Ljava/lang/Object;
+    move-result-object v2
+    check-cast v2, Ltest/CloneMap;
+    invoke-virtual {v1}, Ltest/CloneMap;->clear()V
+    iget v3, v2, Ltest/CloneMap;->tag:I
+    invoke-static {v0, v3}, Ltest/Clone;->add(Ljava/lang/StringBuilder;I)V
+    invoke-virtual {v2}, Ltest/CloneMap;->size()I
+    move-result v3
+    invoke-static {v0, v3}, Ltest/Clone;->add(Ljava/lang/StringBuilder;I)V
+    new-instance v1, Ltest/CloneBase;
+    invoke-direct {v1}, Ltest/CloneBase;-><init>()V
+    :try_start
+    invoke-virtual {v1}, Ltest/CloneBase;->copy()Ljava/lang/Object;
+    :try_end
+    .catch Ljava/lang/CloneNotSupportedException; {:try_start .. :try_end} :caught
+    goto :end
+    :caught
+    move-exception v1
+    invoke-virtual {v1}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :end
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+/// Runs `class.run()` of a program of several classes.
+fn run_texts(class: &str, sources: &[(&str, &str)]) -> String {
+    with_smali(sources, |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, class, "run", "()Ljava/lang/String;");
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let rep = sess.call(&base_req(run, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        wire_text(rep.response.value.as_ref().unwrap())
+    })
+    .expect("smali test ran")
+}
+
+#[test]
+fn object_clone_copies_an_apps_own_cloneable() {
+    let sources = [
+        ("CloneBase.smali", CLONE_BASE_SMALI),
+        ("CloneMap.smali", CLONE_MAP_SMALI),
+        ("Clone.smali", CLONE_SMALI),
+    ];
+    assert_eq!(
+        run_texts("Ltest/Clone;", &sources),
+        "5,7,9,0,3,1,Class test.CloneBase doesn't implement Cloneable"
+    );
+}
+
+/// A map of one entry, `x` to `value`, which is also that entry.
+const OWN_MAP_SMALI: &str = r#".class public Ltest/OwnMap;
+.super Ljava/lang/Object;
+.implements Ljava/util/Map;
+.implements Ljava/util/Map$Entry;
+
+.field private final value:Ljava/lang/Object;
+
+.method public constructor <init>(Ljava/lang/Object;)V
+    .registers 2
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, Ltest/OwnMap;->value:Ljava/lang/Object;
+    return-void
+.end method
+
+.method public size()I
+    .registers 2
+    const/4 v0, 0x1
+    return v0
+.end method
+
+.method public getKey()Ljava/lang/Object;
+    .registers 2
+    const-string v0, "x"
+    return-object v0
+.end method
+
+.method public getValue()Ljava/lang/Object;
+    .registers 2
+    iget-object v0, p0, Ltest/OwnMap;->value:Ljava/lang/Object;
+    return-object v0
+.end method
+
+.method public containsKey(Ljava/lang/Object;)Z
+    .registers 3
+    const-string v0, "x"
+    invoke-virtual {v0, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    return v0
+.end method
+
+.method public get(Ljava/lang/Object;)Ljava/lang/Object;
+    .registers 3
+    # As a sorted map does with a key it cannot compare.
+    check-cast p1, Ljava/lang/String;
+    invoke-virtual {p0, p1}, Ltest/OwnMap;->containsKey(Ljava/lang/Object;)Z
+    move-result v0
+    if-nez v0, :found
+    const/4 v0, 0x0
+    return-object v0
+    :found
+    iget-object v0, p0, Ltest/OwnMap;->value:Ljava/lang/Object;
+    return-object v0
+.end method
+
+.method public entrySet()Ljava/util/Set;
+    .registers 2
+    invoke-static {p0}, Ljava/util/Collections;->singleton(Ljava/lang/Object;)Ljava/util/Set;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public equals(Ljava/lang/Object;)Z
+    .registers 3
+    new-instance v0, Ljava/util/HashMap;
+    invoke-direct {v0, p0}, Ljava/util/HashMap;-><init>(Ljava/util/Map;)V
+    invoke-virtual {v0, p1}, Ljava/util/HashMap;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    return v0
+.end method
+
+.method private static add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    .registers 4
+    invoke-virtual {p1, p2}, Ljava/lang/Object;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 8
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v5, "x"
+    const/4 v6, 0x0
+    new-instance v1, Ltest/OwnMap;
+    invoke-direct {v1, v5}, Ltest/OwnMap;-><init>(Ljava/lang/Object;)V
+    new-instance v2, Ltest/OwnMap;
+    invoke-direct {v2, v6}, Ltest/OwnMap;-><init>(Ljava/lang/Object;)V
+    new-instance v3, Ljava/util/HashMap;
+    invoke-direct {v3}, Ljava/util/HashMap;-><init>()V
+    # Empty: 0
+    invoke-static {v0, v3, v1}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-virtual {v3, v5, v5}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    # {x=x} and its own map, both ways: 11
+    invoke-static {v0, v3, v1}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v1, v3}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    # Another value, and no map: 00
+    invoke-static {v0, v3, v2}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v3, v5}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    # An unmodifiable view, both ways, and against the own map: 111
+    invoke-static {v3}, Ljava/util/Collections;->unmodifiableMap(Ljava/util/Map;)Ljava/util/Map;
+    move-result-object v4
+    invoke-static {v0, v3, v4}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v4, v3}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v4, v1}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    # The entry: 1
+    invoke-virtual {v3}, Ljava/util/HashMap;->entrySet()Ljava/util/Set;
+    move-result-object v4
+    invoke-interface {v4}, Ljava/util/Set;->iterator()Ljava/util/Iterator;
+    move-result-object v4
+    invoke-interface {v4}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+    move-result-object v4
+    invoke-static {v0, v4, v1}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    # A null value is not a missing key: 1, then 0
+    invoke-virtual {v3, v5, v6}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    invoke-static {v0, v3, v2}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-virtual {v3}, Ljava/util/HashMap;->clear()V
+    const-string v4, "y"
+    invoke-virtual {v3, v4, v6}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    invoke-static {v0, v3, v2}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    # A key of a class the other map does not take: 0
+    invoke-virtual {v3}, Ljava/util/HashMap;->clear()V
+    invoke-virtual {v3, v0, v5}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+    invoke-static {v0, v3, v1}, Ltest/OwnMap;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+/// A framework map was never equal to an app's own or to an unmodifiable view.
+#[test]
+fn framework_maps_equal_an_apps_own() {
+    assert_eq!(run_text("Ltest/OwnMap;", OWN_MAP_SMALI), "011001111100");
+}
+
+const PHONE_STATE_SMALI: &str = r#".class public Ltest/PhoneState;
+.super Ljava/lang/Object;
+
+.method private static add(Ljava/lang/StringBuilder;Landroid/os/PowerManager$WakeLock;)V
+    .registers 3
+    invoke-virtual {p1}, Landroid/os/PowerManager$WakeLock;->isHeld()Z
+    move-result v0
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run(Landroid/content/Context;)Ljava/lang/String;
+    .registers 9
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, "power"
+    invoke-virtual {p0, v1}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Landroid/os/PowerManager;
+    const/4 v2, 0x1
+    const-string v3, "t"
+    invoke-virtual {v1, v2, v3}, Landroid/os/PowerManager;->newWakeLock(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;
+    move-result-object v2
+    invoke-static {v0, v2}, Ltest/PhoneState;->add(Ljava/lang/StringBuilder;Landroid/os/PowerManager$WakeLock;)V
+    # Counted: two acquires need two releases.
+    invoke-virtual {v2}, Landroid/os/PowerManager$WakeLock;->acquire()V
+    invoke-virtual {v2}, Landroid/os/PowerManager$WakeLock;->acquire()V
+    invoke-virtual {v2}, Landroid/os/PowerManager$WakeLock;->release()V
+    invoke-static {v0, v2}, Ltest/PhoneState;->add(Ljava/lang/StringBuilder;Landroid/os/PowerManager$WakeLock;)V
+    invoke-virtual {v2}, Landroid/os/PowerManager$WakeLock;->release()V
+    invoke-static {v0, v2}, Ltest/PhoneState;->add(Ljava/lang/StringBuilder;Landroid/os/PowerManager$WakeLock;)V
+    # A timeout releases it, after which release() is no error.
+    const-wide/16 v4, 0x32
+    invoke-virtual {v2, v4, v5}, Landroid/os/PowerManager$WakeLock;->acquire(J)V
+    invoke-static {v0, v2}, Ltest/PhoneState;->add(Ljava/lang/StringBuilder;Landroid/os/PowerManager$WakeLock;)V
+    invoke-static {v4, v5}, Landroid/os/SystemClock;->sleep(J)V
+    invoke-static {v0, v2}, Ltest/PhoneState;->add(Ljava/lang/StringBuilder;Landroid/os/PowerManager$WakeLock;)V
+    invoke-virtual {v2}, Landroid/os/PowerManager$WakeLock;->release()V
+    :try_start
+    invoke-virtual {v2}, Landroid/os/PowerManager$WakeLock;->release()V
+    :try_end
+    .catch Ljava/lang/RuntimeException; {:try_start .. :try_end} :caught
+    goto :rest
+    :caught
+    move-exception v1
+    invoke-virtual {v1}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :rest
+    const-string v1, "notification"
+    invoke-virtual {p0, v1}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Landroid/app/NotificationManager;
+    invoke-virtual {v1, v3}, Landroid/app/NotificationManager;->setNotificationDelegate(Ljava/lang/String;)V
+    invoke-virtual {v1}, Landroid/app/NotificationManager;->getNotificationDelegate()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const/4 v2, 0x0
+    invoke-virtual {v1, v2}, Landroid/app/NotificationManager;->setNotificationDelegate(Ljava/lang/String;)V
+    invoke-virtual {v1}, Landroid/app/NotificationManager;->getNotificationDelegate()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    new-instance v1, Landroid/app/ActivityManager$RunningAppProcessInfo;
+    invoke-direct {v1}, Landroid/app/ActivityManager$RunningAppProcessInfo;-><init>()V
+    invoke-static {v1}, Landroid/app/ActivityManager;->getMyMemoryState(Landroid/app/ActivityManager$RunningAppProcessInfo;)V
+    iget v1, v1, Landroid/app/ActivityManager$RunningAppProcessInfo;->importance:I
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    # Rounds down before 1970.
+    const-wide/16 v4, -0x1
+    new-instance v1, Ljava/util/Date;
+    invoke-direct {v1, v4, v5}, Ljava/util/Date;-><init>(J)V
+    invoke-virtual {v1}, Ljava/util/Date;->toInstant()Ljava/time/Instant;
+    move-result-object v1
+    invoke-virtual {v1}, Ljava/time/Instant;->getEpochSecond()J
+    move-result-wide v4
+    invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/time/Instant;->getNano()I
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn wake_locks_the_notification_delegate_and_the_memory_state() {
+    with_smali(&[("PhoneState.smali", PHONE_STATE_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let desc = "(Landroid/content/Context;)Ljava/lang/String;";
+        let run = find_method(p, "Ltest/PhoneState;", "run", desc);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let context = WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+        let rep = sess.call(&base_req(run, vec![context]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "01010WakeLock under-locked ttnull100-1999000000"
+        );
+    })
+    .expect("smali test ran");
+}

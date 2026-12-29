@@ -282,6 +282,8 @@ pub(crate) struct AndroidSandboxState {
     pub locale: Option<EvalValue>,
     /// The notification channels the app created, by id.
     pub channels: BTreeMap<String, EvalValue>,
+    /// The package `NotificationManager.setNotificationDelegate` set.
+    pub notification_delegate: Option<String>,
     /// The loggers of `java.util.logging`.
     pub logging: crate::registry::logging::LogState,
     /// Native libraries loaded via `System.loadLibrary` / `System.load` in this session.
@@ -614,7 +616,8 @@ impl Evaluator<'_, '_> {
         false
     }
 
-    fn is_program_subclass_instance(&self, recv: &EvalValue) -> bool {
+    /// Whether `recv` is an instance of a program class.
+    pub(crate) fn is_program_subclass_instance(&self, recv: &EvalValue) -> bool {
         let EvalValue::Ref(id) = recv else {
             return false;
         };
@@ -1325,6 +1328,54 @@ impl Evaluator<'_, '_> {
         self.heap.array(&ty, data).map(Some)
     }
 
+    /// `Object.clone()` of a program's own object: a shallow copy, if its class is `Cloneable`.
+    fn clone_program_object(&mut self, recv: &EvalValue) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        if !self.instance_of(recv, "Ljava/lang/Cloneable;")? {
+            let class = self.heap.runtime_desc(recv).unwrap_or_default();
+            let name = jdk::stack::binary_class_name(&class);
+            return self.throw_java(
+                "Ljava/lang/CloneNotSupportedException;",
+                Some(&format!("Class {name} doesn't implement Cloneable")),
+            );
+        }
+        self.clone_fields(recv).map(Some)
+    }
+
+    /// A new object with the class and the field values of scratch object `v`.
+    fn clone_fields(&mut self, v: &EvalValue) -> EvalResult<EvalValue> {
+        let id = self.object_id(v)?;
+        if let Some(Obj::Scratch(s)) = self.heap.get(id) {
+            let fields = s.fields.len() as u64;
+            self.charge(fields)?;
+        }
+        match self.heap.clone_scratch(id)? {
+            Some(copy) => Ok(EvalValue::Ref(copy)),
+            None => refuse(Reason::Unmodelled, "clone of this object"),
+        }
+    }
+
+    /// What `clone()` of a framework class returns for receiver `id`, given the `copy` of its
+    /// framework state: an app's subclass gets an object of its own class and fields.
+    pub(crate) fn clone_of_own_class(
+        &mut self,
+        id: ObjId,
+        copy: EvalValue,
+    ) -> EvalResult<EvalValue> {
+        let this = EvalValue::Ref(id);
+        if !self.is_program_subclass_instance(&this) {
+            return Ok(copy);
+        }
+        let Some(state) = self.android_obj(&copy).cloned() else {
+            return refuse(Reason::Unmodelled, "state of a cloned object");
+        };
+        let own = self.clone_fields(&this)?;
+        if let (EvalValue::Ref(id), Some(sb)) = (&own, &mut self.sandbox) {
+            sb.android.objects.insert(*id, state);
+        }
+        Ok(own)
+    }
+
     /// Dispatches a framework call reached via `Selected::Framework(fw_class)` on a program
     /// subclass of an Android framework class (e.g. `MyApp extends Application`,
     /// `MyThread extends Thread`, `MyHandler extends Handler`).
@@ -1351,6 +1402,13 @@ impl Evaluator<'_, '_> {
                     args,
                 );
             }
+        }
+        // Any other framework superclass may have state that is not in the fields.
+        if &*names.name == "clone"
+            && &*names.desc == "()Ljava/lang/Object;"
+            && (fw_class == "Ljava/lang/Object;" || jdk::is_exception_class(fw_class))
+        {
+            return Some(self.clone_program_object(args.first()?));
         }
         if jdk::is_exception_class(fw_class) {
             return self.try_throwable_call(fw_class, &names.name, &names.desc, args);

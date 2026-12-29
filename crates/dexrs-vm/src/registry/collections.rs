@@ -833,7 +833,8 @@ fn coll_basic(
                 _ => Kind::List(items.into()),
             };
             let class = with::<Coll, _>(h, |c| c.class)?;
-            ev.new_coll(class, copy).map(Some)
+            let copy = ev.new_coll(class, copy)?;
+            ev.clone_of_own_class(id, copy).map(Some)
         }
         _ => ev.throw_java(UNSUPPORTED, None),
     }

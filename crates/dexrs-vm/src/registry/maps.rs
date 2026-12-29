@@ -627,6 +627,48 @@ impl Evaluator<'_, '_> {
         Ok(out)
     }
 
+    /// Whether the map `other` has exactly `entries`. An app's own map is asked through the
+    /// members `AbstractMap.equals` calls.
+    fn map_holds(
+        &mut self,
+        other: &EvalValue,
+        entries: &[(EvalValue, EvalValue)],
+    ) -> EvalResult<bool> {
+        let h = if self.is_program_subclass_instance(other) {
+            None
+        } else {
+            Some(self.map_of(other)?)
+        };
+        let len = match &h {
+            Some(h) => map(h, |m| m.len)?,
+            None => self.java_call_int(other, "size", "()I", &[])? as usize,
+        };
+        if len != entries.len() {
+            return Ok(false);
+        }
+        for (k, v) in entries {
+            let theirs = if let Some(h) = &h {
+                self.map_get(h, k)?
+            } else {
+                let key = std::slice::from_ref(k);
+                let get = "(Ljava/lang/Object;)Ljava/lang/Object;";
+                let w = self.java_call(other, "get", get, key)?;
+                let w = w.unwrap_or(EvalValue::Null);
+                let has = "(Ljava/lang/Object;)Z";
+                let absent = w.is_null()
+                    && (!v.is_null() || self.java_call_int(other, "containsKey", has, key)? == 0);
+                (!absent).then_some(w)
+            };
+            let Some(w) = theirs else {
+                return Ok(false);
+            };
+            if !self.java_equals(v, &w)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// A `HashMap` (or other `map`) holding `entries`.
     pub(crate) fn new_map(
         &mut self,
@@ -973,22 +1015,19 @@ fn map_object(
             if other == EvalValue::Ref(id) {
                 return ret_bool(true);
             }
-            let Some(o) = ev.native_of::<JMap>(&other) else {
-                return ret_bool(false);
-            };
-            if map(&o, |m| m.len)? != entries.len() {
+            if other.is_null() || !ev.instance_of(&other, "Ljava/util/Map;")? {
                 return ret_bool(false);
             }
-            for (k, v) in entries {
-                let Some(slot) = ev.map_find(&o, &k)? else {
-                    return ret_bool(false);
-                };
-                let w = map(&o, |m| m.entry(slot))?.map_or(EvalValue::Null, |e| e.1);
-                if !ev.java_equals(&v, &w)? {
-                    return ret_bool(false);
-                }
+            let h = ev.map_of(&EvalValue::Ref(id))?;
+            let same = ev.nested(|ev| ev.map_holds(&other, &entries));
+            if map(&h, |m| m.layout == Layout::Concurrent)? {
+                return ret_bool(same?);
             }
-            ret_bool(true)
+            // `AbstractMap.equals` takes a key or value the other map cannot have as a difference.
+            let same = ev
+                .catch_java(same, "Ljava/lang/ClassCastException;")
+                .map(|same| same.unwrap_or(false));
+            ret_bool(ev.catch_java(same, NPE)?.unwrap_or(false))
         }
         _ => {
             // clone(): the entries, copied into a table sized for them.
@@ -999,7 +1038,8 @@ fn map_object(
             copy.capacity = 16;
             copy.reserve(n);
             copy.mods = 0;
-            ev.new_map(copy, entries).map(Some)
+            let copy = ev.new_map(copy, entries)?;
+            ev.clone_of_own_class(id, copy).map(Some)
         }
     }
 }
@@ -1249,10 +1289,18 @@ fn entry_call(
         }
         "hashCode" => ret_int(ev.java_hash(&key)? ^ ev.java_hash(&value)?),
         _ => {
-            let Some(o) = ev.native_of::<Entry>(&arg(args, 1)) else {
+            let other = arg(args, 1);
+            let (k, v) = if let Some(o) = ev.native_of::<Entry>(&other) {
+                entry_parts(ev, &o)?
+            } else if !other.is_null() && ev.instance_of(&other, "Ljava/util/Map$Entry;")? {
+                let mut part = |name: &str| {
+                    ev.java_call(&other, name, "()Ljava/lang/Object;", &[])
+                        .map(|v| v.unwrap_or(EvalValue::Null))
+                };
+                (part("getKey")?, part("getValue")?)
+            } else {
                 return ret_bool(false);
             };
-            let (k, v) = entry_parts(ev, &o)?;
             ret_bool(ev.java_equals(&key, &k)? && ev.java_equals(&value, &v)?)
         }
     }

@@ -32,6 +32,9 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `ApplicationInfo.icon`, from the manifest, 0 without one.
 - The deprecated constructors of the boxes, such as `new Double("2.5")` and `new Integer(7)`.
 - `AtomicMarkableReference`.
+- `Object.clone()` of an app's own object: a shallow copy if its class is `Cloneable`, `CloneNotSupportedException` otherwise.
+- `PowerManager.newWakeLock` with a `WakeLock` that counts and times out, `NotificationManager.setNotificationDelegate` and `getNotificationDelegate`, `ActivityManager.getMyMemoryState`.
+- `Date.toInstant` and an `Instant` that gives its seconds, nanoseconds and milliseconds. The rest of `java.time` is refused.
 - `String.valueOf(Object)` and `StringBuilder.append(Object)` of a `Class`, and of a `BigDecimal` or `BigInteger` of the JVM helper.
 - `Collections.EMPTY_LIST`, `EMPTY_SET` and `EMPTY_MAP`, which `emptyList()` and its siblings now return.
 - `Context.getNoBackupFilesDir`, `createDeviceProtectedStorageContext`, `isDeviceProtectedStorage`, `getAttributionTag`, `getAttributionSource` and `PackageManager.hasSystemFeature`.
@@ -41,6 +44,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - **Wrong results since 0.11.0:** `HashSet`, `HashMap` and other framework code that calls an app's own `hashCode`, `equals` or `toString` stopped at that call and returned its result as their own. `contains` gave the hash code instead of true or false, and `add` stored nothing.
 - The search for DEX files in native memory is much faster with the new runidbg, may take 30 s instead of 10, and says so when it fails. It dropped the files silently.
 - `equals` of `ArrayList`, `HashSet` and the other framework lists and sets compares with an app's own list or set. It was always false.
+- `equals` of `HashMap` and the other framework maps, and of their entries, compares with an app's own map or entry. It was always false, also for a `Collections.unmodifiableMap` with the same contents.
+- `clone()` of an app's subclass of `HashMap`, `ArrayList` and other collections keeps the subclass and its fields. It gave the framework class.
 - `Collections.unmodifiableList`, `unmodifiableSet` and `unmodifiableCollection` of an app's own collection work. The wrapper asked itself until the depth limit.
 - Any `Locale` of a language and a country can be an argument for the JVM helper, except Hebrew, Indonesian and Yiddish. A call the helper does not know is now refused by its name, not as `Locale for session`.
 - `ApplicationInfo.metaData` has the `<meta-data>` of the app. It was always empty.

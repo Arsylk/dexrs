@@ -854,6 +854,22 @@ impl Heap {
         );
     }
 
+    /// Copies the scratch object `id` as `Object.clone()` does: the same class and field
+    /// values, and the same `Throwable` state if it has one. `None` for any other object.
+    ///
+    /// # Errors
+    /// The refusal of [`alloc`](Self::alloc).
+    pub fn clone_scratch(&mut self, id: ObjId) -> EvalResult<Option<ObjId>> {
+        let Some(obj @ Obj::Scratch(_)) = self.get(id) else {
+            return Ok(None);
+        };
+        let copy = self.alloc(obj.clone())?;
+        if let Some(meta) = self.exception_meta.get(&id).cloned() {
+            self.exception_meta.insert(copy, meta);
+        }
+        Ok(Some(copy))
+    }
+
     /// Returns [`ExceptionInfo`] for an [`Obj::Exception`] or a program exception
     /// [`Obj::Scratch`], or `None` for any other object.
     #[must_use]

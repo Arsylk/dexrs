@@ -2247,6 +2247,11 @@ impl Evaluator<'_, '_> {
                 "isUserAMonkey" | "isRunningInTestHarness",
                 "()Z",
             ) => Some(self.charge(1).map(|()| Some(EvalValue::boolean(false)))),
+            (
+                "Landroid/app/ActivityManager;",
+                "getMyMemoryState",
+                "(Landroid/app/ActivityManager$RunningAppProcessInfo;)V",
+            ) => Some(self.my_memory_state(args.first()?)),
             // Settings$Global
             (
                 "Landroid/provider/Settings$Global;",
@@ -3114,6 +3119,22 @@ impl Evaluator<'_, '_> {
             {
                 self.notification_channel_call(name, args)
             }
+            "Landroid/app/NotificationManager;"
+                if name == "setNotificationDelegate" && desc == "(Ljava/lang/String;)V" =>
+            {
+                Some(self.set_notification_delegate(args.get(1)?))
+            }
+            "Landroid/app/NotificationManager;"
+                if name == "getNotificationDelegate" && desc == "()Ljava/lang/String;" =>
+            {
+                Some(self.charge(1).and_then(|()| {
+                    let sb = self.sandbox.as_ref();
+                    match sb.and_then(|sb| sb.android.notification_delegate.clone()) {
+                        Some(p) => self.alloc_str(&p).map(Some),
+                        None => Ok(Some(EvalValue::Null)),
+                    }
+                }))
+            }
             "Landroid/app/NotificationManager;" => match (name, desc.ends_with(")V")) {
                 (
                     "notify"
@@ -3132,6 +3153,12 @@ impl Evaluator<'_, '_> {
                 }
                 _ => None,
             },
+            "Landroid/os/PowerManager;"
+                if name == "newWakeLock"
+                    && desc == "(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;" =>
+            {
+                Some(self.new_wake_lock(args))
+            }
             // An unlocked phone in use, whose battery optimization the user never turned off.
             "Landroid/os/PowerManager;" => {
                 let on = match (name, desc) {
@@ -4153,6 +4180,24 @@ impl Evaluator<'_, '_> {
             }
             _ => None,
         }
+    }
+
+    /// `ActivityManager.getMyMemoryState(out)`: the same process in the foreground that
+    /// `getRunningAppProcesses` lists.
+    fn my_memory_state(&mut self, out: &EvalValue) -> EvalResult<Option<EvalValue>> {
+        self.charge(1)?;
+        let id = self.object_id(out)?;
+        let Some(AndroidObj::Packer(PackerObj::RunningAppProcessInfo {
+            pid,
+            uid,
+            importance,
+            ..
+        })) = self.android_obj_by_id_mut(id)
+        else {
+            return refuse(Reason::Unmodelled, "RunningAppProcessInfo state");
+        };
+        (*pid, *uid, *importance) = (APP_PID, APP_UID, 100);
+        Ok(None)
     }
 
     fn try_activity_manager_call(

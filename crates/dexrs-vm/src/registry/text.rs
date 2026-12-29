@@ -40,6 +40,53 @@ impl Evaluator<'_, '_> {
     }
 }
 
+/// An `Instant` in whole milliseconds since 1970.
+#[derive(Debug)]
+pub struct Instant(i64);
+
+native_object!(Instant, _s => "Ljava/time/Instant;",
+    fn java_equals(&self, other: &dyn super::NativeObject) -> Option<bool> {
+        Some(other.as_any().downcast_ref::<Self>().is_some_and(|o| o.0 == self.0))
+    }
+    fn java_hash_code(&self) -> Option<i32> {
+        let (secs, nanos) = self.parts();
+        Some((secs as i32 ^ (secs >> 32) as i32).wrapping_add(nanos.wrapping_mul(51)))
+    }
+);
+
+impl Instant {
+    /// The seconds, and the nanoseconds after them.
+    fn parts(&self) -> (i64, i32) {
+        (
+            self.0.div_euclid(1000),
+            self.0.rem_euclid(1000) as i32 * 1_000_000,
+        )
+    }
+}
+
+class! {
+    INSTANT = "Ljava/time/Instant;" extends "Ljava/lang/Object;"
+        implements ["Ljava/io/Serializable;", "Ljava/lang/Comparable;"];
+    static "ofEpochMilli" "(J)Ljava/time/Instant;" => |ev, _, _, _, args| {
+        ev.charge(1)?;
+        ev.alloc_native(make_native(Instant(long(args, 0)?))).map(Some)
+    };
+    fn "toEpochMilli" | "getEpochSecond" "()J" => |ev, _, h, name, _, _| {
+        ev.charge(1)?;
+        let millis = name == "toEpochMilli";
+        with::<Instant, _>(h, |i| {
+            Some(EvalValue::I64(if millis { i.0 } else { i.parts().0 }))
+        })
+    };
+    fn "getNano" "()I" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        ret_int(with::<Instant, _>(h, |i| i.parts().1)?)
+    };
+    fn "toString" "()Ljava/lang/String;" => |_, _, _, _, _, _| {
+        refuse(Reason::Unmodelled, "Instant.toString")
+    };
+}
+
 fn date_compare(
     ev: &mut Evaluator<'_, '_>,
     _: ObjId,
@@ -79,6 +126,11 @@ class! {
         let ms = long(args, 1)?;
         with::<Date, _>(h, |d| d.0 = ms)?;
         void()
+    };
+    fn "toInstant" "()Ljava/time/Instant;" => |ev, id, _, _, _, _| {
+        ev.charge(1)?;
+        let ms = ev.date_millis(&EvalValue::Ref(id))?;
+        ev.alloc_native(make_native(Instant(ms))).map(Some)
     };
     fn "before" | "after" "(Ljava/util/Date;)Z" => date_compare;
     fn "compareTo" "(Ljava/util/Date;)I" => date_compare;
@@ -389,7 +441,8 @@ class! {
     };
 }
 
-pub static ALL_CLASSES: &[&ClassDef] = &[&DATE, &FORMAT, &DATE_FORMAT, &SIMPLE_DATE_FORMAT];
+pub static ALL_CLASSES: &[&ClassDef] =
+    &[&DATE, &INSTANT, &FORMAT, &DATE_FORMAT, &SIMPLE_DATE_FORMAT];
 
 #[cfg(test)]
 mod tests {
