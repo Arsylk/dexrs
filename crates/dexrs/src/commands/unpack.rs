@@ -618,6 +618,12 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                         (1, "Landroid/content/Context;".to_owned()),
                     ],
                 );
+                // Android installs content providers after `attachBaseContext` and before
+                // `Application.onCreate`.
+                recovered_dex |=
+                    run_declared_providers(&program, &manifest_info, |mid, args_vec, construct| {
+                        run_phase(mid, args_vec, construct)
+                    });
                 if args.run_on_create {
                     if let Some(oc_mid) = on_create_mid {
                         recovered_dex |= run_phase(
@@ -628,6 +634,10 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                     }
                 }
             } else if let Some(oc_mid) = on_create_mid {
+                recovered_dex |=
+                    run_declared_providers(&program, &manifest_info, |mid, args_vec, construct| {
+                        run_phase(mid, args_vec, construct)
+                    });
                 recovered_dex |= run_phase(
                     oc_mid,
                     vec![WireValue::Null(app_class_desc.as_str().into())],
@@ -838,8 +848,37 @@ struct ManifestAppInfo {
     activity_candidates: Vec<String>,
     /// Descriptors of every declared `<provider>`, in manifest order.
     provider_candidates: Vec<String>,
+    /// `android:initOrder` of each declared `<provider>` (aligned with
+    /// `provider_candidates`; a provider without the attribute or with a resource
+    /// reference is `0`).
+    provider_init_orders: Vec<i32>,
     /// Descriptors of every declared `<service>`, in manifest order.
     service_candidates: Vec<String>,
+}
+
+#[cfg(feature = "vm")]
+impl ManifestAppInfo {
+    /// Declared providers in the order Android installs them: highest
+    /// `android:initOrder` first, manifest order breaking ties.
+    fn ordered_providers(&self) -> Vec<String> {
+        let mut providers: Vec<(usize, i32, &str)> = self
+            .provider_candidates
+            .iter()
+            .enumerate()
+            .map(|(idx, desc)| {
+                (
+                    idx,
+                    self.provider_init_orders.get(idx).copied().unwrap_or(0),
+                    desc.as_str(),
+                )
+            })
+            .collect();
+        providers.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        providers
+            .into_iter()
+            .map(|(_, _, desc)| desc.to_owned())
+            .collect()
+    }
 }
 
 #[cfg(feature = "vm")]
@@ -878,6 +917,13 @@ fn extract_manifest_app_info(artifact: &dexrs_container::Artifact) -> ManifestAp
             if let Ok(xml) = dexrs_server::decode_axml_to_xml(&raw) {
                 info.app_component_factory =
                     extract_app_component_factory_from_xml(&xml, info.package_name.as_deref());
+                let init_orders =
+                    extract_provider_init_orders_from_xml(&xml, info.package_name.as_deref());
+                info.provider_init_orders = info
+                    .provider_candidates
+                    .iter()
+                    .map(|desc| init_orders.get(desc).copied().unwrap_or(0))
+                    .collect();
             }
         }
         info
@@ -887,6 +933,52 @@ fn extract_manifest_app_info(artifact: &dexrs_container::Artifact) -> ManifestAp
         let _ = artifact;
         ManifestAppInfo::default()
     }
+}
+
+/// Extracts `android:initOrder` of every `<provider>` declared in decoded
+/// `AndroidManifest.xml` text, keyed by the component's type descriptor.
+///
+/// Only literal integer values are recorded; a resource reference
+/// (`@integer/...`) is skipped and treated as `0` by the caller.
+#[cfg(any(all(feature = "vm", feature = "server"), test))]
+fn extract_provider_init_orders_from_xml(
+    xml: &str,
+    package: Option<&str>,
+) -> std::collections::HashMap<String, i32> {
+    let mut out = std::collections::HashMap::new();
+    let mut rest = xml;
+    while let Some(pos) = rest.find("<provider") {
+        let after = match rest.get(pos + "<provider".len()..) {
+            Some(after) => after,
+            None => break,
+        };
+        let next = after.as_bytes().first().copied();
+        if !matches!(next, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')) {
+            rest = after;
+            continue;
+        }
+        let Some(end) = after.find('>') else {
+            break;
+        };
+        let Some(tag_body) = after.get(..end) else {
+            break;
+        };
+        if let (Some(name), Some(order)) = (
+            find_xml_attr_value(tag_body, "name"),
+            find_xml_attr_value(tag_body, "initOrder"),
+        ) {
+            let raw_name = name.trim();
+            let raw_order = order.trim();
+            if !raw_name.is_empty()
+                && let Ok(value) = raw_order.parse::<i32>()
+            {
+                let java = resolve_manifest_class_name(raw_name, package);
+                out.insert(format!("L{};", java.replace('.', "/")), value);
+            }
+        }
+        rest = after.get(end..).unwrap_or_default();
+    }
+    out
 }
 
 /// Extracts `appComponentFactory` from decoded `AndroidManifest.xml` text on `<application ...>`,
@@ -1067,7 +1159,7 @@ fn entry_component_candidates(
             if let Some(first) = activities.first() {
                 out.push(("activity", (*first).to_owned()));
             }
-            if let Some(first) = info.provider_candidates.first() {
+            if let Some(first) = info.ordered_providers().first() {
                 out.push(("provider", first.clone()));
             }
             if let Some(first) = info.service_candidates.first() {
@@ -1080,8 +1172,8 @@ fn entry_component_candidates(
             }
         }
         UnpackEntry::Provider => {
-            for candidate in info.provider_candidates.iter().take(8) {
-                out.push(("provider", candidate.clone()));
+            for candidate in info.ordered_providers().into_iter().take(8) {
+                out.push(("provider", candidate));
             }
         }
         UnpackEntry::Service => {
@@ -1093,11 +1185,11 @@ fn entry_component_candidates(
             for candidate in activities.into_iter().take(64) {
                 out.push(("activity", candidate.to_owned()));
             }
-            for candidate in info.provider_candidates.iter().take(64) {
+            for candidate in info.ordered_providers().into_iter().take(64) {
                 if out.len() >= 64 {
                     break;
                 }
-                out.push(("provider", candidate.clone()));
+                out.push(("provider", candidate));
             }
             for candidate in info.service_candidates.iter().take(64) {
                 if out.len() >= 64 {
@@ -1108,6 +1200,35 @@ fn entry_component_candidates(
         }
     }
     out
+}
+
+#[cfg(feature = "vm")]
+/// Runs every declared content provider's `onCreate()Z`, highest `android:initOrder`
+/// first, as Android's `ActivityThread.installContentProviders` does at startup.
+/// Returns whether any phase recovered a DEX artifact.
+fn run_declared_providers<F>(
+    program: &dexrs_model::Program<'_>,
+    info: &ManifestAppInfo,
+    mut run_phase: F,
+) -> bool
+where
+    F: FnMut(dexrs_model::MethodId, Vec<dexrs_plugin::WireValue>, &[(usize, String)]) -> bool,
+{
+    let mut recovered = false;
+    for provider_desc in info.ordered_providers() {
+        if crate::commands::decompile::find_class(program, &provider_desc).is_none() {
+            continue;
+        }
+        let Some(mid) = find_method_in_hierarchy(program, &provider_desc, "onCreate", "()Z") else {
+            continue;
+        };
+        recovered |= run_phase(
+            mid,
+            vec![dexrs_plugin::WireValue::Null(provider_desc.as_str().into())],
+            &[(0, format!("save_new:prov:{provider_desc}"))],
+        );
+    }
+    recovered
 }
 
 #[cfg(feature = "vm")]
@@ -1522,6 +1643,57 @@ mod tests {
             extract_app_component_factory_from_xml(xml_none, Some("com.example.pack")),
             None
         );
+    }
+
+    #[test]
+    fn extracts_and_orders_providers_by_init_order() {
+        let xml = r#"<manifest package="com.example.pack">
+    <application>
+        <provider android:name=".PlainProvider" android:authorities="com.example.plain"/>
+        <provider android:name="com.google.mlkit.common.internal.MlKitInitProvider" android:initOrder="99"/>
+        <provider android:initOrder="-5" android:name="com.example.Early"/>
+        <provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:initOrder="100"/>
+    </application>
+</manifest>"#;
+        let orders = extract_provider_init_orders_from_xml(xml, Some("com.example.pack"));
+        assert_eq!(orders.get("Lcom/example/pack/PlainProvider;"), None);
+        assert_eq!(
+            orders.get("Lcom/google/mlkit/common/internal/MlKitInitProvider;"),
+            Some(&99)
+        );
+        assert_eq!(orders.get("Lcom/example/Early;"), Some(&-5));
+        assert_eq!(
+            orders.get("Lcom/google/firebase/provider/FirebaseInitProvider;"),
+            Some(&100)
+        );
+
+        #[cfg(feature = "vm")]
+        {
+            let info = ManifestAppInfo {
+                provider_candidates: vec![
+                    "Lcom/example/pack/PlainProvider;".to_owned(),
+                    "Lcom/google/mlkit/common/internal/MlKitInitProvider;".to_owned(),
+                    "Lcom/example/Early;".to_owned(),
+                    "Lcom/google/firebase/provider/FirebaseInitProvider;".to_owned(),
+                ],
+                provider_init_orders: vec![0, 99, -5, 100],
+                ..ManifestAppInfo::default()
+            };
+            assert_eq!(
+                info.ordered_providers(),
+                vec![
+                    "Lcom/google/firebase/provider/FirebaseInitProvider;".to_owned(),
+                    "Lcom/google/mlkit/common/internal/MlKitInitProvider;".to_owned(),
+                    // Equal initOrder (0): manifest order is kept.
+                    "Lcom/example/pack/PlainProvider;".to_owned(),
+                    "Lcom/example/Early;".to_owned(),
+                ]
+            );
+            assert_eq!(
+                entry_component_candidates(UnpackEntry::Provider, &info)[0].1,
+                "Lcom/google/firebase/provider/FirebaseInitProvider;"
+            );
+        }
     }
 
     #[test]

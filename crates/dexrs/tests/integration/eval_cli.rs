@@ -6268,6 +6268,315 @@ fn build_synthetic_app_activity_axml(
 }
 
 #[cfg(all(feature = "vm", feature = "server"))]
+fn build_synthetic_app_providers_axml(
+    package_name: &str,
+    app_name: &str,
+    providers: &[(&str, i32)],
+    min_sdk: u32,
+) -> Vec<u8> {
+    // Same chunk layout as `build_synthetic_app_activity_axml`, with `<provider>`
+    // elements carrying `android:name` and `android:initOrder`.
+    const RES_STRING_POOL_TYPE: u16 = 0x0001;
+    const RES_XML_TYPE: u16 = 0x0003;
+    const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
+    const RES_XML_END_ELEMENT_TYPE: u16 = 0x0103;
+    const RES_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
+    const NO_INDEX: u32 = 0xFFFF_FFFF;
+    const TYPE_STRING: u8 = 0x03;
+    const TYPE_INT_DEC: u8 = 0x10;
+    const ATTR_NAME: u32 = 0x0101_0003;
+    const ATTR_MIN_SDK: u32 = 0x0101_020c;
+    const NS_ANDROID_IDX: u32 = 9;
+    const ATTR_INIT_ORDER_IDX: u32 = 2;
+
+    fn push_hdr(buf: &mut Vec<u8>, ty: u16, hdr: u16, size: u32) {
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&hdr.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+    }
+
+    let mut strings: Vec<String> = vec![
+        "name".to_owned(),
+        "minSdkVersion".to_owned(),
+        "initOrder".to_owned(),
+        "manifest".to_owned(),
+        "package".to_owned(),
+        package_name.to_owned(),
+        "uses-sdk".to_owned(),
+        "application".to_owned(),
+        app_name.to_owned(),
+        "http://schemas.android.com/apk/res/android".to_owned(),
+        "provider".to_owned(),
+    ];
+    let mut provider_name_idx = Vec::with_capacity(providers.len());
+    for (name, _) in providers {
+        let idx = u32::try_from(strings.len()).unwrap();
+        strings.push((*name).to_owned());
+        provider_name_idx.push(idx);
+    }
+
+    let mut offsets = Vec::with_capacity(strings.len());
+    let mut str_data = Vec::new();
+    for s in &strings {
+        offsets.push(u32::try_from(str_data.len()).unwrap());
+        let len = u8::try_from(s.len()).unwrap();
+        str_data.push(len);
+        str_data.push(len);
+        str_data.extend_from_slice(s.as_bytes());
+        str_data.push(0);
+    }
+    while str_data.len() % 4 != 0 {
+        str_data.push(0);
+    }
+    let pool_hdr: u16 = 28;
+    let strings_start = u32::from(pool_hdr) + u32::try_from(strings.len()).unwrap() * 4;
+    let pool_total = strings_start + u32::try_from(str_data.len()).unwrap();
+    let mut pool = Vec::with_capacity(pool_total as usize);
+    push_hdr(&mut pool, RES_STRING_POOL_TYPE, pool_hdr, pool_total);
+    pool.extend_from_slice(&u32::try_from(strings.len()).unwrap().to_le_bytes());
+    pool.extend_from_slice(&0u32.to_le_bytes());
+    pool.extend_from_slice(&0x0100u32.to_le_bytes()); // UTF-8
+    pool.extend_from_slice(&strings_start.to_le_bytes());
+    pool.extend_from_slice(&0u32.to_le_bytes());
+    for off in offsets {
+        pool.extend_from_slice(&off.to_le_bytes());
+    }
+    pool.extend_from_slice(&str_data);
+
+    let mut res_map = Vec::with_capacity(16);
+    push_hdr(&mut res_map, RES_XML_RESOURCE_MAP_TYPE, 8, 16);
+    res_map.extend_from_slice(&ATTR_NAME.to_le_bytes());
+    res_map.extend_from_slice(&ATTR_MIN_SDK.to_le_bytes());
+
+    let start_elem = |name_idx: u32, attrs: &[(u32, u32, u32, u8, u32)]| -> Vec<u8> {
+        let total = 16 + 20 + u32::try_from(attrs.len()).unwrap() * 20;
+        let mut buf = Vec::with_capacity(total as usize);
+        push_hdr(&mut buf, RES_XML_START_ELEMENT_TYPE, 16, total);
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&NO_INDEX.to_le_bytes());
+        buf.extend_from_slice(&NO_INDEX.to_le_bytes());
+        buf.extend_from_slice(&name_idx.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&u16::try_from(attrs.len()).unwrap().to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        for &(ns, name, raw, ty, data) in attrs {
+            buf.extend_from_slice(&ns.to_le_bytes());
+            buf.extend_from_slice(&name.to_le_bytes());
+            buf.extend_from_slice(&raw.to_le_bytes());
+            buf.extend_from_slice(&8u16.to_le_bytes());
+            buf.push(0);
+            buf.push(ty);
+            buf.extend_from_slice(&data.to_le_bytes());
+        }
+        buf
+    };
+    let end_elem = |name_idx: u32| -> Vec<u8> {
+        let mut buf = Vec::with_capacity(24);
+        push_hdr(&mut buf, RES_XML_END_ELEMENT_TYPE, 16, 24);
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&NO_INDEX.to_le_bytes());
+        buf.extend_from_slice(&NO_INDEX.to_le_bytes());
+        buf.extend_from_slice(&name_idx.to_le_bytes());
+        buf
+    };
+
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    // <manifest package="...">
+    chunks.push(start_elem(3, &[(NO_INDEX, 4, 5, TYPE_STRING, 5)]));
+    // <uses-sdk android:minSdkVersion="..."/>
+    chunks.push(start_elem(
+        6,
+        &[(NS_ANDROID_IDX, 1, NO_INDEX, TYPE_INT_DEC, min_sdk)],
+    ));
+    chunks.push(end_elem(6));
+    // <application android:name="...">
+    chunks.push(start_elem(7, &[(NS_ANDROID_IDX, 0, 8, TYPE_STRING, 8)]));
+    for ((_, order), name_idx) in providers.iter().zip(provider_name_idx.iter().copied()) {
+        let order_bits = u32::from_ne_bytes(order.to_ne_bytes());
+        chunks.push(start_elem(
+            10,
+            &[
+                (NS_ANDROID_IDX, 0, name_idx, TYPE_STRING, name_idx),
+                (
+                    NS_ANDROID_IDX,
+                    ATTR_INIT_ORDER_IDX,
+                    NO_INDEX,
+                    TYPE_INT_DEC,
+                    order_bits,
+                ),
+            ],
+        ));
+        chunks.push(end_elem(10));
+    }
+    chunks.push(end_elem(7));
+    chunks.push(end_elem(3));
+
+    let total = 8 + pool.len() + res_map.len() + chunks.iter().map(Vec::len).sum::<usize>();
+    let mut out = Vec::with_capacity(total);
+    push_hdr(&mut out, RES_XML_TYPE, 8, u32::try_from(total).unwrap());
+    out.extend_from_slice(&pool);
+    out.extend_from_slice(&res_map);
+    for chunk in &chunks {
+        out.extend_from_slice(chunk);
+    }
+    out
+}
+
+#[cfg(all(feature = "vm", feature = "server"))]
+#[test]
+fn eval_cli_unpack_runs_declared_providers_by_init_order_before_application_on_create() {
+    if find_test_android_jar().is_none() {
+        eprintln!("skipped: android.jar not available for dexrs unpack provider-order test");
+        return;
+    }
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-unpack-provider-order");
+    let stage2_dex = build_single_int_return_dex(0x0bad_cafe);
+    let Some(stage1_dex_path) = compile_java_to_dex(
+        &scratch,
+        "provider-order-dex",
+        "OrderApp.java",
+        r#"
+package pkg;
+
+import android.app.Application;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.net.Uri;
+import dalvik.system.InMemoryDexClassLoader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+
+class State {
+    static int highRan;
+    static int lowRan;
+    static boolean highBeforeLow;
+}
+
+class HighProvider extends ContentProvider {
+    @Override public boolean onCreate() {
+        State.highRan = 1;
+        return true;
+    }
+    @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
+    @Override public String getType(Uri u) { return null; }
+    @Override public Uri insert(Uri u, ContentValues v) { return null; }
+    @Override public int delete(Uri u, String s, String[] a) { return 0; }
+    @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+}
+
+class LowProvider extends ContentProvider {
+    @Override public boolean onCreate() {
+        if (State.highRan == 1) State.highBeforeLow = true;
+        State.lowRan = 1;
+        return true;
+    }
+    @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) { return null; }
+    @Override public String getType(Uri u) { return null; }
+    @Override public Uri insert(Uri u, ContentValues v) { return null; }
+    @Override public int delete(Uri u, String s, String[] a) { return 0; }
+    @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+}
+
+public class OrderApp extends Application {
+    @Override public void onCreate() {
+        if (!State.highBeforeLow) return;
+        try {
+            InputStream in = getAssets().open("stage2.dex");
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[512];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                baos.write(buf, 0, n);
+            }
+            in.close();
+            new InMemoryDexClassLoader(
+                ByteBuffer.wrap(baos.toByteArray()), OrderApp.class.getClassLoader());
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+
+    let stage1_dex = std::fs::read(&stage1_dex_path).unwrap();
+    // Declared Low first with a lower initOrder: Android runs High (100) before Low (50).
+    let axml = build_synthetic_app_providers_axml(
+        "com.test.providers",
+        "pkg.OrderApp",
+        &[("pkg.LowProvider", 50), ("pkg.HighProvider", 100)],
+        26,
+    );
+    let apk_path = scratch.join("providers.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"classes.dex", &stage1_dex),
+            (b"AndroidManifest.xml", &axml),
+            (b"assets/stage2.dex", &stage2_dex),
+        ]),
+    )
+    .unwrap();
+
+    let out_dir = scratch.join("out");
+    let run = dexrs([
+        "unpack",
+        apk_path.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "--no-jdk-helper",
+        "--run-on-create",
+        "--entry",
+        "application",
+    ]);
+    assert_eq!(
+        run.code, 0,
+        "providers must run before Application.onCreate; stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+    let dumped = out_dir.join("00_dynamic_dex_in-memory-dex-0.dex");
+    assert!(dumped.is_file(), "missing stage-2 payload\n{}", run.stdout);
+    assert_eq!(std::fs::read(&dumped).unwrap(), stage2_dex);
+
+    let report_text = std::fs::read_to_string(out_dir.join("unpack-report.json")).unwrap();
+    let report = dexrs_plugin::json::JsonValue::parse_compact(&report_text).unwrap();
+    let methods: Vec<String> = report
+        .get("phases")
+        .map(|v| {
+            v.items()
+                .iter()
+                .filter_map(|p| p.get("method").and_then(|m| m.as_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let high_pos = methods
+        .iter()
+        .position(|m| m.contains("HighProvider;->onCreate"))
+        .expect("HighProvider phase recorded");
+    let low_pos = methods
+        .iter()
+        .position(|m| m.contains("LowProvider;->onCreate"))
+        .expect("LowProvider phase recorded");
+    let app_pos = methods
+        .iter()
+        .position(|m| m.contains("OrderApp;->onCreate"))
+        .expect("OrderApp phase recorded");
+    assert!(
+        high_pos < low_pos && low_pos < app_pos,
+        "expected HighProvider < LowProvider < OrderApp, phases: {methods:?}"
+    );
+}
+
+#[cfg(all(feature = "vm", feature = "server"))]
 #[test]
 fn eval_cli_persistent_session_open_call_close_persists_state_and_closes_cleanly() {
     use dexrs::commands::CliHookFactory;
