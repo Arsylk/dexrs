@@ -6,6 +6,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 
 ### Added
 
+- SecNeo (Bangcle): `dexrs unpack --runidbg` recovers the hidden DEX files with the runidbg that belongs to this version. Methods it moved into native code (`JniLib.cL`) stay there.
 - `java.util.regex.Pattern` and `Matcher`, and the regex members of `String`, run in dexrs itself with ICU's rules. What it cannot decide as Android would goes to the JVM helper or is refused.
 - `AtomicReferenceArray`, `AtomicIntegerArray`, `AtomicLongArray`, `EnumMap`, `WeakHashMap`, `CopyOnWriteArrayList`, `CopyOnWriteArraySet`, `ConcurrentLinkedQueue`, `ConcurrentLinkedDeque`, `ArrayBlockingQueue`, `LinkedBlockingDeque`, `SynchronousQueue`, `ReentrantReadWriteLock`, `ClassValue`, `Collections.newSetFromMap`, `Executors.defaultThreadFactory`, `Long.getLong`, `Integer.getInteger`, `Boolean.getBoolean`, `Charset.defaultCharset`, `Locale.setDefault`; an app's own subclasses of `AbstractCollection` and `AbstractList`.
 - `FileObserver`, `NetworkRequest`, `NetworkCallback`, `IntentFilter`, `ResultReceiver`, `NotificationChannel`, `Configuration`, `LocaleList`, `StrictMode`, `Trace`, default `SharedPreferences`, `SharedPreferences.getAll`, dimension resources, `AppOpsManager.permissionToOp`, `WebView.setDataDirectorySuffix`.
@@ -23,7 +24,9 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 ### Fixes
 
 - **Wrong results since 0.11.0:** `HashSet`, `HashMap` and other framework code that calls an app's own `hashCode`, `equals` or `toString` stopped at that call and returned its result as their own. `contains` gave the hash code instead of true or false, and `add` stored nothing.
+- The search for DEX files in native memory is much faster with the new runidbg, may take 30 s instead of 10, and says so when it fails. It dropped the files silently.
 - `ApplicationInfo.metaData` has the `<meta-data>` of the app. It was always empty.
+- `ActivityThread.mInitialApplication` is null while `attachBaseContext` runs, as on a device, and is set before `onCreate`. Packer code that reads it (DexProtector) registered the app's native methods again, and the app's two lifecycle methods now complete.
 - `getSystemService(Class)` no longer gives `null` for a service dexrs does not know. The app went on without it or crashed; now the method it calls on the service is refused by name.
 - `Bundle.get` gives numbers and booleans as objects, and `getString` gives `null` for a value of another type.
 - `AtomicReference.compareAndSet(null, x)` could fail when it should succeed, and code that retries looped until the fuel was used up.

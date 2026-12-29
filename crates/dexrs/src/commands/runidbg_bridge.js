@@ -222,13 +222,19 @@ function scanGuestDexes() {
       const preKey = fileSize + ":" + storedChecksum;
       if (seenDexSigs.has(preKey)) continue;
       let raw;
+      let computed;
       try {
+        // Native in runidbg since bridge-v4.2: this loop takes seconds for 100 MB.
+        if (emu.mem.adler32) {
+          computed = emu.mem.adler32(addr + 12, fileSize - 12);
+          if (computed !== storedChecksum) continue;
+        }
         raw = emu.mem.readBytes(addr, fileSize);
       } catch (_) {
         continue;
       }
       if (!raw || raw.length !== fileSize) continue;
-      const computed = adler32Dex(raw);
+      if (computed === undefined) computed = adler32Dex(raw);
       if (computed !== storedChecksum) continue;
       const sigKey = fileSize + ":" + computed;
       if (seenDexSigs.has(sigKey)) continue;

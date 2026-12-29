@@ -2387,17 +2387,25 @@ impl RunidbgBridge {
             return;
         }
         let req = JsonValue::object([("op", JsonValue::str("scan_dex"))]);
-        if self
-            .write_fifo_timeout(
-                req.to_json(),
-                Duration::from_millis(limits().memory_scan_ms),
-            )
-            .is_err()
-        {
-            return;
-        }
-        let Ok(raw) = self.read_fifo_timeout(Duration::from_millis(limits().memory_scan_ms)) else {
-            return;
+        let limit = Duration::from_millis(limits().memory_scan_ms);
+        let reply = self
+            .write_fifo_timeout(req.to_json(), limit)
+            .and_then(|()| self.read_fifo_timeout(limit));
+        let raw = match reply {
+            Ok(raw) => raw,
+            Err(e) => {
+                self.bridge_diagnostics.push(MissingEnv {
+                    kind: MissingEnvKind::NativeMethod,
+                    class: "runidbg:memory".to_owned(),
+                    name: "scan_dex".to_owned(),
+                    descriptor: "()V".to_owned(),
+                    reason: format!("DEX files in native memory may be missing: {e}"),
+                    caller: None,
+                    suggested_mock: "raise `memory_scan_ms` in the [limits] table of default.toml"
+                        .to_owned(),
+                });
+                return;
+            }
         };
         let Ok(parsed) = JsonValue::parse_compact(raw.trim()) else {
             return;

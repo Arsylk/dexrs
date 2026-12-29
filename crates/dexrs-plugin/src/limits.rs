@@ -66,7 +66,7 @@ limits! {
     /// Bytes of all files the app creates.
     vfs_bytes: usize = 256 * MIB;
     /// Entries of a ZIP file the app opens.
-    zip_entries: usize = 1024;
+    zip_entries: usize = 16_384;
     /// Bytes of one unpacked ZIP or APK entry.
     zip_entry_bytes: usize = 64 * MIB;
 
@@ -83,7 +83,7 @@ limits! {
     /// Bytes of all DEX files taken from native memory.
     memory_dex_total_bytes: usize = 512 * MIB;
     /// Milliseconds the search of native memory for DEX files may take.
-    memory_scan_ms: u64 = 10_000;
+    memory_scan_ms: u64 = 30_000;
     /// Times an evaluation starts again with the DEX files it recovered.
     stage2_rounds: usize = 4;
 

@@ -9153,6 +9153,122 @@ fn w15_audit_save_new_and_reuse_persists_instance_fields_across_session_calls() 
     .expect("smali test ran");
 }
 
+const INITIAL_APPLICATION_ATTACH_SMALI: &str = r#".class public Ltest/AttachOrderApp;
+.super Landroid/app/Application;
+
+.field private attachSaw:Ljava/lang/String;
+
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Landroid/app/Application;-><init>()V
+    return-void
+.end method
+
+.method protected attachBaseContext(Landroid/content/Context;)V
+    .registers 4
+    invoke-static {}, Landroid/app/ActivityThread;->currentActivityThread()Landroid/app/ActivityThread;
+    move-result-object v0
+    invoke-virtual {v0}, Landroid/app/ActivityThread;->getInitialApplication()Landroid/app/Application;
+    move-result-object v0
+    if-nez v0, :not_null
+    const-string v1, "null"
+    goto :store
+    :not_null
+    const-string v1, "app"
+    :store
+    iput-object v1, p0, Ltest/AttachOrderApp;->attachSaw:Ljava/lang/String;
+    return-void
+.end method
+
+.method public onCreate()Ljava/lang/String;
+    .registers 4
+    invoke-static {}, Landroid/app/ActivityThread;->currentActivityThread()Landroid/app/ActivityThread;
+    move-result-object v0
+    invoke-virtual {v0}, Landroid/app/ActivityThread;->getInitialApplication()Landroid/app/Application;
+    move-result-object v0
+    if-eq v0, p0, :same
+    const-string v1, "oncreate-not-app"
+    return-object v1
+    :same
+    new-instance v1, Ljava/lang/StringBuilder;
+    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
+    iget-object v2, p0, Ltest/AttachOrderApp;->attachSaw:Ljava/lang/String;
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v2, "|oncreate-app"
+    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v1
+    return-object v1
+.end method
+"#;
+
+#[test]
+fn initial_application_is_null_during_attach_and_set_for_on_create() {
+    with_smali(
+        &[("AttachOrderApp.smali", INITIAL_APPLICATION_ATTACH_SMALI)],
+        |p| {
+            let lift = lift_fn(p);
+            let m_attach = find_method(
+                p,
+                "Ltest/AttachOrderApp;",
+                "attachBaseContext",
+                "(Landroid/content/Context;)V",
+            );
+            let m_create = find_method(
+                p,
+                "Ltest/AttachOrderApp;",
+                "onCreate",
+                "()Ljava/lang/String;",
+            );
+            let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+            let req_attach = base_req(
+                m_attach,
+                vec![
+                    WireValue::Unknown {
+                        ty: "Ltest/AttachOrderApp;".into(),
+                        receiver: true,
+                    },
+                    WireValue::Unknown {
+                        ty: "Landroid/content/Context;".into(),
+                        receiver: false,
+                    },
+                ],
+            );
+            let rep_attach = sess.call_with_constructed_args(
+                &req_attach,
+                &[
+                    (0, "save_new:app:Ltest/AttachOrderApp;".to_owned()),
+                    (1, "Landroid/content/Context;".to_owned()),
+                ],
+            );
+            assert_eq!(
+                rep_attach.response.status,
+                EvalStatus::Void,
+                "{rep_attach:?}"
+            );
+            let req_create = base_req(
+                m_create,
+                vec![WireValue::Unknown {
+                    ty: "Ltest/AttachOrderApp;".into(),
+                    receiver: true,
+                }],
+            );
+            let rep_create =
+                sess.call_with_constructed_args(&req_create, &[(0, "reuse:app".to_owned())]);
+            assert_eq!(
+                rep_create.response.status,
+                EvalStatus::Returned,
+                "{rep_create:?}"
+            );
+            assert_eq!(
+                wire_text(rep_create.response.value.as_ref().unwrap()),
+                "null|oncreate-app"
+            );
+        },
+    )
+    .expect("smali test ran");
+}
+
 // =========================================================================
 // Wave 16: Empirical Android Packer SDK & Anti-Emulator Surface
 // =========================================================================
@@ -13960,4 +14076,35 @@ fn simple_date_format_writes_dates_of_its_zone_and_locale() {
         run_text("Ltest/Dates;", DATE_FORMAT_SMALI),
         "yyyy-MM-dd HH:mm z 9 Dec 2023 17:14:00 +01:00"
     );
+}
+
+const FUEL_SPIN_SMALI: &str = r".class public Ltest/Spin;
+.super Ljava/lang/Object;
+
+.method public static spin()I
+    .registers 2
+    const/4 v0, 0x0
+    :loop
+    add-int/lit8 v0, v0, 0x1
+    goto :loop
+.end method
+";
+
+#[test]
+fn fuel_exhaustion_suggests_retry_fuel_budget() {
+    let ran = with_smali(&[("Spin.smali", FUEL_SPIN_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let mid = find_method(p, "Ltest/Spin;", "spin", "()I");
+        let mut req = base_req(mid, vec![]);
+        req.max_fuel = 256;
+        let mut session = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let rep = session.call(&req);
+        assert_eq!(rep.response.status, EvalStatus::Refused);
+        let msg = rep.response.refusal.as_deref().unwrap_or("");
+        assert!(
+            msg.contains("retry with --fuel"),
+            "expected retry hint in fuel refusal, got: {msg}"
+        );
+    });
+    assert!(ran.is_some(), "smali tool required for fuel test");
 }

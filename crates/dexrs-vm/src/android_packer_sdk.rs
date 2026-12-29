@@ -671,7 +671,9 @@ impl Evaluator<'_, '_> {
         }
         let app = EvalValue::Ref(app);
         self.put_packer_obj_field(g.activity_thread, "mAllApplications", all)?;
-        self.put_packer_obj_field(g.activity_thread, "mInitialApplication", app.clone())?;
+        // On a device `ActivityThread.mInitialApplication` is still null while the app's
+        // `attachBaseContext` runs; `activate_initial_application` sets it once that returned.
+        self.put_packer_obj_field(g.activity_thread, "mInitialApplication", EvalValue::Null)?;
         self.put_packer_obj_field(g.loaded_apk, "mApplication", app.clone())?;
         self.put_packer_obj_field(g.app_base_context, "mOuterContext", app)
     }
@@ -724,6 +726,24 @@ impl Evaluator<'_, '_> {
             EvalValue::Ref(id) => Ok(id),
             _ => refuse(Reason::Unmodelled, "expected allocated object ref"),
         }
+    }
+
+    /// Sets `ActivityThread.mInitialApplication` to the process's app, as `ActivityThread` does
+    /// once `LoadedApk.makeApplication` and `attachBaseContext` returned.
+    pub(crate) fn activate_initial_application(&mut self) -> EvalResult<()> {
+        let Some(app) = self
+            .sandbox
+            .as_ref()
+            .and_then(|sb| sb.android.packer.initial_application)
+        else {
+            return Ok(());
+        };
+        let g = self.ensure_runtime_graph()?;
+        self.put_packer_obj_field(
+            g.activity_thread,
+            "mInitialApplication",
+            EvalValue::Ref(app),
+        )
     }
 
     /// Reads the current `ActivityThread.mInitialApplication`.
@@ -2427,7 +2447,11 @@ impl Evaluator<'_, '_> {
                 // The app's own `attachBaseContext` runs here, on a device as well.
                 let base = args.get(1)?.clone();
                 let desc = "(Landroid/content/Context;)V";
-                Some(self.java_call(&recv, "attachBaseContext", desc, &[base]))
+                let result = self.java_call(&recv, "attachBaseContext", desc, &[base]);
+                if result.is_ok() {
+                    let _ = self.activate_initial_application();
+                }
+                Some(result)
             }
             ("getObbDir", "()Ljava/io/File;") => {
                 let path = format!(

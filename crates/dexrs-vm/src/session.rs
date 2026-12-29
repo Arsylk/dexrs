@@ -421,6 +421,8 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
 
         let program = self.ev.cx.program;
         let outcome = run_sandbox_root_with_constructed(&mut self.ev, program, req, construct_args);
+        // `attachBaseContext` just returned, or the entry point never attaches.
+        let _ = self.ev.activate_initial_application();
         let fuel_used = budget.saturating_sub(self.ev.fuel.remaining());
         let mutated_statics = collect_mutated_statics(&self.ev, program);
         let trace = self
@@ -436,7 +438,10 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
         let mut missing_env = std::mem::take(&mut self.ev.missing_env);
         let (bridge_artifacts, bridge_events) = if let Some(bridge) = self.ev.jni_bridge {
             merge_missing_env(&mut missing_env, bridge.take_diagnostics());
-            (bridge.take_artifacts(), bridge.take_events())
+            let artifacts = bridge.take_artifacts();
+            // The search for DEX files may have failed.
+            merge_missing_env(&mut missing_env, bridge.take_diagnostics());
+            (artifacts, bridge.take_events())
         } else {
             (Vec::new(), Vec::new())
         };
@@ -523,6 +528,18 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
                 // `reason (detail): what exactly; at innermost VM frame`, plus any session /
                 // helper detail; the full VM frame list goes to `stack_trace`.
                 let mut msg = refusal.describe();
+                if refusal.reason == Reason::Budget && self.ev.fuel.is_exhausted() {
+                    let suggested = budget.saturating_mul(4).max(200_000_000);
+                    let hint =
+                        format!("fuel exhausted at {budget} (retry with --fuel {suggested})");
+                    if msg.contains("fuel exhausted (raise --fuel)") {
+                        msg = msg.replace("fuel exhausted (raise --fuel)", &hint);
+                    } else if !msg.contains("retry with --fuel") {
+                        msg.push_str(" (");
+                        msg.push_str(&hint);
+                        msg.push(')');
+                    }
+                }
                 if let Some(extra) = refusal_detail {
                     if !msg.contains(&*extra) {
                         msg.push_str(" | ");

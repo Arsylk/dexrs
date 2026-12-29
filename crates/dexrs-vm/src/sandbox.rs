@@ -649,6 +649,12 @@ pub(crate) fn run_sandbox_root_with_constructed(
         args.push(ev.import(w, origin)?);
     }
 
+    // On a device the application is the initial application by the time every entry point
+    // except its own `attachBaseContext` runs; that one sees it null until it returned.
+    if &*names.name != "attachBaseContext" {
+        ev.activate_initial_application()?;
+    }
+
     // Ensure the target program class is initialized before running an instance method too.
     if let Some((cd, _)) = program.method_def(req.method) {
         ev.ensure_clinit(cd.ty)?;

@@ -128,7 +128,7 @@ A thread interrupted during `Object.wait()` reacquires its monitor at the origin
 
 Returning from the root method ends that evaluation. A persistent session can resume pending workers on a later call. Nested Rust framework callbacks and synchronous JNI callbacks cannot suspend an arbitrary Java stack. File locks still assume a single process.
 
-An app's `Application` is bound as `LoadedApk.makeApplication` does: `attachBaseContext` gets a `ContextImpl`, which is no `ContextWrapper`, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance. `Application.attach(Context)`, which packers call by reflection to start the app they carry, runs that app's `attachBaseContext`.
+An app's `Application` is bound as `LoadedApk.makeApplication` does: `attachBaseContext` gets a `ContextImpl`, which is no `ContextWrapper`, and `ActivityThread`, `LoadedApk` and `getApplicationContext()` answer with the app's own instance. `ActivityThread.mInitialApplication` stays null until `attachBaseContext` has returned, as on a device. `Application.attach(Context)`, which packers call by reflection to start the app they carry, runs that app's `attachBaseContext`.
 
 A class of a dynamically loaded DEX is visible only through the loader that holds it. When code replaces `DexPathList.dexElements`, the loader that owns the list finds the classes of the new elements. Once a packer merges its payload into the app's own loader, `loadClass` and `Class.forName` from app code find it too.
 
@@ -205,7 +205,7 @@ memory_dex_files = 256
 | `collection_items` | 1048576 (1 Mi) | Entries of one collection or map. |
 | `vfs_files` | 1024 | Files the app may create. |
 | `vfs_bytes` | 268435456 (256 Mi) | Bytes of all files the app creates. |
-| `zip_entries` | 1024 | Entries of a ZIP file the app opens. |
+| `zip_entries` | 16384 | Entries of a ZIP file the app opens. |
 | `zip_entry_bytes` | 67108864 (64 Mi) | Bytes of one unpacked ZIP or APK entry. |
 | `artifacts` | 128 | Files and DEX files one evaluation keeps for the report. |
 | `dump_files` | 512 | Files `unpack` and `--dump-artifacts` write. |
@@ -213,7 +213,7 @@ memory_dex_files = 256
 | `memory_dex_files` | 64 | DEX files taken from native memory. |
 | `memory_dex_bytes` | 134217728 (128 Mi) | Bytes of one DEX file taken from native memory. |
 | `memory_dex_total_bytes` | 536870912 (512 Mi) | Bytes of all DEX files taken from native memory. |
-| `memory_scan_ms` | 10_000 | Milliseconds the search of native memory for DEX files may take. |
+| `memory_scan_ms` | 30_000 | Milliseconds the search of native memory for DEX files may take. |
 | `stage2_rounds` | 4 | Times an evaluation starts again with the DEX files it recovered. |
 | `events` | 256 | Captured events of one evaluation. |
 | `event_body_bytes` | 262144 (256 Ki) | Bytes kept of the body of one event. |
