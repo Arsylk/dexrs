@@ -278,6 +278,8 @@ pub(crate) struct AndroidSandboxState {
     pub locale: Option<EvalValue>,
     /// The notification channels the app created, by id.
     pub channels: BTreeMap<String, EvalValue>,
+    /// The loggers of `java.util.logging`.
+    pub logging: crate::registry::logging::LogState,
     /// Native libraries loaded via `System.loadLibrary` / `System.load` in this session.
     pub loaded_libs: BTreeSet<String>,
     /// Cumulative Android JSON nodes accounted in this sandbox session.

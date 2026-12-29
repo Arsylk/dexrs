@@ -12,6 +12,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `PackageManager.getServiceInfo`, `getActivityInfo`, `getReceiverInfo` and `getProviderInfo` answer from the manifest, with the component's `<meta-data>`. Firebase finds its parts this way. `Bundle.keySet`.
 - `UserManager`, of a phone with one user who has unlocked it, `LocaleManager`, `Class.isAssignableFrom`.
 - Default methods of an app's interfaces run.
+- `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.
 
 ### Fixes
 

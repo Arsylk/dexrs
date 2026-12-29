@@ -13504,3 +13504,74 @@ fn service_info_comes_from_the_manifest() {
     })
     .expect("smali test ran");
 }
+
+const LOGGING_SMALI: &str = r#".class public Ltest/Logs;
+.super Ljava/util/logging/Handler;
+.field private final out:Ljava/lang/StringBuilder;
+
+.method public constructor <init>(Ljava/lang/StringBuilder;)V
+    .registers 2
+    invoke-direct {p0}, Ljava/util/logging/Handler;-><init>()V
+    iput-object p1, p0, Ltest/Logs;->out:Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public publish(Ljava/util/logging/LogRecord;)V
+    .registers 4
+    iget-object v0, p0, Ltest/Logs;->out:Ljava/lang/StringBuilder;
+    invoke-virtual {p1}, Ljava/util/logging/LogRecord;->getLevel()Ljava/util/logging/Level;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {p1}, Ljava/util/logging/LogRecord;->getLoggerName()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p1}, Ljava/util/logging/LogRecord;->getMessage()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, "a.b"
+    invoke-static {v1}, Ljava/util/logging/Logger;->getLogger(Ljava/lang/String;)Ljava/util/logging/Logger;
+    move-result-object v1
+    const-string v2, "a"
+    invoke-static {v2}, Ljava/util/logging/Logger;->getLogger(Ljava/lang/String;)Ljava/util/logging/Logger;
+    move-result-object v2
+    new-instance v3, Ltest/Logs;
+    invoke-direct {v3, v0}, Ltest/Logs;-><init>(Ljava/lang/StringBuilder;)V
+    invoke-virtual {v2, v3}, Ljava/util/logging/Logger;->addHandler(Ljava/util/logging/Handler;)V
+    const-string v3, "x"
+    invoke-virtual {v1, v3}, Ljava/util/logging/Logger;->fine(Ljava/lang/String;)V
+    invoke-virtual {v1, v3}, Ljava/util/logging/Logger;->info(Ljava/lang/String;)V
+    sget-object v4, Ljava/util/logging/Level;->FINE:Ljava/util/logging/Level;
+    invoke-virtual {v2, v4}, Ljava/util/logging/Logger;->setLevel(Ljava/util/logging/Level;)V
+    const-string v3, "y"
+    const/4 v5, 0x0
+    invoke-virtual {v1, v4, v3, v5}, Ljava/util/logging/Logger;->log(Ljava/util/logging/Level;Ljava/lang/String;Ljava/lang/Throwable;)V
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+/// `INFO` and up by default, a level counts for the loggers below, and records go up to the
+/// handlers of the loggers above.
+#[test]
+fn loggers_follow_their_parents() {
+    with_smali(&[("Logs.smali", LOGGING_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, "Ltest/Logs;", "run", "()Ljava/lang/String;");
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let rep = sess.call(&base_req(run, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "INFOa.bxFINEa.by"
+        );
+    })
+    .expect("smali test ran");
+}

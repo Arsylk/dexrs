@@ -101,6 +101,7 @@ pub mod io_in;
 pub mod io_out;
 pub mod io_text;
 pub mod lang;
+pub mod logging;
 pub mod maps;
 pub mod nio;
 pub mod os;
@@ -250,6 +251,7 @@ static MODULES: &[&[&ClassDef]] = &[
     nio::ALL_CLASSES,
     regex::ALL_CLASSES,
     small::ALL_CLASSES,
+    logging::ALL_CLASSES,
 ];
 
 /// Indexed, read-only registry built once from the modules' `ALL_CLASSES`.
