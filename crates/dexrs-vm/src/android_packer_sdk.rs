@@ -3090,6 +3090,7 @@ impl Evaluator<'_, '_> {
             | "Landroid/app/admin/DevicePolicyManager;"
             | "Landroid/os/UserManager;"
             | "Landroid/app/LocaleManager;"
+            | "Landroid/app/KeyguardManager;"
             | "Landroid/view/accessibility/AccessibilityManager;" => class,
             _ => runtime_cls.as_deref().unwrap_or(class),
         };
@@ -3172,6 +3173,26 @@ impl Evaluator<'_, '_> {
                     _ => return None,
                 };
                 Some(self.charge(1).map(|()| Some(EvalValue::boolean(yes))))
+            }
+            // An unlocked phone without a PIN, pattern or password, so there is no credential to
+            // confirm either.
+            "Landroid/app/KeyguardManager;" => {
+                let value = match (name, desc) {
+                    (
+                        "isDeviceSecure"
+                        | "isKeyguardSecure"
+                        | "isDeviceLocked"
+                        | "isKeyguardLocked"
+                        | "inKeyguardRestrictedInputMode",
+                        "()Z",
+                    ) => EvalValue::boolean(false),
+                    (
+                        "createConfirmDeviceCredentialIntent",
+                        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/Intent;",
+                    ) => EvalValue::Null,
+                    _ => return None,
+                };
+                Some(self.charge(1).map(|()| Some(value)))
             }
             // The user picked no language for a single app.
             "Landroid/app/LocaleManager;" => {

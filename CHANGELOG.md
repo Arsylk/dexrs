@@ -22,6 +22,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `AccountManager` and `Account`: a store that starts empty and keeps the accounts, passwords, user data and tokens an app adds. No account authenticator runs, so `getAuthToken` without a stored token is refused, and so is an `AccountManagerCallback`.
 - `Resources.getString(int, Object...)` and `Context.getString(int, Object...)`, with the locale of the resources' configuration.
 - `String.format`: `%f` in the sandbox, and `%d` for more languages with ASCII digits. Without a `Locale` argument it follows `Locale.setDefault`. A bad format string or a missing argument throws an exception the app can catch.
+- `KeyguardManager`, of an unlocked phone without a PIN, pattern or password. `newKeyguardLock` and `requestDismissKeyguard` are missing.
 - `LockSupport`: `park`, `parkNanos`, `parkUntil` and `unpark`, on the thread scheduler.
 - `java.util.logging`: `Logger`, `Level`, `LogRecord` and `Handler`, with Android's default level `INFO`.
 - `InflaterOutputStream`.

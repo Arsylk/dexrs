@@ -415,6 +415,7 @@ const SYSTEM_SERVICES: &[(&str, &str)] = &[
     ("user", "Landroid/os/UserManager;"),
     ("locale", "Landroid/app/LocaleManager;"),
     ("account", "Landroid/accounts/AccountManager;"),
+    ("keyguard", "Landroid/app/KeyguardManager;"),
 ];
 
 fn system_service_class(service_name: &str) -> &'static str {

@@ -18984,3 +18984,59 @@ fn url_encoder_and_decoder_follow_libcore() {
     })
     .expect("smali test ran");
 }
+
+const KEYGUARD_SMALI: &str = r#"
+.class public Ltest/Keyguard;
+.super Ljava/lang/Object;
+
+.method public static run(Landroid/content/Context;)Ljava/lang/String;
+    .registers 5
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const-string v1, "keyguard"
+    invoke-virtual {p0, v1}, Landroid/content/Context;->getSystemService(Ljava/lang/String;)Ljava/lang/Object;
+    move-result-object v1
+    check-cast v1, Landroid/app/KeyguardManager;
+    invoke-virtual {v1}, Landroid/app/KeyguardManager;->isDeviceSecure()Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Landroid/app/KeyguardManager;->isKeyguardSecure()Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Landroid/app/KeyguardManager;->isDeviceLocked()Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Landroid/app/KeyguardManager;->isKeyguardLocked()Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    invoke-virtual {v1}, Landroid/app/KeyguardManager;->inKeyguardRestrictedInputMode()Z
+    move-result v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v2, "t"
+    invoke-virtual {v1, v2, v2}, Landroid/app/KeyguardManager;->createConfirmDeviceCredentialIntent(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/Intent;
+    move-result-object v2
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn the_keyguard_has_no_secure_lock() {
+    with_smali(&[("Keyguard.smali", KEYGUARD_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let desc = "(Landroid/content/Context;)Ljava/lang/String;";
+        let run = find_method(p, "Ltest/Keyguard;", "run", desc);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let context = WireValue::Unknown {
+            ty: "Landroid/content/Context;".into(),
+            receiver: false,
+        };
+        let rep = sess.call(&base_req(run, vec![context]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        let text = wire_text(rep.response.value.as_ref().unwrap());
+        assert_eq!(text, "00000null");
+    })
+    .expect("smali test ran");
+}
