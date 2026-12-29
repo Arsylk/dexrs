@@ -2426,6 +2426,17 @@ impl Evaluator<'_, '_> {
     ) -> Option<EvalResult<Option<EvalValue>>> {
         let recv = args.first()?.clone();
         match (name, desc) {
+            // Framework Activity / Service lifecycle a program subclass calls through `super`:
+            // the base implementation has no side effect the sandbox needs.
+            ("onCreate", "(Landroid/os/Bundle;)V" | "()V")
+            | (
+                "onStart" | "onResume" | "onPause" | "onStop" | "onRestart" | "onDestroy",
+                "()V",
+            )
+            | ("setContentView", "(I)V" | "(Landroid/view/View;)V")
+            | ("startActivityForResult", "(Landroid/content/Intent;I)V") => {
+                Some(self.charge(1).map(|()| None))
+            }
             // Nothing is drawn.
             ("setTheme", "(I)V") => Some(self.charge(1).map(|()| None)),
             ("setOuterContext", "(Landroid/content/Context;)V") => {

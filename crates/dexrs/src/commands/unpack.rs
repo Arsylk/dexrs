@@ -31,6 +31,59 @@ pub const DEFAULT_UNPACK_FUEL: u64 = 1_000_000_000;
 /// Maximum fuel budget allowed for `dexrs unpack` (`2_000_000_000`, matching `dexrs-vm`).
 pub const MAX_UNPACK_FUEL: u64 = 2_000_000_000;
 
+/// Which lifecycle entry `dexrs unpack` drives in the sandbox.
+///
+/// The `Application` phases always run first. The remaining modes add component phases for
+/// payloads that are loaded from a launcher `Activity`, a `ContentProvider` or a `Service`
+/// instead of from the `Application`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnpackEntry {
+    /// Only the discovered `Application` (the pre-`--entry` behaviour).
+    Application,
+    /// The `Application`, then — only when no DEX was recovered — the first launcher Activity,
+    /// the first `ContentProvider` and the first `Service`, in that order.
+    #[default]
+    Auto,
+    /// The `Application`, then the launcher Activity (or the first activity declared).
+    Activity,
+    /// The `Application`, then the first `ContentProvider`.
+    Provider,
+    /// The `Application`, then the first `Service`.
+    Service,
+    /// The `Application`, then every declared Activity, provider and service candidate
+    /// (until a DEX is recovered or the candidates run out).
+    All,
+}
+
+impl UnpackEntry {
+    /// Parses a `--entry` / scenario `entry` value.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "application" | "app" => Some(Self::Application),
+            "auto" => Some(Self::Auto),
+            "activity" => Some(Self::Activity),
+            "provider" => Some(Self::Provider),
+            "service" => Some(Self::Service),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    /// Canonical lowercase name of the mode (`application`, `auto`, `activity`, …).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Application => "application",
+            Self::Auto => "auto",
+            Self::Activity => "activity",
+            Self::Provider => "provider",
+            Self::Service => "service",
+            Self::All => "all",
+        }
+    }
+}
+
 /// Options of `dexrs unpack <apk> -o <dir>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnpackArgs {
@@ -40,6 +93,8 @@ pub struct UnpackArgs {
     pub out_dir: PathBuf,
     /// Optional explicit `Application` class override (`Lpkg/App;` or `pkg.App`).
     pub app_class: Option<String>,
+    /// Which lifecycle entry to drive beyond the `Application` (see [`UnpackEntry`]).
+    pub entry: UnpackEntry,
     /// Also invoke `onCreate()V` in the same stateful session after `attachBaseContext`.
     pub run_on_create: bool,
     /// Fuel budget per lifecycle call (default [`DEFAULT_UNPACK_FUEL`]; no upper limit).
@@ -107,6 +162,7 @@ impl UnpackArgs {
             path: path.into(),
             out_dir: out_dir.into(),
             app_class: None,
+            entry: UnpackEntry::Auto,
             run_on_create: false,
             fuel: DEFAULT_UNPACK_FUEL,
             depth: MAX_DEPTH,
@@ -511,7 +567,8 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
         {
             let mut run_phase = |mid: dexrs_model::MethodId,
                                  call_args: Vec<WireValue>,
-                                 construct: &[(usize, String)]| {
+                                 construct: &[(usize, String)]|
+             -> bool {
                 let desc = program.symbols().method_descriptor(mid);
                 entry_methods.push(desc.clone());
                 let req = EvalRequest {
@@ -542,12 +599,15 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                     refusal: report.response.refusal,
                 });
                 merge_missing_env(&mut acc_missing_env, report.missing_env);
+                let phase_has_dex = report.artifacts.iter().any(artifact_is_dex);
                 merge_artifacts(&mut acc_artifacts, report.artifacts);
                 merge_events(&mut acc_events, report.events);
+                phase_has_dex
             };
 
+            let mut recovered_dex = false;
             if let Some(mid) = attach_mid {
-                run_phase(
+                recovered_dex |= run_phase(
                     mid,
                     vec![
                         WireValue::Null(app_class_desc.as_str().into()),
@@ -560,7 +620,7 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                 );
                 if args.run_on_create {
                     if let Some(oc_mid) = on_create_mid {
-                        run_phase(
+                        recovered_dex |= run_phase(
                             oc_mid,
                             vec![WireValue::Null(app_class_desc.as_str().into())],
                             &[(0, "reuse:app".to_owned())],
@@ -568,13 +628,13 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                     }
                 }
             } else if let Some(oc_mid) = on_create_mid {
-                run_phase(
+                recovered_dex |= run_phase(
                     oc_mid,
                     vec![WireValue::Null(app_class_desc.as_str().into())],
                     &[(0, app_class_desc.clone())],
                 );
             } else if let Some(cl_mid) = instantiate_cl_mid {
-                run_phase(
+                recovered_dex |= run_phase(
                     cl_mid,
                     vec![
                         WireValue::Null(app_class_desc.as_str().into()),
@@ -583,6 +643,78 @@ pub fn unpack(args: &UnpackArgs, out: &mut dyn Write) -> Result<UnpackSummary> {
                     ],
                     &[(0, app_class_desc.clone())],
                 );
+            }
+
+            // `--entry`: payloads loaded from a launcher Activity, a ContentProvider or a Service
+            // instead of from the Application. Only attempted while nothing has been recovered.
+            if args.entry != UnpackEntry::Application && !recovered_dex {
+                for (kind, component_desc) in entry_component_candidates(args.entry, &manifest_info)
+                {
+                    if recovered_dex {
+                        break;
+                    }
+                    if crate::commands::decompile::find_class(&program, &component_desc).is_none() {
+                        continue;
+                    }
+                    let mut constructed = false;
+                    if matches!(kind, "activity" | "service") {
+                        if let Some(mid) = find_method_in_hierarchy(
+                            &program,
+                            &component_desc,
+                            "attachBaseContext",
+                            "(Landroid/content/Context;)V",
+                        ) {
+                            recovered_dex |= run_phase(
+                                mid,
+                                vec![
+                                    WireValue::Null(component_desc.as_str().into()),
+                                    WireValue::Null("Landroid/content/Context;".into()),
+                                ],
+                                &[
+                                    (0, format!("save_new:comp:{component_desc}")),
+                                    (1, "Landroid/content/Context;".to_owned()),
+                                ],
+                            );
+                            constructed = true;
+                        }
+                    }
+                    // The component lifecycle entry point, when the class defines one.
+                    let lifecycle = match kind {
+                        "activity" => ("onCreate", "(Landroid/os/Bundle;)V"),
+                        "provider" => ("onCreate", "()Z"),
+                        _ => ("onCreate", "()V"),
+                    };
+                    let receiver_slot = if constructed {
+                        (0, "reuse:comp".to_owned())
+                    } else {
+                        (0, format!("save_new:comp:{component_desc}"))
+                    };
+                    if let Some(mid) = find_method_in_hierarchy(
+                        &program,
+                        &component_desc,
+                        lifecycle.0,
+                        lifecycle.1,
+                    ) {
+                        let call_args = match kind {
+                            "activity" => vec![
+                                WireValue::Null(component_desc.as_str().into()),
+                                WireValue::Null("Landroid/os/Bundle;".into()),
+                            ],
+                            _ => vec![WireValue::Null(component_desc.as_str().into())],
+                        };
+                        recovered_dex |= run_phase(mid, call_args, &[receiver_slot]);
+                    } else if let Some(mid) =
+                        find_method_in_hierarchy(&program, &component_desc, "<init>", "()V")
+                    {
+                        // No declared lifecycle entry point: constructing the class still runs
+                        // its constructor and static initialiser where such payloads load.
+                        recovered_dex |= run_phase(
+                            mid,
+                            vec![WireValue::Null(component_desc.as_str().into())],
+                            &[(0, format!("save_new:comp:{component_desc}"))],
+                        );
+                    }
+                }
             }
         }
 
@@ -700,6 +832,14 @@ struct ManifestAppInfo {
     application_name: Option<String>,
     app_component_factory: Option<String>,
     min_sdk: Option<u32>,
+    /// Descriptor of the manifest's launcher activity (MAIN/LAUNCHER intent filter), if any.
+    launcher_activity: Option<String>,
+    /// Descriptors of every declared `<activity>` / `<activity-alias>`, in manifest order.
+    activity_candidates: Vec<String>,
+    /// Descriptors of every declared `<provider>`, in manifest order.
+    provider_candidates: Vec<String>,
+    /// Descriptors of every declared `<service>`, in manifest order.
+    service_candidates: Vec<String>,
 }
 
 #[cfg(feature = "vm")]
@@ -713,6 +853,26 @@ fn extract_manifest_app_info(artifact: &dexrs_container::Artifact) -> ManifestAp
             }
             info.application_name = manifest.application_name.as_deref().map(str::to_owned);
             info.min_sdk = manifest.min_sdk;
+            info.launcher_activity = manifest
+                .launcher_activities()
+                .first()
+                .map(|c| c.descriptor.to_string());
+            for component in &manifest.components {
+                let desc = component.descriptor.to_string();
+                match component.kind {
+                    dexrs_server::ManifestComponentKind::Activity
+                    | dexrs_server::ManifestComponentKind::ActivityAlias => {
+                        info.activity_candidates.push(desc);
+                    }
+                    dexrs_server::ManifestComponentKind::Provider => {
+                        info.provider_candidates.push(desc);
+                    }
+                    dexrs_server::ManifestComponentKind::Service => {
+                        info.service_candidates.push(desc);
+                    }
+                    dexrs_server::ManifestComponentKind::Receiver => {}
+                }
+            }
         }
         if let Some(Ok(raw)) = dexrs_server::read_manifest(artifact) {
             if let Ok(xml) = dexrs_server::decode_axml_to_xml(&raw) {
@@ -874,6 +1034,83 @@ fn inherits_from_framework_class(
 }
 
 #[cfg(feature = "vm")]
+fn artifact_is_dex(artifact: &EvalArtifact) -> bool {
+    artifact.kind == EvalArtifactKind::DynamicDex
+        || artifact.kind == EvalArtifactKind::DynamicJar
+        || artifact.bytes.starts_with(b"dex\n")
+        || artifact.path.ends_with(".dex")
+}
+
+/// Ordered component candidates for an [`UnpackEntry`] mode, as `(kind, descriptor)` pairs.
+///
+/// The launcher activity comes first, then the remaining declared activities, providers and
+/// services. `Auto` keeps one candidate per kind; the explicit modes keep up to eight of the one
+/// kind (`All`: up to sixty-four across all kinds).
+#[cfg(feature = "vm")]
+fn entry_component_candidates(
+    entry: UnpackEntry,
+    info: &ManifestAppInfo,
+) -> Vec<(&'static str, String)> {
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    let mut activities: Vec<&str> = Vec::new();
+    if let Some(launcher) = info.launcher_activity.as_deref() {
+        activities.push(launcher);
+    }
+    for candidate in &info.activity_candidates {
+        if !activities.contains(&candidate.as_str()) {
+            activities.push(candidate.as_str());
+        }
+    }
+    match entry {
+        UnpackEntry::Application => {}
+        UnpackEntry::Auto => {
+            if let Some(first) = activities.first() {
+                out.push(("activity", (*first).to_owned()));
+            }
+            if let Some(first) = info.provider_candidates.first() {
+                out.push(("provider", first.clone()));
+            }
+            if let Some(first) = info.service_candidates.first() {
+                out.push(("service", first.clone()));
+            }
+        }
+        UnpackEntry::Activity => {
+            for candidate in activities.into_iter().take(8) {
+                out.push(("activity", candidate.to_owned()));
+            }
+        }
+        UnpackEntry::Provider => {
+            for candidate in info.provider_candidates.iter().take(8) {
+                out.push(("provider", candidate.clone()));
+            }
+        }
+        UnpackEntry::Service => {
+            for candidate in info.service_candidates.iter().take(8) {
+                out.push(("service", candidate.clone()));
+            }
+        }
+        UnpackEntry::All => {
+            for candidate in activities.into_iter().take(64) {
+                out.push(("activity", candidate.to_owned()));
+            }
+            for candidate in info.provider_candidates.iter().take(64) {
+                if out.len() >= 64 {
+                    break;
+                }
+                out.push(("provider", candidate.clone()));
+            }
+            for candidate in info.service_candidates.iter().take(64) {
+                if out.len() >= 64 {
+                    break;
+                }
+                out.push(("service", candidate.clone()));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(feature = "vm")]
 pub(crate) fn find_method_in_hierarchy(
     program: &dexrs_model::Program<'_>,
     class_desc: &str,
@@ -1024,6 +1261,7 @@ fn unpack_summary_to_json(
             "entry_methods".to_owned(),
             JsonValue::strs(&summary.entry_methods),
         ),
+        ("entry".to_owned(), JsonValue::str(args.entry.as_str())),
         (
             "status".to_owned(),
             JsonValue::str(status_str(summary.status)),
@@ -1127,6 +1365,7 @@ fn write_unpack_human(
         "application: {}",
         Safe(summary.application_class.as_str())
     )?;
+    writeln!(out, "entry: {}", args.entry.as_str())?;
     if let Some(factory) = &summary.app_component_factory {
         writeln!(out, "app_component_factory: {}", Safe(factory.as_str()))?;
     }
@@ -1283,6 +1522,47 @@ mod tests {
             extract_app_component_factory_from_xml(xml_none, Some("com.example.pack")),
             None
         );
+    }
+
+    #[test]
+    fn unpack_entry_parses_modes_and_orders_component_candidates() {
+        assert_eq!(UnpackEntry::parse("auto"), Some(UnpackEntry::Auto));
+        assert_eq!(
+            UnpackEntry::parse("application"),
+            Some(UnpackEntry::Application)
+        );
+        assert_eq!(UnpackEntry::parse("activity"), Some(UnpackEntry::Activity));
+        assert_eq!(UnpackEntry::parse("provider"), Some(UnpackEntry::Provider));
+        assert_eq!(UnpackEntry::parse("service"), Some(UnpackEntry::Service));
+        assert_eq!(UnpackEntry::parse("all"), Some(UnpackEntry::All));
+        assert_eq!(UnpackEntry::parse("bogus"), None);
+        assert_eq!(UnpackEntry::Auto.as_str(), "auto");
+
+        #[cfg(feature = "vm")]
+        {
+            let info = ManifestAppInfo {
+                launcher_activity: Some("Lpkg/Launch;".to_owned()),
+                activity_candidates: vec!["Lpkg/Other;".to_owned()],
+                provider_candidates: vec!["Lpkg/Prov;".to_owned()],
+                service_candidates: vec!["Lpkg/Svc;".to_owned()],
+                ..ManifestAppInfo::default()
+            };
+            assert_eq!(
+                entry_component_candidates(UnpackEntry::Auto, &info),
+                vec![
+                    ("activity", "Lpkg/Launch;".to_owned()),
+                    ("provider", "Lpkg/Prov;".to_owned()),
+                    ("service", "Lpkg/Svc;".to_owned()),
+                ]
+            );
+            let activity = entry_component_candidates(UnpackEntry::Activity, &info);
+            assert_eq!(activity.len(), 2);
+            assert_eq!(activity[0].0, "activity");
+            assert_eq!(activity[0].1, "Lpkg/Launch;");
+            assert_eq!(activity[1].1, "Lpkg/Other;");
+            assert_eq!(entry_component_candidates(UnpackEntry::All, &info).len(), 4);
+            assert!(entry_component_candidates(UnpackEntry::Application, &info).is_empty());
+        }
     }
 
     #[test]

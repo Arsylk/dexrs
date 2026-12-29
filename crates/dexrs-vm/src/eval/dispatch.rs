@@ -2890,14 +2890,19 @@ fn jni_wire_fuel(w: &WireValue) -> u64 {
     }
 }
 
+/// Whether `w` is, or holds, a value only [`Evaluator::import_from_jni`] can import: a reference
+/// to a live object or a direct buffer.
 fn is_jni_ref_wire(w: &WireValue) -> bool {
     match w {
         WireValue::Object { build, .. } => matches!(
             build.as_slice(),
             [step]
                 if &*step.member.class == JNI_REF_CLASS
-                    && &*step.member.name == JNI_REF_METHOD
-                    && &*step.member.descriptor == JNI_REF_DESC
+                    && matches!(
+                        (&*step.member.name, &*step.member.descriptor),
+                        (JNI_REF_METHOD, JNI_REF_DESC)
+                            | (JNI_DIRECT_BUF_METHOD, JNI_DIRECT_BUF_DESC)
+                    )
         ),
         WireValue::Array(dexrs_plugin::WireArray::Ref { items, .. }) => {
             items.iter().any(is_jni_ref_wire)

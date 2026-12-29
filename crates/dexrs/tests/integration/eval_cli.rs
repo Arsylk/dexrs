@@ -6121,6 +6121,152 @@ fn build_synthetic_app_axml(package_name: &str, app_name: &str, min_sdk: u32) ->
     out
 }
 
+/// Synthetic manifest with an `Application` and one `<activity android:name="...">`.
+#[cfg(all(feature = "vm", feature = "server"))]
+fn build_synthetic_app_activity_axml(
+    package_name: &str,
+    app_name: &str,
+    activity_name: &str,
+    min_sdk: u32,
+) -> Vec<u8> {
+    const RES_STRING_POOL_TYPE: u16 = 0x0001;
+    const RES_XML_TYPE: u16 = 0x0003;
+    const RES_XML_START_ELEMENT_TYPE: u16 = 0x0102;
+    const RES_XML_END_ELEMENT_TYPE: u16 = 0x0103;
+    const RES_XML_RESOURCE_MAP_TYPE: u16 = 0x0180;
+    const NO_INDEX: u32 = 0xFFFF_FFFF;
+    const TYPE_STRING: u8 = 0x03;
+    const TYPE_INT_DEC: u8 = 0x10;
+    const ATTR_NAME: u32 = 0x0101_0003;
+    const ATTR_MIN_SDK: u32 = 0x0101_020c;
+
+    fn push_hdr(buf: &mut Vec<u8>, ty: u16, hdr: u16, size: u32) {
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&hdr.to_le_bytes());
+        buf.extend_from_slice(&size.to_le_bytes());
+    }
+
+    let strings = [
+        "name",
+        "minSdkVersion",
+        "manifest",
+        "package",
+        package_name,
+        "uses-sdk",
+        "application",
+        app_name,
+        "http://schemas.android.com/apk/res/android",
+        "activity",
+        activity_name,
+    ];
+    let mut offsets = Vec::with_capacity(strings.len());
+    let mut str_data = Vec::new();
+    for s in strings {
+        offsets.push(u32::try_from(str_data.len()).unwrap());
+        let len = u8::try_from(s.len()).unwrap();
+        str_data.push(len);
+        str_data.push(len);
+        str_data.extend_from_slice(s.as_bytes());
+        str_data.push(0);
+    }
+    while str_data.len() % 4 != 0 {
+        str_data.push(0);
+    }
+    let pool_hdr: u16 = 28;
+    let strings_start = u32::from(pool_hdr) + u32::try_from(strings.len()).unwrap() * 4;
+    let pool_total = strings_start + u32::try_from(str_data.len()).unwrap();
+    let mut pool = Vec::with_capacity(pool_total as usize);
+    push_hdr(&mut pool, RES_STRING_POOL_TYPE, pool_hdr, pool_total);
+    pool.extend_from_slice(&u32::try_from(strings.len()).unwrap().to_le_bytes());
+    pool.extend_from_slice(&0u32.to_le_bytes());
+    pool.extend_from_slice(&0x0100u32.to_le_bytes()); // UTF-8
+    pool.extend_from_slice(&strings_start.to_le_bytes());
+    pool.extend_from_slice(&0u32.to_le_bytes());
+    for off in offsets {
+        pool.extend_from_slice(&off.to_le_bytes());
+    }
+    pool.extend_from_slice(&str_data);
+
+    let mut res_map = Vec::with_capacity(16);
+    push_hdr(&mut res_map, RES_XML_RESOURCE_MAP_TYPE, 8, 16);
+    res_map.extend_from_slice(&ATTR_NAME.to_le_bytes());
+    res_map.extend_from_slice(&ATTR_MIN_SDK.to_le_bytes());
+
+    let start_elem = |name_idx: u32, attrs: &[(u32, u32, u32, u8, u32)]| -> Vec<u8> {
+        let total = 16 + 20 + u32::try_from(attrs.len()).unwrap() * 20;
+        let mut buf = Vec::with_capacity(total as usize);
+        push_hdr(&mut buf, RES_XML_START_ELEMENT_TYPE, 16, total);
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&NO_INDEX.to_le_bytes());
+        buf.extend_from_slice(&NO_INDEX.to_le_bytes());
+        buf.extend_from_slice(&name_idx.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&u16::try_from(attrs.len()).unwrap().to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        for &(ns, name, raw, ty, data) in attrs {
+            buf.extend_from_slice(&ns.to_le_bytes());
+            buf.extend_from_slice(&name.to_le_bytes());
+            buf.extend_from_slice(&raw.to_le_bytes());
+            buf.extend_from_slice(&8u16.to_le_bytes());
+            buf.push(0);
+            buf.push(ty);
+            buf.extend_from_slice(&data.to_le_bytes());
+        }
+        buf
+    };
+    let end_elem = |name_idx: u32| -> Vec<u8> {
+        let mut buf = Vec::with_capacity(24);
+        push_hdr(&mut buf, RES_XML_END_ELEMENT_TYPE, 16, 24);
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&NO_INDEX.to_le_bytes());
+        buf.extend_from_slice(&NO_INDEX.to_le_bytes());
+        buf.extend_from_slice(&name_idx.to_le_bytes());
+        buf
+    };
+
+    // <manifest package="...">
+    let c1 = start_elem(2, &[(NO_INDEX, 3, 4, TYPE_STRING, 4)]);
+    // <uses-sdk android:minSdkVersion="..."/> (self-closing)
+    let c2 = start_elem(5, &[(8, 1, NO_INDEX, TYPE_INT_DEC, min_sdk)]);
+    let c3 = end_elem(5);
+    // <application android:name="...">
+    let c4 = start_elem(6, &[(8, 0, 7, TYPE_STRING, 7)]);
+    // <activity android:name="..."/>
+    let c5 = start_elem(9, &[(8, 0, 10, TYPE_STRING, 10)]);
+    let c6 = end_elem(9);
+    let c7 = end_elem(6);
+    // </manifest>
+    let c8 = end_elem(2);
+
+    let total = 8
+        + pool.len()
+        + res_map.len()
+        + c1.len()
+        + c2.len()
+        + c3.len()
+        + c4.len()
+        + c5.len()
+        + c6.len()
+        + c7.len()
+        + c8.len();
+    let mut out = Vec::with_capacity(total);
+    push_hdr(&mut out, RES_XML_TYPE, 8, u32::try_from(total).unwrap());
+    out.extend_from_slice(&pool);
+    out.extend_from_slice(&res_map);
+    out.extend_from_slice(&c1);
+    out.extend_from_slice(&c2);
+    out.extend_from_slice(&c3);
+    out.extend_from_slice(&c4);
+    out.extend_from_slice(&c5);
+    out.extend_from_slice(&c6);
+    out.extend_from_slice(&c7);
+    out.extend_from_slice(&c8);
+    out
+}
+
 #[cfg(all(feature = "vm", feature = "server"))]
 #[test]
 fn eval_cli_persistent_session_open_call_close_persists_state_and_closes_cleanly() {
@@ -6903,6 +7049,154 @@ public class FailingApp extends Application {
             .and_then(dexrs_plugin::json::JsonValue::as_u64),
         Some(0),
         "{report_text}"
+    );
+}
+
+#[cfg(all(feature = "vm", feature = "server"))]
+#[test]
+fn eval_cli_unpack_entry_activity_recovers_dex_when_application_does_nothing() {
+    if find_test_android_jar().is_none() {
+        eprintln!("skipped: android.jar not available for dexrs unpack --entry E2E test");
+        return;
+    }
+
+    let scratch = dexrs_testkit::ScratchDir::new("dexrs-unpack-entry-activity");
+    let stage2_dex = build_single_int_return_dex(0x1337_cafe);
+
+    // Idle Application + launcher Activity that loads a stage-2 DEX from assets.
+    let Some(stage1_dex_path) = compile_java_to_dex(
+        &scratch,
+        "entry-dex",
+        "IdleApp.java",
+        r#"
+package pkg;
+
+import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
+import android.os.Bundle;
+import dalvik.system.InMemoryDexClassLoader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+
+class LoaderActivity extends Activity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        try {
+            InputStream in = getAssets().open("stage2.dex");
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[512];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                baos.write(buf, 0, n);
+            }
+            in.close();
+            new InMemoryDexClassLoader(
+                ByteBuffer.wrap(baos.toByteArray()), LoaderActivity.class.getClassLoader());
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+}
+
+public class IdleApp extends Application {
+    @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+    }
+
+    @Override
+    public void onCreate() {
+    }
+}
+"#,
+    ) else {
+        eprintln!("skipped: javac or d8 not available");
+        return;
+    };
+
+    let stage1_dex = std::fs::read(&stage1_dex_path).unwrap();
+    let axml = build_synthetic_app_activity_axml(
+        "com.test.entry",
+        "pkg.IdleApp",
+        "pkg.LoaderActivity",
+        26,
+    );
+    let apk_path = scratch.join("entry.apk");
+    std::fs::write(
+        &apk_path,
+        stored_zip(&[
+            (b"classes.dex", &stage1_dex),
+            (b"AndroidManifest.xml", &axml),
+            (b"assets/stage2.dex", &stage2_dex),
+        ]),
+    )
+    .unwrap();
+
+    // `--entry application`: the Application alone recovers nothing.
+    let app_out = scratch.join("out_application");
+    let app_run = dexrs([
+        "unpack",
+        apk_path.to_str().unwrap(),
+        "-o",
+        app_out.to_str().unwrap(),
+        "--no-jdk-helper",
+        "--entry",
+        "application",
+    ]);
+    assert_eq!(
+        app_run.code, 1,
+        "expected no DEX without component entry; stderr: {}\nstdout: {}",
+        app_run.stderr, app_run.stdout
+    );
+
+    // Default `--entry auto`: falls back to the launcher Activity and recovers the payload.
+    let out_dir = scratch.join("out_auto");
+    let run = dexrs([
+        "unpack",
+        apk_path.to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+        "--no-jdk-helper",
+    ]);
+    assert_eq!(
+        run.code, 0,
+        "stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+    let dumped = out_dir.join("00_dynamic_dex_in-memory-dex-0.dex");
+    assert!(
+        dumped.is_file(),
+        "expected stage-2 payload at `{}`\n{}",
+        dumped.display(),
+        run.stdout
+    );
+    assert_eq!(std::fs::read(&dumped).unwrap(), stage2_dex);
+
+    let report_text = std::fs::read_to_string(out_dir.join("unpack-report.json")).unwrap();
+    let report = dexrs_plugin::json::JsonValue::parse_compact(&report_text).unwrap();
+    assert_eq!(
+        report
+            .get("entry")
+            .and_then(dexrs_plugin::json::JsonValue::as_string)
+            .as_deref(),
+        Some("auto"),
+        "{report_text}"
+    );
+    assert_eq!(
+        report
+            .get("recovered_dex_count")
+            .and_then(dexrs_plugin::json::JsonValue::as_u64),
+        Some(1),
+        "{report_text}"
+    );
+    let entry_methods = report.get("entry_methods").expect("entry_methods").items();
+    assert!(
+        entry_methods.iter().any(|m| m
+            .as_string()
+            .is_some_and(|s| s.contains("LoaderActivity;->onCreate"))),
+        "expected LoaderActivity.onCreate among entry methods: {report_text}"
     );
 }
 

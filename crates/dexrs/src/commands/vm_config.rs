@@ -198,6 +198,8 @@ pub struct ScenarioConfig {
     pub run_on_create: Option<bool>,
     /// Unpack: explicit Application class.
     pub app_class: Option<String>,
+    /// Unpack: lifecycle entry mode (`auto`, `application`, `activity`, `provider`, `service`, `all`).
+    pub entry: Option<String>,
     /// Directory to dump captured artifacts (`eval`).
     pub dump_artifacts: Option<PathBuf>,
     /// Output directory (`unpack`).
@@ -423,6 +425,7 @@ fn parse_scenario_toml(raw: &str, base_dir: &Path, file: &Path) -> Result<Scenar
                 }
                 "run_on_create" => cfg.run_on_create = Some(parse_toml_bool(v_raw, file, line_no)?),
                 "app_class" => cfg.app_class = Some(unquote_toml_str(v_raw)),
+                "entry" => cfg.entry = Some(unquote_toml_str(v_raw)),
                 "dump_artifacts" => {
                     cfg.dump_artifacts = Some(resolve_rel(base_dir, &unquote_toml_str(v_raw)));
                 }

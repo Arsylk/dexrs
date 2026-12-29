@@ -20,6 +20,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Os.setenv` and `Os.unsetenv`. `Os.getenv`, `Os.environ` and `System.getenv` see the change; native code does not.
 - `Messenger`, without `send`, and `ThreadPoolExecutor.setKeepAliveTime`.
 - `Date` and `SimpleDateFormat` for formatting, with month and weekday names in US English. Parsing and `Date.toString` are refused.
+- `DexFile` opened from memory by native code, through its hidden `ByteBuffer[]` constructor. The DEX files are captured. `DexFile.loadClassBinaryName`.
+- `Context.getNoBackupFilesDir`, `createDeviceProtectedStorageContext`, `isDeviceProtectedStorage`, `getAttributionTag`, `getAttributionSource` and `PackageManager.hasSystemFeature`.
 
 ### Fixes
 
@@ -34,6 +36,7 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `dexrs unpack` reports the first phase that failed. It said `void` when only a later phase was fine.
 - A missing member of a modelled class is in `missing_env`. The refusal only said "object for session".
 - `getClass()` of a `Class` works. R8 uses it as a null check.
+- An array of direct buffers from native code reaches Java as buffers. `InMemoryDexClassLoader(ByteBuffer[], ...)` refused it.
 
 ## [0.11.1] - 2026-12-28
 

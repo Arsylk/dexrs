@@ -22,7 +22,7 @@ use crate::commands::eval::{
 };
 use crate::commands::export::ExportArgs;
 use crate::commands::info::InfoOptions;
-use crate::commands::unpack::{DEFAULT_UNPACK_FUEL, UnpackArgs};
+use crate::commands::unpack::{DEFAULT_UNPACK_FUEL, UnpackArgs, UnpackEntry};
 use crate::commands::vm_config::{
     INLINE_PROBE_METHOD, ParsedMock, expand_presets, load_scenario_config, parse_mock_or_wildcard,
     parse_vfs_spec, wrap_inline_java,
@@ -424,6 +424,11 @@ options:
                            `dexguard`)
   --app-class <Lpkg/App;>  override the discovered `Application` class
                            (accepts `Lpkg/App;` or dotted `pkg.App`)
+  --entry <mode>           which lifecycle entry beyond the `Application` to drive:
+                           `auto` (default: only when no DEX was recovered, the first
+                           launcher Activity, then provider, then service),
+                           `application`, `activity`, `provider`, `service` or `all`
+                           (ignored with `--script`)
   --run-on-create          also invoke `onCreate()V` in the same stateful session
                            after `attachBaseContext(Context)`
   --fuel <N>               fuel budget per lifecycle call (default: 1000000000;
@@ -1756,6 +1761,7 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
     let mut path = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut app_class: Option<String> = None;
+    let mut entry: Option<UnpackEntry> = None;
     let mut run_on_create = false;
     let mut fuel: Option<u64> = None;
     let mut depth: Option<usize> = None;
@@ -1804,6 +1810,17 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
                 let normalized = normalize_class_descriptor(v, "--app-class")?;
                 if app_class.replace(normalized).is_some() {
                     return Err(usage("give `--app-class` once"));
+                }
+            }
+            "--entry" => {
+                let v = take_value(name, inline, &mut rest)?;
+                let parsed = UnpackEntry::parse(v.trim()).ok_or_else(|| {
+                    usage(format!(
+                        "--entry needs one of application, auto, activity, provider, service, all; not `{v}`"
+                    ))
+                })?;
+                if entry.replace(parsed).is_some() {
+                    return Err(usage("give `--entry` once"));
                 }
             }
             "--run-on-create" => {
@@ -1991,6 +2008,15 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
                 app_class = Some(normalize_class_descriptor(&ac, "app_class")?);
             }
         }
+        if entry.is_none() {
+            if let Some(raw) = cfg.entry.as_deref() {
+                entry = Some(UnpackEntry::parse(raw.trim()).ok_or_else(|| {
+                    usage(format!(
+                        "scenario entry needs one of application, auto, activity, provider, service, all; not `{raw}`"
+                    ))
+                })?);
+            }
+        }
         if !run_on_create && cfg.run_on_create == Some(true) {
             run_on_create = true;
         }
@@ -2048,6 +2074,7 @@ fn parse_unpack(args: &[String]) -> Result<Command> {
         path,
         out_dir,
         app_class,
+        entry: entry.unwrap_or_default(),
         run_on_create,
         fuel: fuel.unwrap_or(DEFAULT_UNPACK_FUEL),
         depth: depth.unwrap_or(MAX_DEPTH),
@@ -4155,6 +4182,21 @@ mod tests {
         assert!(!full.silent_logging);
         assert!(full.ignore_checksum);
         assert!(full.json);
+
+        let Command::Unpack(entry) = parse_ok(&[
+            "unpack",
+            "packed.apk",
+            "-o",
+            "out",
+            "--entry",
+            "provider",
+        ]) else {
+            panic!("unpack entry");
+        };
+        assert_eq!(entry.entry, UnpackEntry::Provider);
+        assert_eq!(UnpackEntry::default(), UnpackEntry::Auto);
+        let err = parse_err(&["unpack", "packed.apk", "-o", "out", "--entry", "nonsense"]);
+        assert!(err.contains("--entry"), "{err}");
 
         assert_eq!(parse_err(&["unpack"]), "unpack needs an APK or DEX file");
         assert_eq!(

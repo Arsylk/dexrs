@@ -14108,3 +14108,258 @@ fn fuel_exhaustion_suggests_retry_fuel_budget() {
     });
     assert!(ran.is_some(), "smali tool required for fuel test");
 }
+
+/// Native code opens DEX files from memory with the hidden `DexFile` constructor, as packers do.
+#[test]
+fn native_code_opens_an_in_memory_dex_file() {
+    const DEX_FILE: &str = "Ldalvik/system/DexFile;";
+    const OBJECT: &str = "Ljava/lang/Object;";
+
+    struct OpenBridge {
+        dex: Vec<u8>,
+    }
+
+    impl OpenBridge {
+        fn open(vm: &mut dyn JniVmView, buffer: WireValue) -> Result<WireValue, Refusal> {
+            let buffers = WireValue::Array(WireArray::Ref {
+                ty: "[Ljava/nio/ByteBuffer;".into(),
+                items: vec![buffer],
+            });
+            vm.new_object(
+                DEX_FILE,
+                "([Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;[Ldalvik/system/DexPathList$Element;)V",
+                &[
+                    buffers,
+                    WireValue::Null("Ljava/lang/ClassLoader;".into()),
+                    WireValue::Null("[Ldalvik/system/DexPathList$Element;".into()),
+                ],
+            )
+        }
+    }
+
+    impl JniBridgeHost for OpenBridge {
+        fn load_library(&self, _: &str, _: bool, _: &mut dyn JniVmView) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn call_native(
+            &self,
+            _: &NativeCall,
+            vm: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            let null = WireValue::Null("Ljava/nio/ByteBuffer;".into());
+            assert!(Self::open(vm, null).is_err());
+            let (class, _) = vm.take_last_exception().expect("null buffer throws");
+            assert_eq!(class, "Ljava/lang/NullPointerException;");
+
+            let dex_file = Self::open(
+                vm,
+                WireValue::Object {
+                    ty: "Ljava/nio/ByteBuffer;".into(),
+                    build: vec![dexrs_plugin::BuildStep {
+                        member: dexrs_plugin::MemberRef::new(
+                            "Ldexrs/JniRef;",
+                            "directBuffer",
+                            "([B)Ljava/nio/ByteBuffer;",
+                        ),
+                        args: vec![WireValue::Array(WireArray::Byte(
+                            self.dex.iter().map(|&b| b as i8).collect(),
+                        ))],
+                    }],
+                },
+            )?;
+            let cookie = vm.get_field(DEX_FILE, "mCookie", OBJECT, false, Some(&dex_file))?;
+            assert!(
+                matches!(&cookie, WireValue::Array(WireArray::Long(v)) if v.len() == 2 && v[1] != 0),
+                "{cookie:?}"
+            );
+            let name = vm.call_method(
+                DEX_FILE,
+                "getName",
+                "()Ljava/lang/String;",
+                false,
+                std::slice::from_ref(&dex_file),
+            )?;
+            assert!(matches!(name, Some(WireValue::Null(_))), "{name:?}");
+            let loader = WireValue::Null("Ljava/lang/ClassLoader;".into());
+            let suppressed = WireValue::Null("Ljava/util/List;".into());
+            let found = vm.call_method(
+                DEX_FILE,
+                "loadClassBinaryName",
+                "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/util/List;)Ljava/lang/Class;",
+                false,
+                &[
+                    dex_file.clone(),
+                    WireValue::string("stage2.Payload"),
+                    loader.clone(),
+                    suppressed.clone(),
+                ],
+            )?;
+            assert!(
+                matches!(&found, Some(WireValue::Class(d)) if &**d == "Lstage2/Payload;"),
+                "{found:?}"
+            );
+            let missing = vm.call_method(
+                DEX_FILE,
+                "loadClassBinaryName",
+                "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/util/List;)Ljava/lang/Class;",
+                false,
+                &[
+                    dex_file.clone(),
+                    WireValue::string("no.Such"),
+                    loader,
+                    suppressed,
+                ],
+            )?;
+            assert!(matches!(missing, Some(WireValue::Null(_))), "{missing:?}");
+            let classes = vm.call_method(
+                DEX_FILE,
+                "getClassNameList",
+                "(Ljava/lang/Object;)[Ljava/lang/String;",
+                true,
+                &[cookie],
+            )?;
+            let Some(WireValue::Array(WireArray::Ref { items, .. })) = classes else {
+                panic!("expected String[], got {classes:?}");
+            };
+            let names: Vec<String> = items.iter().map(wire_text).collect();
+            assert_eq!(names, ["stage2.Payload"]);
+            Ok(None)
+        }
+    }
+
+    let smali = r".class public Ltest/OpenDex;
+.super Ljava/lang/Object;
+
+.method public static native open()V
+.end method
+";
+    let dex = assemble(&[("Payload.smali", W14A_STAGE2_SMALI)], 28).expect("stage2 assembled");
+    with_smali(&[("OpenDex.smali", smali)], |p| {
+        let lift = lift_fn(p);
+        let bridge = OpenBridge { dex: dex.clone() };
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+            .with_jni_bridge(&bridge);
+        let rep = sess.call(&base_req(
+            find_method(p, "Ltest/OpenDex;", "open", "()V"),
+            vec![],
+        ));
+        assert_eq!(rep.response.status, EvalStatus::Void, "{rep:?}");
+        let [artifact] = rep.artifacts.as_slice() else {
+            panic!("expected the payload alone: {:?}", rep.artifacts);
+        };
+        assert_eq!(artifact.kind, EvalArtifactKind::DynamicDex);
+        assert_eq!(artifact.bytes, dex);
+    })
+    .expect("smali test ran");
+}
+
+const CONTEXT_MODELS_SMALI: &str = r#".class public Ltest/ContextModels;
+.super Ljava/lang/Object;
+
+.method public static probe(Landroid/content/Context;)Ljava/lang/String;
+    .registers 5
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {p0}, Landroid/content/Context;->getNoBackupFilesDir()Ljava/io/File;
+    move-result-object v1
+    invoke-virtual {v1}, Ljava/io/File;->getAbsolutePath()Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, "|"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p0}, Landroid/content/Context;->createDeviceProtectedStorageContext()Landroid/content/Context;
+    move-result-object v1
+    if-eq v1, p0, :same
+    const-string v1, "diff"
+    goto :append_same
+    :same
+    const-string v1, "same"
+    :append_same
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, "|"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p0}, Landroid/content/Context;->isDeviceProtectedStorage()Z
+    move-result v1
+    if-eqz v1, :dp_false
+    const-string v1, "dp-true"
+    goto :append_dp
+    :dp_false
+    const-string v1, "dp-false"
+    :append_dp
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, "|"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p0}, Landroid/content/Context;->getAttributionTag()Ljava/lang/String;
+    move-result-object v1
+    if-eqz v1, :tag_null
+    const-string v1, "tag"
+    goto :append_tag
+    :tag_null
+    const-string v1, "tag-null"
+    :append_tag
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, "|"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p0}, Landroid/content/Context;->getAttributionSource()Landroid/content/AttributionSource;
+    move-result-object v1
+    if-eqz v1, :src_null
+    const-string v1, "src"
+    goto :append_src
+    :src_null
+    const-string v1, "src-null"
+    :append_src
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v1, "|"
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {p0}, Landroid/content/Context;->getPackageManager()Landroid/content/pm/PackageManager;
+    move-result-object v1
+    const-string v2, "android.hardware.x"
+    invoke-virtual {v1, v2}, Landroid/content/pm/PackageManager;->hasSystemFeature(Ljava/lang/String;)Z
+    move-result v1
+    if-eqz v1, :feat_false
+    const-string v1, "feat-true"
+    goto :append_feat
+    :feat_false
+    const-string v1, "feat-false"
+    :append_feat
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn context_dirs_attribution_and_features_are_modelled() {
+    with_smali(&[("ContextModels.smali", CONTEXT_MODELS_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let mid = find_method(
+            p,
+            "Ltest/ContextModels;",
+            "probe",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+        );
+        let policy = SandboxPolicy {
+            package_override: Some("com.test.ctx".to_owned()),
+            ..SandboxPolicy::default()
+        };
+        let mut sess = SandboxSession::new(p, &lift, None, None, policy);
+        let rep = sess.call_with_constructed_args(
+            &base_req(
+                mid,
+                vec![WireValue::Unknown {
+                    ty: "Landroid/content/Context;".into(),
+                    receiver: false,
+                }],
+            ),
+            &[(0, "Landroid/content/Context;".to_owned())],
+        );
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            "/data/user/0/com.test.ctx/no_backup|same|dp-false|tag-null|src-null|feat-false"
+        );
+    })
+    .expect("smali test ran");
+}

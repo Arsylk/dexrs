@@ -106,6 +106,21 @@ impl Evaluator<'_, '_> {
             return Some(handler(self, class, name, desc, args));
         }
         match (class, name, desc) {
+            ("Landroid/graphics/Color;", "parseColor", "(Ljava/lang/String;)I") => {
+                let arg = args.first()?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let text = self.read_str_req(&arg, "Color.parseColor(null)")?;
+                    let hex = text.trim().trim_start_matches('#');
+                    let value = u32::from_str_radix(hex, 16).unwrap_or(0xff00_0000);
+                    let argb = if hex.len() == 6 {
+                        0xff00_0000 | value
+                    } else {
+                        value
+                    };
+                    Ok(Some(EvalValue::I32(argb as i32)))
+                })())
+            }
             (
                 "Landroid/system/Os;",
                 "dup",
@@ -957,6 +972,23 @@ impl Evaluator<'_, '_> {
                         .map(Some)
                 }))
             }
+            ("getNoBackupFilesDir", "()Ljava/io/File;") => {
+                let path = format!("/data/user/0/{}/no_backup", self.effective_package_name());
+                Some(self.charge(1).and_then(|()| {
+                    self.alloc_android_obj("Ljava/io/File;", AndroidObj::File(path))
+                        .map(Some)
+                }))
+            }
+            ("createDeviceProtectedStorageContext", "()Landroid/content/Context;") => {
+                Some(self.charge(1).map(|()| Some(args.first()?.clone())))
+            }
+            ("isDeviceProtectedStorage", "()Z") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(false))))
+            }
+            ("getAttributionTag", "()Ljava/lang/String;")
+            | ("getAttributionSource", "()Landroid/content/AttributionSource;") => {
+                Some(self.charge(1).map(|()| Some(EvalValue::Null)))
+            }
             ("getCodeCacheDir", "()Ljava/io/File;") => {
                 let path = format!("/data/user/0/{}/code_cache", self.effective_package_name());
                 Some(self.charge(1).and_then(|()| {
@@ -1331,6 +1363,10 @@ impl Evaluator<'_, '_> {
                 self.charge(1)
                     .and_then(|()| self.alloc_str("com.android.vending").map(Some)),
             ),
+            ("hasSystemFeature", "(Ljava/lang/String;)Z") => {
+                // No feature is modelled; optional features report absent.
+                Some(self.charge(1).map(|()| Some(EvalValue::boolean(false))))
+            }
             _ => self.try_packer_package_manager_call(name, desc, args),
         }
     }

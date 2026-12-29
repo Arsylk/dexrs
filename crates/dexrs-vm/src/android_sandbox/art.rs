@@ -240,15 +240,22 @@ impl Evaluator<'_, '_> {
         Ok(None)
     }
 
-    pub(super) fn next_dex_cookie(&mut self) -> Vec<i64> {
-        let idx = if let Some(sb) = &mut self.sandbox {
-            sb.android.next_dex_cookie = sb.android.next_dex_cookie.saturating_add(1);
-            sb.android.next_dex_cookie
-        } else {
-            1
-        };
-        let base = 0x7000_0000_i64.saturating_add(idx.saturating_mul(0x1000));
-        vec![0, base]
+    /// A new `DexFile.mCookie`: no oat file, then a made-up address for each of `dex_count` DEX
+    /// files.
+    pub(super) fn next_dex_cookie(&mut self, dex_count: usize) -> Vec<i64> {
+        let mut idx = self
+            .sandbox
+            .as_ref()
+            .map_or(0, |sb| sb.android.next_dex_cookie);
+        let mut cookie = vec![0];
+        for _ in 0..dex_count {
+            idx = idx.saturating_add(1);
+            cookie.push(0x7000_0000_i64.saturating_add(idx.saturating_mul(0x1000)));
+        }
+        if let Some(sb) = &mut self.sandbox {
+            sb.android.next_dex_cookie = idx;
+        }
+        cookie
     }
 
     /// Enumerates all primary program classes in sorted deterministic order as Java binary names
@@ -323,11 +330,11 @@ impl Evaluator<'_, '_> {
     pub(crate) fn new_dex_element(&mut self, path: String) -> EvalResult<ObjId> {
         self.charge(1)?;
         let classes = self.dex_classes_for_path(&path)?;
-        let cookie = self.next_dex_cookie();
+        let cookie = self.next_dex_cookie(1);
         let dex_file = self.alloc_android_obj(
             "Ldalvik/system/DexFile;",
             AndroidObj::DexFile {
-                path: path.clone(),
+                path: Some(path.clone()),
                 closed: false,
                 classes,
                 cookie,
@@ -553,6 +560,11 @@ impl Evaluator<'_, '_> {
             .first()
             .cloned()
             .ok_or(Refusal::new(Reason::Unmodelled, "DexFile.<init> receiver"))?;
+        if desc
+            == "([Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;[Ldalvik/system/DexPathList$Element;)V"
+        {
+            return self.handle_in_memory_dex_file_init(&recv, args.get(1));
+        }
         if !matches!(desc, "(Ljava/lang/String;)V" | "(Ljava/io/File;)V") {
             return refuse(Reason::Unmodelled, "DexFile constructor");
         }
@@ -571,14 +583,75 @@ impl Evaluator<'_, '_> {
             );
         }
         let classes = self.dex_classes_for_path(&norm)?;
-        let cookie = self.next_dex_cookie();
+        let cookie = self.next_dex_cookie(1);
         self.init_android_obj(
             &recv,
             "Ldalvik/system/DexFile;",
             AndroidObj::DexFile {
-                path: norm,
+                path: Some(norm),
                 closed: false,
                 classes,
+                cookie,
+            },
+        )?;
+        Ok(None)
+    }
+
+    /// `DexFile(ByteBuffer[], ClassLoader, DexPathList.Element[])`, which native code calls to open
+    /// DEX files from memory. The loader and its elements only matter to ART's class verifier.
+    fn handle_in_memory_dex_file_init(
+        &mut self,
+        recv: &EvalValue,
+        buffers: Option<&EvalValue>,
+    ) -> EvalResult<Option<EvalValue>> {
+        let buffers = buffers.ok_or(Refusal::new(Reason::Unmodelled, "DexFile.<init> buffers"))?;
+        let items = match self.heap.array_of(buffers)?.map(|arr| &arr.data) {
+            Some(ArrData::L(items)) => Some(items.clone()),
+            Some(_) => return refuse(Reason::Unmodelled, "DexFile expected ByteBuffer[]"),
+            None => None,
+        };
+        // ART's Java side reads every buffer before the native side opens the first.
+        let Some(items) = items.filter(|items| !items.iter().any(EvalValue::is_null)) else {
+            return self.throw_runtime(
+                "Ljava/lang/NullPointerException;",
+                None,
+                "DexFile(null ByteBuffer)",
+            );
+        };
+        if items.is_empty() {
+            return refuse(Reason::Unmodelled, "DexFile of no buffers");
+        }
+        self.charge(items.len() as u64)?;
+        let mut classes = BTreeSet::new();
+        for item in &items {
+            let bytes = self.extract_byte_buffer_bytes(item)?.unwrap_or_default();
+            if bytes.is_empty() {
+                return self.throw_runtime("Ljava/io/IOException;", Some("Bad range"), "Bad range");
+            }
+            let label = self.record_in_memory_dex(bytes);
+            let names = self
+                .sandbox
+                .as_ref()
+                .and_then(|sb| sb.android.in_memory_dex_classes.get(&label))
+                .cloned();
+            let Some(names) = names else {
+                return self.throw_runtime(
+                    "Ljava/io/IOException;",
+                    Some("Failed to open dex files from memory"),
+                    "DexFile of an invalid DEX",
+                );
+            };
+            self.charge(names.len() as u64)?;
+            classes.extend(names.iter().cloned());
+        }
+        let cookie = self.next_dex_cookie(items.len());
+        self.init_android_obj(
+            recv,
+            "Ldalvik/system/DexFile;",
+            AndroidObj::DexFile {
+                path: None,
+                closed: false,
+                classes: Rc::from(classes.into_iter().collect::<Vec<_>>()),
                 cookie,
             },
         )?;
@@ -605,11 +678,11 @@ impl Evaluator<'_, '_> {
             );
         }
         let classes = self.dex_classes_for_path(&norm)?;
-        let cookie = self.next_dex_cookie();
+        let cookie = self.next_dex_cookie(1);
         self.alloc_android_obj(
             "Ldalvik/system/DexFile;",
             AndroidObj::DexFile {
-                path: norm,
+                path: Some(norm),
                 closed: false,
                 classes,
                 cookie,
@@ -909,7 +982,10 @@ impl Evaluator<'_, '_> {
                     Some(AndroidObj::DexFile { path, .. }) => path.clone(),
                     _ => return refuse(Reason::Unmodelled, "not a DexFile"),
                 };
-                self.alloc_str(&path).map(Some)
+                match path {
+                    Some(path) => self.alloc_str(&path).map(Some),
+                    None => Ok(Some(EvalValue::Null)),
+                }
             })()),
             ("entries", "()Ljava/util/Enumeration;") => Some((|| {
                 self.charge(1)?;
@@ -955,10 +1031,40 @@ impl Evaluator<'_, '_> {
                     let raw = self.read_str_req(&cls_arg, "DexFile.loadClass(null)")?;
                     let bin = raw.replace('/', ".");
                     let captured_dex = match self.android_obj_by_id(recv_id) {
-                        Some(AndroidObj::DexFile { path, .. }) => *path != self.virtual_apk_path(),
+                        Some(AndroidObj::DexFile { path, .. }) => {
+                            path.as_deref() != Some(self.virtual_apk_path().as_str())
+                        }
                         _ => true,
                     };
                     self.resolve_class_by_binary_name(&bin, captured_dex, false)
+                })())
+            }
+            (
+                "loadClassBinaryName",
+                "(Ljava/lang/String;Ljava/lang/ClassLoader;Ljava/util/List;)Ljava/lang/Class;",
+            ) => {
+                let cls_arg = args.get(1)?.clone();
+                Some((|| {
+                    self.charge(1)?;
+                    let raw = self.read_str_req(&cls_arg, "DexFile.loadClassBinaryName(null)")?;
+                    let bin = raw.replace('/', ".");
+                    let desc = format!("L{};", bin.replace('.', "/"));
+                    let defined = match self.android_obj_by_id(recv_id) {
+                        Some(AndroidObj::DexFile {
+                            classes, closed, ..
+                        }) => {
+                            !*closed
+                                && classes
+                                    .iter()
+                                    .any(|c| c == &bin || c.replace('/', ".") == bin)
+                        }
+                        _ => false,
+                    };
+                    if defined {
+                        return Ok(Some(EvalValue::Class(Rc::from(desc))));
+                    }
+                    // A DEX that does not define the class returns null.
+                    Ok(Some(EvalValue::Null))
                 })())
             }
             _ => None,

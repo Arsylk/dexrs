@@ -203,7 +203,8 @@ pub(crate) enum AndroidObj {
         zip_dir: Option<String>,
     },
     DexFile {
-        path: String,
+        /// `None` for one opened from memory.
+        path: Option<String>,
         closed: bool,
         classes: Rc<[String]>,
         cookie: Vec<i64>,
@@ -949,7 +950,10 @@ impl Evaluator<'_, '_> {
             AndroidObj::DexFile { path, cookie, .. } => match (name, ty) {
                 ("mFileName", "Ljava/lang/String;") => {
                     self.charge(1)?;
-                    self.alloc_str(&path).map(Some)
+                    match path {
+                        Some(path) => self.alloc_str(&path).map(Some),
+                        None => Ok(Some(EvalValue::Null)),
+                    }
                 }
                 ("mCookie" | "mInternalCookie", "Ljava/lang/Object;" | "[J") => {
                     self.charge(1u64.saturating_add(cookie.len() as u64))?;
@@ -1189,6 +1193,15 @@ impl Evaluator<'_, '_> {
                 "Ldalvik/system/DexFile;" => return Some(self.handle_dex_file_init(desc, args)),
                 "Landroid/content/pm/Signature;" => {
                     return Some(self.handle_signature_init(desc, args));
+                }
+                // Framework base-class constructors a payload's subclass calls through `super`
+                // (`extends VpnService` / `ContentProvider` / `JobService`); no-op.
+                "Landroid/net/VpnService;"
+                | "Landroid/content/ContentProvider;"
+                | "Landroid/app/job/JobService;"
+                    if desc == "()V" =>
+                {
+                    return Some(self.charge(1).map(|()| None));
                 }
                 _ => {
                     if let Some(res) = self.try_packer_ctor(class, desc, args) {
