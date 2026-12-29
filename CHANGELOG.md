@@ -24,6 +24,8 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `Date` and `SimpleDateFormat` for formatting, with month and weekday names in US English. Parsing and `Date.toString` are refused.
 - `DexFile` opened from memory by native code, through its hidden `ByteBuffer[]` constructor. The DEX files are captured. `DexFile.loadClassBinaryName`.
 - `ThreadLocalRandom`, with a fixed seed so that a run repeats.
+- `RoundingMode` with `values`, `valueOf` and the members of `Enum`. The JVM helper still computes `BigDecimal`.
+- `Locale.forLanguageTag` with a numeric region (`en-150`).
 - `Context.getNoBackupFilesDir`, `createDeviceProtectedStorageContext`, `isDeviceProtectedStorage`, `getAttributionTag`, `getAttributionSource` and `PackageManager.hasSystemFeature`.
 
 ### Fixes

@@ -1,7 +1,10 @@
-//! `java.lang` and `java.util` classes whose state is small: `Locale`, `Enum`, `ThreadLocal`,
-//! `StackTraceElement`, `Character`, `TimeUnit` and the atomic field updaters.
+//! `java.lang` and `java.util` classes whose state is small: `Locale`, `Enum` (with
+//! `java.math.RoundingMode`), `ThreadLocal`, `StackTraceElement`, `Character`, `TimeUnit` and
+//! the atomic field updaters.
 
 use std::rc::Rc;
+
+use dexrs_plugin::{BuildStep, MemberRef, WireValue};
 
 use super::builtins::make_native;
 use super::support::{Handled, IAE, NPE, arg, int, long, ret_bool, ret_int, void, with};
@@ -10,7 +13,7 @@ use crate::android_sandbox::AndroidObj;
 use crate::eval::Evaluator;
 use crate::refusal::{EvalResult, Reason, refuse};
 use crate::stack::StackFrame;
-use crate::value::{EvalValue, Obj, ObjId};
+use crate::value::{ArrData, EvalValue, Obj, ObjId};
 
 // ---------------------------------------------------------------------------
 // Locale
@@ -232,7 +235,10 @@ class! {
         let mut parts = tag.split('-');
         let language = parts.next().unwrap_or("").to_ascii_lowercase();
         let country = parts.next().unwrap_or("").to_ascii_uppercase();
-        if parts.next().is_some() || !matches!(country.len(), 0 | 2) || language.len() > 3 {
+        // Two letters, or three digits of UN M.49 (`en-150`).
+        let region = matches!(country.len(), 0 | 2)
+            || (country.len() == 3 && country.bytes().all(|b| b.is_ascii_digit()));
+        if parts.next().is_some() || !region || language.len() > 3 {
             return refuse(Reason::Unmodelled, "Locale.forLanguageTag subtags");
         }
         ev.new_locale(&language, &country).map(Some)
@@ -245,14 +251,30 @@ class! {
 // Enum
 // ---------------------------------------------------------------------------
 
-/// The state `Enum(String, int)` gives a program's enum constant.
+/// The state of an enum constant: a program's, as `Enum(String, int)` gives it, or one of
+/// `RoundingMode`.
 #[derive(Debug)]
 pub struct EnumState {
     name: EvalValue,
     ordinal: i32,
+    /// The constant's name, for one of [`ROUNDING_MODES`].
+    rounding: Option<&'static str>,
 }
 
-native_object!(EnumState, _s => "Ljava/lang/Enum;");
+native_object!(EnumState, s => if s.rounding.is_some() { ROUNDING } else { "Ljava/lang/Enum;" },
+    fn to_java_string(&self) -> Option<String> {
+        self.rounding.map(str::to_owned)
+    }
+    fn session_recipe(&self) -> Option<WireValue> {
+        self.rounding.map(|name| WireValue::Object {
+            ty: ROUNDING.into(),
+            build: vec![BuildStep {
+                member: MemberRef::new(ROUNDING, name, ROUNDING),
+                args: Vec::new(),
+            }],
+        })
+    }
+);
 
 fn enum_state(
     ev: &mut Evaluator<'_, '_>,
@@ -313,6 +335,7 @@ class! {
         let state = EnumState {
             name: arg(args, 1),
             ordinal: int(args, 2)?,
+            rounding: None,
         };
         ev.init_native_obj(recv, make_native(state))
     };
@@ -328,7 +351,7 @@ class! {
             .nested(|ev| ev.dispatch_member(&class, "values", &format!("()[{class}"), true, &[]))?
             .unwrap_or(EvalValue::Null);
         let constants = match ev.heap.array_of(&values)?.map(|a| &a.data) {
-            Some(crate::value::ArrData::L(v)) => v.clone(),
+            Some(ArrData::L(v)) => v.clone(),
             _ => return refuse(Reason::Unmodelled, "enum values()"),
         };
         for c in constants {
@@ -347,6 +370,80 @@ class! {
     fn "compareTo" "(Ljava/lang/Object;)I" => enum_call;
     fn "compareTo" "(Ljava/lang/Enum;)I" => enum_call;
     fn "getDeclaringClass" "()Ljava/lang/Class;" => enum_call;
+}
+
+// ---------------------------------------------------------------------------
+// RoundingMode
+// ---------------------------------------------------------------------------
+
+const ROUNDING: &str = "Ljava/math/RoundingMode;";
+
+/// The constants of `RoundingMode`, by ordinal, which is also the value of the old
+/// `BigDecimal.ROUND_*` constants.
+const ROUNDING_MODES: [&str; 8] = [
+    "UP",
+    "DOWN",
+    "CEILING",
+    "FLOOR",
+    "HALF_UP",
+    "HALF_DOWN",
+    "HALF_EVEN",
+    "UNNECESSARY",
+];
+
+fn rounding_constant(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    name: &str,
+    _: &str,
+) -> EvalResult<EvalValue> {
+    ev.charge(1)?;
+    let Some((ordinal, &name)) = (0..).zip(&ROUNDING_MODES).find(|(_, n)| **n == name) else {
+        return refuse(Reason::Unmodelled, "RoundingMode constant");
+    };
+    ev.singleton(&format!("rounding:{name}"), |ev| {
+        let state = EnumState {
+            name: ev.alloc_str(name)?,
+            ordinal,
+            rounding: Some(name),
+        };
+        ev.alloc_native(make_native(state))
+    })
+}
+
+class! {
+    /// `java.math.RoundingMode`. `BigDecimal` is the helper's, and gets a constant by its name.
+    ROUNDING_MODE = "Ljava/math/RoundingMode;" extends "Ljava/lang/Enum;" implements [];
+    sget "UP" "Ljava/math/RoundingMode;" => rounding_constant;
+    sget "DOWN" "Ljava/math/RoundingMode;" => rounding_constant;
+    sget "CEILING" "Ljava/math/RoundingMode;" => rounding_constant;
+    sget "FLOOR" "Ljava/math/RoundingMode;" => rounding_constant;
+    sget "HALF_UP" "Ljava/math/RoundingMode;" => rounding_constant;
+    sget "HALF_DOWN" "Ljava/math/RoundingMode;" => rounding_constant;
+    sget "HALF_EVEN" "Ljava/math/RoundingMode;" => rounding_constant;
+    sget "UNNECESSARY" "Ljava/math/RoundingMode;" => rounding_constant;
+    static "values" "()[Ljava/math/RoundingMode;" => |ev, class, _, _, _| {
+        let modes = ROUNDING_MODES
+            .iter()
+            .map(|name| rounding_constant(ev, class, name, class))
+            .collect::<EvalResult<Vec<_>>>()?;
+        ev.charge(1)?;
+        ev.heap
+            .array("[Ljava/math/RoundingMode;", ArrData::L(modes))
+            .map(Some)
+    };
+    static "valueOf" "(Ljava/lang/String;)Ljava/math/RoundingMode;" => |ev, _, _, _, args| {
+        let args = [EvalValue::Class(Rc::from(ROUNDING)), arg(args, 0)];
+        let desc = "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;";
+        ev.dispatch_member("Ljava/lang/Enum;", "valueOf", desc, true, &args)
+    };
+    static "valueOf" "(I)Ljava/math/RoundingMode;" => |ev, class, _, _, args| {
+        let mode = usize::try_from(int(args, 0)?).ok();
+        match mode.and_then(|i| ROUNDING_MODES.get(i)) {
+            Some(name) => rounding_constant(ev, class, name, class).map(Some),
+            None => ev.throw_java(IAE, Some("argument out of range")),
+        }
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -735,6 +832,7 @@ class! {
 pub static ALL_CLASSES: &[&ClassDef] = &[
     &LOCALE,
     &ENUM,
+    &ROUNDING_MODE,
     &THREAD_LOCAL,
     &INHERITABLE_THREAD_LOCAL,
     &STACK_TRACE_ELEMENT,

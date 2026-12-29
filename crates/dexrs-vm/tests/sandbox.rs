@@ -14727,3 +14727,70 @@ fn handlers_obtain_send_and_remove_messages() {
         "150a;callback2;10;800c346;b;"
     );
 }
+
+const ROUNDING_SMALI: &str = r#".class public Ltest/Rounding;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 6
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-static {}, Ljava/math/RoundingMode;->values()[Ljava/math/RoundingMode;
+    move-result-object v1
+    array-length v2, v1
+    invoke-virtual {v0, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const/4 v3, 0x0
+    :next
+    if-ge v3, v2, :done
+    const-string v4, ","
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    aget-object v4, v1, v3
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
+    add-int/lit8 v3, v3, 0x1
+    goto :next
+    :done
+    const-string v4, "HALF_UP"
+    invoke-static {v4}, Ljava/math/RoundingMode;->valueOf(Ljava/lang/String;)Ljava/math/RoundingMode;
+    move-result-object v4
+    invoke-virtual {v4}, Ljava/math/RoundingMode;->ordinal()I
+    move-result v3
+    invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    # The one object of the constant.
+    sget-object v5, Ljava/math/RoundingMode;->HALF_UP:Ljava/math/RoundingMode;
+    if-ne v4, v5, :other
+    invoke-virtual {v5}, Ljava/math/RoundingMode;->name()Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    :other
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn rounding_mode_is_an_enum_without_the_helper() {
+    assert_eq!(
+        run_text("Ltest/Rounding;", ROUNDING_SMALI),
+        "8,UP,DOWN,CEILING,FLOOR,HALF_UP,HALF_DOWN,HALF_EVEN,UNNECESSARY4HALF_UP"
+    );
+}
+
+const REGION_SMALI: &str = r#".class public Ltest/Region;
+.super Ljava/lang/Object;
+
+.method public static run()Ljava/lang/String;
+    .registers 2
+    const-string v0, "en-150"
+    invoke-static {v0}, Ljava/util/Locale;->forLanguageTag(Ljava/lang/String;)Ljava/util/Locale;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/util/Locale;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+"#;
+
+#[test]
+fn language_tags_have_numeric_regions() {
+    assert_eq!(run_text("Ltest/Region;", REGION_SMALI), "en_150");
+}
