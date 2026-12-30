@@ -717,7 +717,7 @@ impl Evaluator<'_, '_> {
                 Some("Channel not open for writing - cannot extend file to required size"),
             );
         }
-        let buf = self.new_byte_buffer(&bytes, true)?;
+        let buf = self.new_external_direct_buffer(&bytes)?;
         self.java_call(&buf, "asReadOnlyBuffer", "()Ljava/nio/ByteBuffer;", &[])
     }
 

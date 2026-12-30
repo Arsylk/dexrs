@@ -3016,7 +3016,7 @@ impl Evaluator<'_, '_> {
         for (idx, updated) in &outcome.mutated_args {
             if let Some(EvalValue::Ref(id)) = args.get(*idx) {
                 self.charge(jni_wire_fuel(updated))?;
-                self.write_back_array(*id, updated);
+                self.write_back_array(*id, call.args.get(*idx), updated);
             }
         }
 
@@ -3038,11 +3038,22 @@ impl Evaluator<'_, '_> {
         self.import_from_jni(&w).map(Some)
     }
 
-    /// Copies the contents native code left in an array argument over the live array. An array
-    /// never changes length, so an update of another length (or element type) is ignored.
-    fn write_back_array(&mut self, id: ObjId, updated: &WireValue) {
-        fn copy<T: Copy>(dst: &mut [T], src: &[T]) {
-            if dst.len() == src.len() {
+    /// Copies elements native code changed in an array argument over the live array using a
+    /// 3-way merge against `sent`, so nested Java callbacks' edits to disjoint indices are never
+    /// clobbered on native return. An array never changes length, so an update of another length
+    /// (or element type) is ignored.
+    fn write_back_array(&mut self, id: ObjId, sent: Option<&WireValue>, updated: &WireValue) {
+        fn merge<T: Copy + PartialEq>(dst: &mut [T], sent: Option<&[T]>, src: &[T]) {
+            if dst.len() != src.len() {
+                return;
+            }
+            if let Some(old) = sent.filter(|o| o.len() == src.len()) {
+                for ((d, &o), &s) in dst.iter_mut().zip(old).zip(src) {
+                    if s != o {
+                        *d = s;
+                    }
+                }
+            } else {
                 dst.copy_from_slice(src);
             }
         }
@@ -3051,15 +3062,75 @@ impl Evaluator<'_, '_> {
         else {
             return;
         };
+        let sent_arr = match sent {
+            Some(WireValue::Array(a)) => Some(a),
+            _ => None,
+        };
         match (&mut arr.data, updated) {
-            (ArrData::Z(dst), W::Boolean(src)) => copy(dst, src),
-            (ArrData::B(dst), W::Byte(src)) => copy(dst, src),
-            (ArrData::S(dst), W::Short(src)) => copy(dst, src),
-            (ArrData::C(dst), W::Char(src)) => copy(dst, src),
-            (ArrData::I(dst), W::Int(src)) => copy(dst, src),
-            (ArrData::J(dst), W::Long(src)) => copy(dst, src),
-            (ArrData::F(dst), W::Float(src)) => copy(dst, src),
-            (ArrData::D(dst), W::Double(src)) => copy(dst, src),
+            (ArrData::Z(dst), W::Boolean(src)) => merge(
+                dst,
+                match sent_arr {
+                    Some(W::Boolean(o)) => Some(o.as_slice()),
+                    _ => None,
+                },
+                src,
+            ),
+            (ArrData::B(dst), W::Byte(src)) => merge(
+                dst,
+                match sent_arr {
+                    Some(W::Byte(o)) => Some(o.as_slice()),
+                    _ => None,
+                },
+                src,
+            ),
+            (ArrData::S(dst), W::Short(src)) => merge(
+                dst,
+                match sent_arr {
+                    Some(W::Short(o)) => Some(o.as_slice()),
+                    _ => None,
+                },
+                src,
+            ),
+            (ArrData::C(dst), W::Char(src)) => merge(
+                dst,
+                match sent_arr {
+                    Some(W::Char(o)) => Some(o.as_slice()),
+                    _ => None,
+                },
+                src,
+            ),
+            (ArrData::I(dst), W::Int(src)) => merge(
+                dst,
+                match sent_arr {
+                    Some(W::Int(o)) => Some(o.as_slice()),
+                    _ => None,
+                },
+                src,
+            ),
+            (ArrData::J(dst), W::Long(src)) => merge(
+                dst,
+                match sent_arr {
+                    Some(W::Long(o)) => Some(o.as_slice()),
+                    _ => None,
+                },
+                src,
+            ),
+            (ArrData::F(dst), W::Float(src)) => merge(
+                dst,
+                match sent_arr {
+                    Some(W::Float(o)) => Some(o.as_slice()),
+                    _ => None,
+                },
+                src,
+            ),
+            (ArrData::D(dst), W::Double(src)) => merge(
+                dst,
+                match sent_arr {
+                    Some(W::Double(o)) => Some(o.as_slice()),
+                    _ => None,
+                },
+                src,
+            ),
             _ => {}
         }
     }
@@ -3174,7 +3245,7 @@ impl Evaluator<'_, '_> {
                     {
                         self.charge(1u64.saturating_add(jni_wire_fuel(bytes)))?;
                         let raw: Vec<u8> = raw.iter().map(|&b| b as u8).collect();
-                        return self.new_byte_buffer(&raw, true);
+                        return self.new_external_direct_buffer(&raw);
                     }
                 }
             }

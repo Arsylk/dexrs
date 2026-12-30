@@ -389,12 +389,20 @@ function jniEnvCall(slot, ...rest) {
 }
 
 // Little-endian memory image of a primitive array's wire value, or null for any other value.
+const BINARY_SPILL_THRESHOLD = 8192;
+
 function wireArrayImage(w) {
   switch (w.t) {
     case "bytes": return { elem: "B", count: w.hex.length / 2, bytes: fromHex(w.hex) };
     case "bytes_host": {
       const bytes = fs.readBytes(w.host_path);
       return { elem: "B", count: bytes.length, bytes };
+    }
+    case "array_host": {
+      const bytes = fs.readBytes(w.host_path);
+      const sizes = { Z: 1, B: 1, C: 2, S: 2, I: 4, F: 4, J: 8, D: 8 };
+      const esz = sizes[w.elem] || 1;
+      return { elem: w.elem, count: bytes.length / esz, bytes };
     }
     case "booleans": return { elem: "Z", count: w.v.length, bytes: Uint8Array.from(w.v, (b) => (b ? 1 : 0)) };
     case "chars": return { elem: "C", count: w.v.length, bytes: new Uint8Array(Uint16Array.from(w.v).buffer) };
@@ -449,7 +457,7 @@ function unhidePath(p) {
 }
 
 function encodeBytesToWire(b) {
-  if (b && b.length > 262144 && CONFIG.dexDumpDir) {
+  if (b && b.length > BINARY_SPILL_THRESHOLD && CONFIG.dexDumpDir) {
     const hostPath = CONFIG.dexDumpDir + "/jni_bytes_" + (nextJniBytesIdx++) + ".bin";
     try {
       fs.writeBytes(hostPath, b);
@@ -457,6 +465,50 @@ function encodeBytesToWire(b) {
     } catch (_) {}
   }
   return { t: "bytes", hex: hex(b) };
+}
+
+function encodeTypedArrayToWire(elem, typed, fallback) {
+  const bytes = new Uint8Array(typed.buffer, typed.byteOffset, typed.byteLength);
+  if (bytes.byteLength > BINARY_SPILL_THRESHOLD && CONFIG.dexDumpDir) {
+    const hostPath = CONFIG.dexDumpDir + "/jni_arr_" + (nextJniBytesIdx++) + ".bin";
+    try {
+      fs.writeBytes(hostPath, bytes);
+      return { t: "array_host", elem, host_path: hostPath };
+    } catch (_) {}
+  }
+  return fallback();
+}
+
+function decodeArrayHostToJni(elem, hostPath) {
+  const raw = fs.readBytes(hostPath);
+  const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+  switch (elem) {
+    case "Z":
+    case "B": return emu.jni.newByteArray(raw);
+    case "S": return emu.jni.newShortArray(new Int16Array(ab));
+    case "C": return emu.jni.newCharArray(new Uint16Array(ab));
+    case "I": return emu.jni.newIntArray(new Int32Array(ab));
+    case "J": return emu.jni.newLongArray(new BigInt64Array(ab));
+    case "F": return emu.jni.newFloatArray(new Float32Array(ab));
+    case "D": return emu.jni.newDoubleArray(new Float64Array(ab));
+    default: return 0;
+  }
+}
+
+function decodeArrayHostToJs(elem, hostPath) {
+  const raw = fs.readBytes(hostPath);
+  const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+  switch (elem) {
+    case "Z": return Array.from(raw, (x) => x !== 0);
+    case "B": return raw;
+    case "S": return Array.from(new Int16Array(ab));
+    case "C": return Array.from(new Uint16Array(ab));
+    case "I": return Array.from(new Int32Array(ab));
+    case "J": return Array.from(new BigInt64Array(ab));
+    case "F": return Array.from(new Float32Array(ab));
+    case "D": return Array.from(new Float64Array(ab));
+    default: return [];
+  }
 }
 
 function encodeJniArgToWire(val, paramSig) {
@@ -501,7 +553,7 @@ function encodeJniArgToWire(val, paramSig) {
     }
     if ((desc && desc.kind === "boolean[]") || paramSig === "[Z") {
       const b = emu.jni.getBytes(ref);
-      if (b !== null) return { t: "booleans", v: Array.from(b, (x) => x !== 0) };
+      if (b !== null) return encodeTypedArrayToWire("Z", b, () => ({ t: "booleans", v: Array.from(b, (x) => x !== 0) }));
     }
     if ((desc && desc.kind === "byte[]") || paramSig === "[B") {
       const b = emu.jni.getBytes(ref);
@@ -509,27 +561,27 @@ function encodeJniArgToWire(val, paramSig) {
     }
     if ((desc && desc.kind === "short[]") || paramSig === "[S") {
       const shorts = emu.jni.getShorts(ref);
-      if (shorts !== null) return { t: "shorts", v: Array.from(shorts) };
+      if (shorts !== null) return encodeTypedArrayToWire("S", shorts, () => ({ t: "shorts", v: Array.from(shorts) }));
     }
     if ((desc && desc.kind === "int[]") || paramSig === "[I") {
       const ints = emu.jni.getInts(ref);
-      if (ints !== null) return { t: "ints", v: Array.from(ints) };
+      if (ints !== null) return encodeTypedArrayToWire("I", ints, () => ({ t: "ints", v: Array.from(ints) }));
     }
     if ((desc && desc.kind === "char[]") || paramSig === "[C") {
       const chars = emu.jni.getChars(ref);
-      if (chars !== null) return { t: "chars", v: Array.from(chars) };
+      if (chars !== null) return encodeTypedArrayToWire("C", chars, () => ({ t: "chars", v: Array.from(chars) }));
     }
     if ((desc && desc.kind === "long[]") || paramSig === "[J") {
       const longs = emu.jni.getLongs(ref);
-      if (longs !== null) return { t: "longs", v: Array.from(longs, (x) => x.toString()) };
+      if (longs !== null) return encodeTypedArrayToWire("J", longs, () => ({ t: "longs", v: Array.from(longs, (x) => x.toString()) }));
     }
     if ((desc && desc.kind === "float[]") || paramSig === "[F") {
       const floats = emu.jni.getFloats(ref);
-      if (floats !== null) return { t: "floats", v: Array.from(floats, f32ToBits) };
+      if (floats !== null) return encodeTypedArrayToWire("F", floats, () => ({ t: "floats", v: Array.from(floats, f32ToBits) }));
     }
     if ((desc && desc.kind === "double[]") || paramSig === "[D") {
       const doubles = emu.jni.getDoubles(ref);
-      if (doubles !== null) return { t: "doubles", v: Array.from(doubles, f64ToBitsStr) };
+      if (doubles !== null) return encodeTypedArrayToWire("D", doubles, () => ({ t: "doubles", v: Array.from(doubles, f64ToBitsStr) }));
     }
     if (paramSig === "[Ljava/lang/String;") {
       const arr = emu.jni.getStringArray(ref);
@@ -581,6 +633,8 @@ function decodeWireToJniValue(w, forNativeArg) {
       return emu.jni.newByteArray(fromHex(w.hex));
     case "bytes_host":
       return emu.jni.newByteArray(fs.readBytes(w.host_path));
+    case "array_host":
+      return decodeArrayHostToJni(w.elem, w.host_path);
     case "booleans":
       return emu.jni.newByteArray(Uint8Array.from(w.v, (b) => (b ? 1 : 0)));
     case "shorts":
@@ -681,7 +735,7 @@ function decodeNativeReturn(retVal, retSig, d0BitsStr) {
   }
   if (retSig === "[Z" || (desc && desc.kind === "boolean[]")) {
     const b = emu.jni.getBytes(key);
-    return b === null ? { t: "null", ty: retSig } : { t: "booleans", v: Array.from(b, (x) => x !== 0) };
+    return b === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("Z", b, () => ({ t: "booleans", v: Array.from(b, (x) => x !== 0) }));
   }
   if (retSig === "[B" || (desc && desc.kind === "byte[]")) {
     const b = emu.jni.getBytes(key);
@@ -689,27 +743,27 @@ function decodeNativeReturn(retVal, retSig, d0BitsStr) {
   }
   if (retSig === "[S" || (desc && desc.kind === "short[]")) {
     const shorts = emu.jni.getShorts(key);
-    return shorts === null ? { t: "null", ty: retSig } : { t: "shorts", v: Array.from(shorts) };
+    return shorts === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("S", shorts, () => ({ t: "shorts", v: Array.from(shorts) }));
   }
   if (retSig === "[I" || (desc && desc.kind === "int[]")) {
     const ints = emu.jni.getInts(key);
-    return ints === null ? { t: "null", ty: retSig } : { t: "ints", v: Array.from(ints) };
+    return ints === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("I", ints, () => ({ t: "ints", v: Array.from(ints) }));
   }
   if (retSig === "[C" || (desc && desc.kind === "char[]")) {
     const chars = emu.jni.getChars(key);
-    return chars === null ? { t: "null", ty: retSig } : { t: "chars", v: Array.from(chars) };
+    return chars === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("C", chars, () => ({ t: "chars", v: Array.from(chars) }));
   }
   if (retSig === "[J" || (desc && desc.kind === "long[]")) {
     const longs = emu.jni.getLongs(key);
-    return longs === null ? { t: "null", ty: retSig } : { t: "longs", v: Array.from(longs, (x) => x.toString()) };
+    return longs === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("J", longs, () => ({ t: "longs", v: Array.from(longs, (x) => x.toString()) }));
   }
   if (retSig === "[F" || (desc && desc.kind === "float[]")) {
     const floats = emu.jni.getFloats(key);
-    return floats === null ? { t: "null", ty: retSig } : { t: "floats", v: Array.from(floats, f32ToBits) };
+    return floats === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("F", floats, () => ({ t: "floats", v: Array.from(floats, f32ToBits) }));
   }
   if (retSig === "[D" || (desc && desc.kind === "double[]")) {
     const doubles = emu.jni.getDoubles(key);
-    return doubles === null ? { t: "null", ty: retSig } : { t: "doubles", v: Array.from(doubles, f64ToBitsStr) };
+    return doubles === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("D", doubles, () => ({ t: "doubles", v: Array.from(doubles, f64ToBitsStr) }));
   }
   if (retSig === "[Ljava/lang/String;") {
     const arr = emu.jni.getStringArray(key);
@@ -940,6 +994,7 @@ function wireToJs(w) {
     case "string": return String(w.v);
     case "bytes": return fromHex(w.hex || "");
     case "bytes_host": return fs.readBytes(w.host_path);
+    case "array_host": return decodeArrayHostToJs(w.elem, w.host_path);
     case "ints":
     case "shorts":
     case "chars":

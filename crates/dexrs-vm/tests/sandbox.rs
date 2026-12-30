@@ -20290,3 +20290,120 @@ fn boxes_have_androids_identity_in_a_session() {
     })
     .expect("smali test ran");
 }
+
+#[test]
+fn wave0_three_way_array_merge_and_external_direct_has_array_false() {
+    struct MergeBridge;
+    impl JniBridgeHost for MergeBridge {
+        fn load_library(
+            &self,
+            _: &str,
+            _: bool,
+            _: &mut dyn JniVmView,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn call_native(
+            &self,
+            _: &NativeCall,
+            _: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            unreachable!()
+        }
+        fn call_native_ex(
+            &self,
+            call: &NativeCall,
+            vm: &mut dyn JniVmView,
+        ) -> Result<dexrs_vm::NativeCallResult, Refusal> {
+            match call.name.as_str() {
+                "merge" => {
+                    // Inner Java callback writes index 1 of the same array while native edited index 0.
+                    vm.call_method("Ltest/W0;", "touchIndex1", "()V", true, &[])?;
+                    Ok(dexrs_vm::NativeCallResult {
+                        value: None,
+                        mutated_args: vec![(0, WireValue::Array(WireArray::Byte(vec![0x11, 2])))],
+                        thrown_exception: None,
+                    })
+                }
+                "externalBuf" => Ok(dexrs_vm::NativeCallResult {
+                    value: Some(WireValue::Object {
+                        ty: "Ljava/nio/ByteBuffer;".into(),
+                        build: vec![dexrs_plugin::BuildStep {
+                            member: dexrs_plugin::MemberRef::new(
+                                "Ldexrs/JniRef;",
+                                "directBuffer",
+                                "([B)Ljava/nio/ByteBuffer;",
+                            ),
+                            args: vec![WireValue::Array(WireArray::Byte(vec![1, 2, 3, 4]))],
+                        }],
+                    }),
+                    ..Default::default()
+                }),
+                _ => Err(Refusal::new(Reason::Unmodelled, "unexpected native")),
+            }
+        }
+    }
+
+    let smali = r".class public Ltest/W0;
+.super Ljava/lang/Object;
+.field public static buf:[B
+
+.method public static native merge([B)V
+.end method
+
+.method public static native externalBuf()Ljava/nio/ByteBuffer;
+.end method
+
+.method public static touchIndex1()V
+    .registers 3
+    sget-object v0, Ltest/W0;->buf:[B
+    const/4 v1, 0x1
+    const/16 v2, 0x22
+    aput-byte v2, v0, v1
+    return-void
+.end method
+
+.method public static runMerge()[B
+    .registers 3
+    const/4 v0, 0x2
+    new-array v0, v0, [B
+    const/4 v1, 0x0
+    const/4 v2, 0x1
+    aput-byte v2, v0, v1
+    const/4 v1, 0x1
+    const/4 v2, 0x2
+    aput-byte v2, v0, v1
+    sput-object v0, Ltest/W0;->buf:[B
+    invoke-static {v0}, Ltest/W0;->merge([B)V
+    return-object v0
+.end method
+
+.method public static runHasArray()Z
+    .registers 1
+    invoke-static {}, Ltest/W0;->externalBuf()Ljava/nio/ByteBuffer;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/nio/Buffer;->hasArray()Z
+    move-result v0
+    return v0
+.end method
+";
+    with_smali(&[("W0.smali", smali)], |p| {
+        let lift = lift_fn(p);
+        let bridge = MergeBridge;
+        let mut sess =
+            SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+                .with_jni_bridge(&bridge);
+        let m_merge = find_method(p, "Ltest/W0;", "runMerge", "()[B");
+        let rep = sess.call(&base_req(m_merge, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            rep.response.value,
+            Some(WireValue::Array(WireArray::Byte(vec![0x11, 0x22])))
+        );
+        let m_has = find_method(p, "Ltest/W0;", "runHasArray", "()Z");
+        let rep = sess.call(&base_req(m_has, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(rep.response.value, Some(WireValue::Boolean(false)));
+    })
+    .expect("smali test ran");
+}

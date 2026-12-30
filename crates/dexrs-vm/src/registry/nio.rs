@@ -175,6 +175,9 @@ pub struct Buffer {
     little: bool,
     direct: bool,
     read_only: bool,
+    /// Android `ByteBuffer.allocateDirect` is backed by a Java `byte[]` (`hasArray() == true`),
+    /// whereas native `NewDirectByteBuffer` and `FileChannel.map` buffers have no backing array.
+    has_backing_array: bool,
 }
 
 native_object!(Buffer, b => match (b.elem, b.direct, b.bytes) {
@@ -198,6 +201,7 @@ impl Buffer {
             little: elem != Elem::B,
             direct: false,
             read_only: false,
+            has_backing_array: true,
         }
     }
 
@@ -247,6 +251,17 @@ impl Evaluator<'_, '_> {
         let mem = self.new_bytes(bytes)?;
         self.new_buffer(Buffer {
             direct,
+            ..Buffer::over(Elem::B, mem, bytes.len())
+        })
+    }
+
+    /// A direct `ByteBuffer` backed by external memory (native `NewDirectByteBuffer` or
+    /// `FileChannel.map`), which exposes `hasArray() == false` and throws `UOE` from `array()`.
+    pub(crate) fn new_external_direct_buffer(&mut self, bytes: &[u8]) -> EvalResult<EvalValue> {
+        let mem = self.new_bytes(bytes)?;
+        self.new_buffer(Buffer {
+            direct: true,
+            has_backing_array: false,
             ..Buffer::over(Elem::B, mem, bytes.len())
         })
     }
@@ -554,10 +569,10 @@ fn query(
         "isEmpty" => ret_bool(b.remaining() == 0),
         "isReadOnly" => ret_bool(b.read_only),
         "isDirect" => ret_bool(b.direct),
-        "hasArray" => ret_bool(!b.read_only && (!b.bytes || b.elem == Elem::B)),
+        "hasArray" => ret_bool(!b.read_only && b.has_backing_array && (!b.bytes || b.elem == Elem::B)),
         "order" => ev.byte_order_singleton(b.little).map(Some),
         "arrayOffset" | "array" => {
-            if b.bytes && b.elem != Elem::B {
+            if !b.has_backing_array || (b.bytes && b.elem != Elem::B) {
                 return ev.throw_java(UOE, None);
             }
             ev.buffer_writable(&b)?;

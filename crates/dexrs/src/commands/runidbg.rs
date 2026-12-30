@@ -103,6 +103,15 @@ const QUIT_TIMEOUT: Duration = Duration::from_millis(400);
 #[cfg(unix)]
 const MAX_INLINE_VFS_SYNC_BYTES: usize = 4 * 1024 * 1024;
 
+/// Raw byte threshold above which primitive arrays spill to private mode-`0600` files in
+/// `dex_dumps/` instead of inline hex/JSON numbers (well below [`MAX_RPC_FRAME_BYTES`]).
+#[cfg(unix)]
+const BINARY_SPILL_THRESHOLD: usize = 8 * 1024;
+
+/// Maximum raw byte length allowed for a single spilled primitive array file (`64 MiB`).
+#[cfg(unix)]
+const MAX_SPILL_ARRAY_BYTES: usize = 64 * 1024 * 1024;
+
 /// Standard DEX header length (`0x70` bytes).
 #[cfg(any(unix, test))]
 const DEX_HEADER_SIZE: usize = 0x70;
@@ -440,7 +449,10 @@ pub struct RunidbgBridge {
     captured_artifact_bytes: usize,
     captured_events: Vec<dexrs_plugin::EvalCapturedEvent>,
     seen_registered_natives: BTreeSet<String>,
+    /// Spill files created while encoding the current outbound frame (never evicted mid-frame).
     staged_wire_files: Vec<PathBuf>,
+    /// Spill files referenced by the last outbound frame; unlinked once the next reply arrives.
+    in_flight_wire_files: Vec<PathBuf>,
 }
 
 /// Stub on non-Unix platforms (POSIX FIFOs are unavailable).
@@ -979,6 +991,7 @@ impl RunidbgBridge {
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
             staged_wire_files: Vec::new(),
+            in_flight_wire_files: Vec::new(),
         };
         bridge.handshake(&cli_path)?;
         Ok(bridge)
@@ -1046,6 +1059,11 @@ impl RunidbgBridge {
 
     fn read_frame(&mut self, timeout: Duration) -> std::result::Result<JsonValue, String> {
         let raw = self.read_fifo_timeout(timeout)?;
+        // Once the child produces a frame it has finished consuming any spill files from our
+        // previous outbound frame.
+        for p in self.in_flight_wire_files.drain(..) {
+            let _ = std::fs::remove_file(p);
+        }
         rpc_debug_log("<<", &raw);
         let frame = JsonValue::parse_compact(raw.trim())
             .map_err(|e| format!("malformed JSON from runidbg bridge: {e}"))?;
@@ -1054,6 +1072,8 @@ impl RunidbgBridge {
     }
 
     fn send_frame(&mut self, msg: &JsonValue) -> std::result::Result<(), String> {
+        self.in_flight_wire_files
+            .append(&mut self.staged_wire_files);
         let json = with_clock(msg, &self.clock);
         rpc_debug_log(">>", &json);
         self.write_fifo_timeout(json, rpc_timeout())
@@ -1104,28 +1124,28 @@ impl RunidbgBridge {
     pub(crate) fn clear_obj_handles(&mut self) {
         self.obj_handles.borrow_mut().clear();
         self.obj_ids.clear();
-        for p in self.staged_wire_files.drain(..) {
+        for p in self
+            .staged_wire_files
+            .drain(..)
+            .chain(self.in_flight_wire_files.drain(..))
+        {
             let _ = std::fs::remove_file(p);
         }
     }
 
-    /// Spills a large `byte[]` (> 256 KiB, <= 64 MiB) to a private mode-0600 file inside
-    /// `dex_dumps/` so JSON-RPC frames stay well below [`MAX_RPC_FRAME_BYTES`] in both directions.
+    /// Spills a primitive array (> [`BINARY_SPILL_THRESHOLD`], <= [`MAX_SPILL_ARRAY_BYTES`]) to
+    /// a private mode-`0600` file inside `dex_dumps/` so JSON-RPC frames stay well below
+    /// [`MAX_RPC_FRAME_BYTES`] in both directions. Files are tracked per frame and unlinked only
+    /// after the peer replies, never evicted mid-frame.
     fn stage_wire_bytes_file(&mut self, bytes: &[u8]) -> Option<String> {
         use std::os::unix::fs::OpenOptionsExt as _;
 
-        if bytes.len() > 64 * 1024 * 1024 {
+        if bytes.len() > MAX_SPILL_ARRAY_BYTES {
             return None;
-        }
-        // Keep at most 16 recent spill files on disk during a long session.
-        if self.staged_wire_files.len() >= 16 {
-            for old in self.staged_wire_files.drain(..8) {
-                let _ = std::fs::remove_file(old);
-            }
         }
         let dump_dir = self.temp_dir.dex_dump_dir();
         let pid = std::process::id();
-        for _ in 0..16 {
+        for _ in 0..64 {
             let seq = RUNIDBG_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
             let cand = dump_dir.join(format!("host_bytes_{pid}_{seq}.bin"));
             let mut opts = std::fs::OpenOptions::new();
@@ -1141,6 +1161,32 @@ impl RunidbgBridge {
             }
         }
         None
+    }
+
+    fn stage_prim_array_json(&mut self, elem: &str, raw: &[u8]) -> Option<JsonValue> {
+        let host_path = self.stage_wire_bytes_file(raw)?;
+        Some(JsonValue::object([
+            ("t", JsonValue::str("array_host")),
+            ("elem", JsonValue::str(elem)),
+            ("host_path", JsonValue::str(&host_path)),
+        ]))
+    }
+
+    fn read_and_unlink_spill_file(&self, host_path: &str) -> Option<Vec<u8>> {
+        let dump_dir = self.temp_dir.path().join("dex_dumps");
+        let canon_dir = std::fs::canonicalize(&dump_dir).ok()?;
+        let path = PathBuf::from(host_path);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.file_type().is_file() || meta.len() > MAX_SPILL_ARRAY_BYTES as u64 {
+            return None;
+        }
+        let canon_file = std::fs::canonicalize(&path).ok()?;
+        if !canon_file.starts_with(&canon_dir) {
+            return None;
+        }
+        let bytes = std::fs::read(&canon_file).ok()?;
+        let _ = std::fs::remove_file(&canon_file);
+        Some(bytes)
     }
 
     /// Returns a shared handle to the `bridge_id -> WireValue` map so `ScriptHookHost` can
@@ -1538,7 +1584,7 @@ impl RunidbgBridge {
             ]),
             WireValue::Array(arr) => match arr {
                 WireArray::Byte(xs) => {
-                    if xs.len() > 262_144 {
+                    if xs.len() > BINARY_SPILL_THRESHOLD {
                         let raw: Vec<u8> = xs.iter().map(|&b| b as u8).collect();
                         if let Some(host_path) = self.stage_wire_bytes_file(&raw) {
                             return JsonValue::object([
@@ -1556,67 +1602,141 @@ impl RunidbgBridge {
                         ("hex", JsonValue::str(&hex)),
                     ])
                 }
-                WireArray::Int(xs) => JsonValue::object([
-                    ("t", JsonValue::str("ints")),
-                    (
-                        "v",
-                        JsonValue::Array(
-                            xs.iter().map(|&n| JsonValue::int(i64::from(n))).collect(),
+                WireArray::Int(xs) => {
+                    if xs.len().saturating_mul(4) > BINARY_SPILL_THRESHOLD {
+                        let mut raw = Vec::with_capacity(xs.len().saturating_mul(4));
+                        for &n in xs {
+                            raw.extend_from_slice(&n.to_le_bytes());
+                        }
+                        if let Some(j) = self.stage_prim_array_json("I", &raw) {
+                            return j;
+                        }
+                    }
+                    JsonValue::object([
+                        ("t", JsonValue::str("ints")),
+                        (
+                            "v",
+                            JsonValue::Array(
+                                xs.iter().map(|&n| JsonValue::int(i64::from(n))).collect(),
+                            ),
                         ),
-                    ),
-                ]),
-                WireArray::Char(xs) => JsonValue::object([
-                    ("t", JsonValue::str("chars")),
-                    (
-                        "v",
-                        JsonValue::Array(
-                            xs.iter().map(|&u| JsonValue::int(i64::from(u))).collect(),
+                    ])
+                }
+                WireArray::Char(xs) => {
+                    if xs.len().saturating_mul(2) > BINARY_SPILL_THRESHOLD {
+                        let mut raw = Vec::with_capacity(xs.len().saturating_mul(2));
+                        for &u in xs {
+                            raw.extend_from_slice(&u.to_le_bytes());
+                        }
+                        if let Some(j) = self.stage_prim_array_json("C", &raw) {
+                            return j;
+                        }
+                    }
+                    JsonValue::object([
+                        ("t", JsonValue::str("chars")),
+                        (
+                            "v",
+                            JsonValue::Array(
+                                xs.iter().map(|&u| JsonValue::int(i64::from(u))).collect(),
+                            ),
                         ),
-                    ),
-                ]),
-                WireArray::Long(xs) => JsonValue::object([
-                    ("t", JsonValue::str("longs")),
-                    (
-                        "v",
-                        JsonValue::Array(
-                            xs.iter().map(|n| JsonValue::str(&n.to_string())).collect(),
+                    ])
+                }
+                WireArray::Long(xs) => {
+                    if xs.len().saturating_mul(8) > BINARY_SPILL_THRESHOLD {
+                        let mut raw = Vec::with_capacity(xs.len().saturating_mul(8));
+                        for &n in xs {
+                            raw.extend_from_slice(&n.to_le_bytes());
+                        }
+                        if let Some(j) = self.stage_prim_array_json("J", &raw) {
+                            return j;
+                        }
+                    }
+                    JsonValue::object([
+                        ("t", JsonValue::str("longs")),
+                        (
+                            "v",
+                            JsonValue::Array(
+                                xs.iter().map(|n| JsonValue::str(&n.to_string())).collect(),
+                            ),
                         ),
-                    ),
-                ]),
-                WireArray::Short(xs) => JsonValue::object([
-                    ("t", JsonValue::str("shorts")),
-                    (
-                        "v",
-                        JsonValue::Array(
-                            xs.iter().map(|&n| JsonValue::int(i64::from(n))).collect(),
+                    ])
+                }
+                WireArray::Short(xs) => {
+                    if xs.len().saturating_mul(2) > BINARY_SPILL_THRESHOLD {
+                        let mut raw = Vec::with_capacity(xs.len().saturating_mul(2));
+                        for &n in xs {
+                            raw.extend_from_slice(&n.to_le_bytes());
+                        }
+                        if let Some(j) = self.stage_prim_array_json("S", &raw) {
+                            return j;
+                        }
+                    }
+                    JsonValue::object([
+                        ("t", JsonValue::str("shorts")),
+                        (
+                            "v",
+                            JsonValue::Array(
+                                xs.iter().map(|&n| JsonValue::int(i64::from(n))).collect(),
+                            ),
                         ),
-                    ),
-                ]),
-                WireArray::Float(xs) => JsonValue::object([
-                    ("t", JsonValue::str("floats")),
-                    (
-                        "v",
-                        JsonValue::Array(
-                            xs.iter().map(|&n| JsonValue::int(i64::from(n))).collect(),
+                    ])
+                }
+                WireArray::Float(xs) => {
+                    if xs.len().saturating_mul(4) > BINARY_SPILL_THRESHOLD {
+                        let mut raw = Vec::with_capacity(xs.len().saturating_mul(4));
+                        for &n in xs {
+                            raw.extend_from_slice(&n.to_le_bytes());
+                        }
+                        if let Some(j) = self.stage_prim_array_json("F", &raw) {
+                            return j;
+                        }
+                    }
+                    JsonValue::object([
+                        ("t", JsonValue::str("floats")),
+                        (
+                            "v",
+                            JsonValue::Array(
+                                xs.iter().map(|&n| JsonValue::int(i64::from(n))).collect(),
+                            ),
                         ),
-                    ),
-                ]),
-                WireArray::Double(xs) => JsonValue::object([
-                    ("t", JsonValue::str("doubles")),
-                    (
-                        "v",
-                        JsonValue::Array(
-                            xs.iter().map(|n| JsonValue::str(&n.to_string())).collect(),
+                    ])
+                }
+                WireArray::Double(xs) => {
+                    if xs.len().saturating_mul(8) > BINARY_SPILL_THRESHOLD {
+                        let mut raw = Vec::with_capacity(xs.len().saturating_mul(8));
+                        for &n in xs {
+                            raw.extend_from_slice(&n.to_le_bytes());
+                        }
+                        if let Some(j) = self.stage_prim_array_json("D", &raw) {
+                            return j;
+                        }
+                    }
+                    JsonValue::object([
+                        ("t", JsonValue::str("doubles")),
+                        (
+                            "v",
+                            JsonValue::Array(
+                                xs.iter().map(|n| JsonValue::str(&n.to_string())).collect(),
+                            ),
                         ),
-                    ),
-                ]),
-                WireArray::Boolean(xs) => JsonValue::object([
-                    ("t", JsonValue::str("booleans")),
-                    (
-                        "v",
-                        JsonValue::Array(xs.iter().map(|&b| JsonValue::Bool(b)).collect()),
-                    ),
-                ]),
+                    ])
+                }
+                WireArray::Boolean(xs) => {
+                    if xs.len() > BINARY_SPILL_THRESHOLD {
+                        let raw: Vec<u8> = xs.iter().map(|&b| u8::from(b)).collect();
+                        if let Some(j) = self.stage_prim_array_json("Z", &raw) {
+                            return j;
+                        }
+                    }
+                    JsonValue::object([
+                        ("t", JsonValue::str("booleans")),
+                        (
+                            "v",
+                            JsonValue::Array(xs.iter().map(|&b| JsonValue::Bool(b)).collect()),
+                        ),
+                    ])
+                }
                 WireArray::Ref { ty, items }
                     if ty.as_ref() == "[Ljava/lang/String;"
                         && items.iter().all(|it| matches!(it, WireValue::String(_))) =>
@@ -1736,28 +1856,16 @@ impl RunidbgBridge {
             }
             "bytes_host" => {
                 let host_path = val.get("host_path").and_then(JsonValue::as_string)?;
-                let dump_dir = self.temp_dir.path().join("dex_dumps");
-                let Ok(canon_dir) = std::fs::canonicalize(&dump_dir) else {
-                    return None;
-                };
-                let path = PathBuf::from(&host_path);
-                let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                    return None;
-                };
-                if !meta.file_type().is_file() || meta.len() > 64 * 1024 * 1024 {
-                    return None;
-                }
-                let Ok(canon_file) = std::fs::canonicalize(&path) else {
-                    return None;
-                };
-                if !canon_file.starts_with(&canon_dir) {
-                    return None;
-                }
-                let bytes = std::fs::read(&canon_file).ok()?;
-                let _ = std::fs::remove_file(&canon_file);
+                let bytes = self.read_and_unlink_spill_file(&host_path)?;
                 Some(WireValue::Array(WireArray::Byte(
                     bytes.into_iter().map(|b| b as i8).collect(),
                 )))
+            }
+            "array_host" => {
+                let elem = val.get("elem").and_then(JsonValue::as_string)?;
+                let host_path = val.get("host_path").and_then(JsonValue::as_string)?;
+                let bytes = self.read_and_unlink_spill_file(&host_path)?;
+                decode_prim_array_bytes(&elem, &bytes).map(WireValue::Array)
             }
             "shorts" => Some(WireValue::Array(WireArray::Short(
                 val.get("v")
@@ -3199,6 +3307,13 @@ impl Drop for RunidbgBridge {
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             self.kill_child();
         }
+        for p in self
+            .staged_wire_files
+            .drain(..)
+            .chain(self.in_flight_wire_files.drain(..))
+        {
+            let _ = std::fs::remove_file(p);
+        }
         if let Some(t) = self.stderr_thread.take() {
             let _ = t.join();
         }
@@ -3439,6 +3554,51 @@ fn encode_base64(bytes: &[u8]) -> String {
         out.push('=');
     }
     out
+}
+
+#[cfg(unix)]
+fn decode_prim_array_bytes(elem: &str, bytes: &[u8]) -> Option<WireArray> {
+    match elem {
+        "Z" => Some(WireArray::Boolean(bytes.iter().map(|&b| b != 0).collect())),
+        "B" => Some(WireArray::Byte(bytes.iter().map(|&b| b as i8).collect())),
+        "C" if bytes.len() % 2 == 0 => Some(WireArray::Char(
+            bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect(),
+        )),
+        "S" if bytes.len() % 2 == 0 => Some(WireArray::Short(
+            bytes
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                .collect(),
+        )),
+        "I" if bytes.len() % 4 == 0 => Some(WireArray::Int(
+            bytes
+                .chunks_exact(4)
+                .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+        )),
+        "F" if bytes.len() % 4 == 0 => Some(WireArray::Float(
+            bytes
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+        )),
+        "J" if bytes.len() % 8 == 0 => Some(WireArray::Long(
+            bytes
+                .chunks_exact(8)
+                .map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+                .collect(),
+        )),
+        "D" if bytes.len() % 8 == 0 => Some(WireArray::Double(
+            bytes
+                .chunks_exact(8)
+                .map(|c| u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+                .collect(),
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(unix)]
@@ -4340,6 +4500,7 @@ mod tests {
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
             staged_wire_files: Vec::new(),
+            in_flight_wire_files: Vec::new(),
         };
 
         // MINOR 1: boolean[] encodes as "booleans" (NOT "bytes") and round-trips cleanly.
@@ -4580,6 +4741,7 @@ mod tests {
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
             staged_wire_files: Vec::new(),
+            in_flight_wire_files: Vec::new(),
         };
 
         // 1. Sync a small file (`<= 4 MiB`) -> inline `vfs_write`.
@@ -5301,6 +5463,7 @@ mod tests {
             captured_events: Vec::new(),
             seen_registered_natives: BTreeSet::new(),
             staged_wire_files: Vec::new(),
+            in_flight_wire_files: Vec::new(),
         };
 
         // 1. Valid `bytes_host` inside `dex_dumps/` is read and unlinked immediately.
@@ -5383,6 +5546,33 @@ mod tests {
             .decode_wire_value(&large_json, Some("[B"))
             .expect("symmetric bytes_host encode->decode should round-trip");
         assert_eq!(large_roundtrip, large_bytes);
+
+        // 3b. Large int[] (> 8 MiB as JSON) spills via `array_host` and >16 spills stay intact.
+        let large_ints = WireValue::Array(WireArray::Int(vec![0x1234_5678; 1_000_000]));
+        let large_ints_json = bridge.encode_wire_value(&large_ints);
+        assert_eq!(
+            large_ints_json.get("t").and_then(JsonValue::as_string).as_deref(),
+            Some("array_host")
+        );
+        assert_eq!(
+            bridge.decode_wire_value(&large_ints_json, Some("[I")),
+            Some(large_ints)
+        );
+        let many_spills: Vec<JsonValue> = (0..20)
+            .map(|i| {
+                bridge.encode_wire_value(&WireValue::Array(WireArray::Byte(vec![i as i8; 10_000])))
+            })
+            .collect();
+        for (i, j) in many_spills.iter().enumerate() {
+            assert_eq!(
+                j.get("t").and_then(JsonValue::as_string).as_deref(),
+                Some("bytes_host")
+            );
+            assert_eq!(
+                bridge.decode_wire_value(j, Some("[B")),
+                Some(WireValue::Array(WireArray::Byte(vec![i as i8; 10_000])))
+            );
+        }
 
         // 4. `parse_jni_callback` decodes `thisWire` and normalizes `jclass` instance calls to
         //    `Ljava/lang/Class;`, while preserving explicit `Ljava/lang/Object;` calls.
