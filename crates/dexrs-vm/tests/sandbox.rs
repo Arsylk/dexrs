@@ -20855,3 +20855,120 @@ fn wave2_shared_regions_slice_view_native_identity_detach_and_epoch() {
     })
     .expect("smali test ran");
 }
+
+#[test]
+fn wave3_file_channel_map_read_write_private_force_and_ro_exception() {
+    let smali = r#"
+.class public Ltest/W3;
+.super Ljava/lang/Object;
+
+.method public static run()I
+    .registers 9
+    new-instance v0, Ljava/io/File;
+    const-string v1, "/data/data/com.example.app/mapped.bin"
+    invoke-direct {v0, v1}, Ljava/io/File;-><init>(Ljava/lang/String;)V
+
+    new-instance v1, Ljava/io/RandomAccessFile;
+    const-string v2, "rw"
+    invoke-direct {v1, v0, v2}, Ljava/io/RandomAccessFile;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    invoke-virtual {v1}, Ljava/io/RandomAccessFile;->getChannel()Ljava/nio/channels/FileChannel;
+    move-result-object v2
+
+    sget-object v3, Ljava/nio/channels/FileChannel$MapMode;->READ_WRITE:Ljava/nio/channels/FileChannel$MapMode;
+    const-wide/16 v4, 0x0
+    const-wide/16 v6, 0x10
+    invoke-virtual/range {v2 .. v7}, Ljava/nio/channels/FileChannel;->map(Ljava/nio/channels/FileChannel$MapMode;JJ)Ljava/nio/MappedByteBuffer;
+    move-result-object v3
+
+    invoke-virtual {v3}, Ljava/nio/MappedByteBuffer;->isLoaded()Z
+    move-result v4
+    if-eqz v4, :fail
+    invoke-virtual {v3}, Ljava/nio/MappedByteBuffer;->load()Ljava/nio/MappedByteBuffer;
+
+    const/4 v4, 0x0
+    const v5, 0x12345678
+    invoke-virtual {v3, v4, v5}, Ljava/nio/ByteBuffer;->putInt(II)Ljava/nio/ByteBuffer;
+    invoke-virtual {v3}, Ljava/nio/MappedByteBuffer;->force()Ljava/nio/MappedByteBuffer;
+
+    # PRIVATE mapping writes must not modify the underlying file.
+    sget-object v3, Ljava/nio/channels/FileChannel$MapMode;->PRIVATE:Ljava/nio/channels/FileChannel$MapMode;
+    const-wide/16 v4, 0x0
+    const-wide/16 v6, 0x10
+    invoke-virtual/range {v2 .. v7}, Ljava/nio/channels/FileChannel;->map(Ljava/nio/channels/FileChannel$MapMode;JJ)Ljava/nio/MappedByteBuffer;
+    move-result-object v3
+    const/4 v4, 0x0
+    const v5, 0x77777777
+    invoke-virtual {v3, v4, v5}, Ljava/nio/ByteBuffer;->putInt(II)Ljava/nio/ByteBuffer;
+    invoke-virtual {v3}, Ljava/nio/MappedByteBuffer;->force()Ljava/nio/MappedByteBuffer;
+
+    invoke-virtual {v2}, Ljava/nio/channels/FileChannel;->close()V
+    invoke-virtual {v1}, Ljava/io/RandomAccessFile;->close()V
+
+    # FileInputStream sees the READ_WRITE bytes (0x12, 0x34, 0x56, 0x78), not PRIVATE.
+    new-instance v1, Ljava/io/FileInputStream;
+    invoke-direct {v1, v0}, Ljava/io/FileInputStream;-><init>(Ljava/io/File;)V
+    const/4 v2, 0x4
+    new-array v2, v2, [B
+    invoke-virtual {v1, v2}, Ljava/io/FileInputStream;->read([B)I
+    invoke-virtual {v1}, Ljava/io/FileInputStream;->close()V
+    const/4 v3, 0x0
+    aget-byte v3, v2, v3
+    and-int/lit16 v3, v3, 0xff
+    shl-int/lit8 v3, v3, 0x18
+    const/4 v4, 0x1
+    aget-byte v4, v2, v4
+    and-int/lit16 v4, v4, 0xff
+    shl-int/lit8 v4, v4, 0x10
+    or-int/2addr v3, v4
+    const/4 v4, 0x2
+    aget-byte v4, v2, v4
+    and-int/lit16 v4, v4, 0xff
+    shl-int/lit8 v4, v4, 0x8
+    or-int/2addr v3, v4
+    const/4 v4, 0x3
+    aget-byte v4, v2, v4
+    and-int/lit16 v4, v4, 0xff
+    or-int/2addr v3, v4
+
+    # READ_WRITE on read-only channel throws NonWritableChannelException.
+    new-instance v1, Ljava/io/RandomAccessFile;
+    const-string v2, "r"
+    invoke-direct {v1, v0, v2}, Ljava/io/RandomAccessFile;-><init>(Ljava/io/File;Ljava/lang/String;)V
+    invoke-virtual {v1}, Ljava/io/RandomAccessFile;->getChannel()Ljava/nio/channels/FileChannel;
+    move-result-object v2
+    :try_start
+    sget-object v3, Ljava/nio/channels/FileChannel$MapMode;->READ_WRITE:Ljava/nio/channels/FileChannel$MapMode;
+    const-wide/16 v4, 0x0
+    const-wide/16 v6, 0x4
+    invoke-virtual/range {v2 .. v7}, Ljava/nio/channels/FileChannel;->map(Ljava/nio/channels/FileChannel$MapMode;JJ)Ljava/nio/MappedByteBuffer;
+    :try_end
+    .catch Ljava/nio/channels/NonWritableChannelException; {:try_start .. :try_end} :ok_ro
+    goto :fail
+:ok_ro
+    invoke-virtual {v2}, Ljava/nio/channels/FileChannel;->close()V
+    invoke-virtual {v1}, Ljava/io/RandomAccessFile;->close()V
+    const/4 v0, 0x0
+    aget-byte v0, v2, v0
+    return v0
+:fail
+    const/4 v0, -0x1
+    return v0
+.end method
+"#;
+    let fixed_smali = smali.replace(
+        "    const/4 v0, 0x0\n    aget-byte v0, v2, v0\n    return v0",
+        "    return v8",
+    ).replace(
+        "    const/4 v4, 0x3\n    aget-byte v4, v2, v4\n    and-int/lit16 v4, v4, 0xff\n    or-int/2addr v3, v4",
+        "    const/4 v4, 0x3\n    aget-byte v4, v2, v4\n    and-int/lit16 v4, v4, 0xff\n    or-int v8, v3, v4",
+    );
+    with_smali(&[("W3.smali", &fixed_smali)], |p| {
+        let lift = lift_fn(p);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+        let m_run = find_method(p, "Ltest/W3;", "run", "()I");
+        let rep = sess.call(&base_req(m_run, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(rep.response.value, Some(WireValue::Int(0x1234_5678)));
+    })
+    .expect("smali test ran");
+}

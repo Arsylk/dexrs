@@ -511,6 +511,105 @@ impl SandboxVfs {
         Ok(())
     }
 
+    /// Writes `data` at byte `offset` inside `path` (creating the file or zero-extending it as
+    /// needed without truncating existing trailing bytes).
+    pub fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Result<(), Refusal> {
+        let norm = self.resolve_path(path);
+        if norm == "/" || (!self.is_hidden_norm(&norm) && self.is_directory_norm(&norm)) {
+            return Err(Refusal::new(Reason::Throws, "VFS path is a directory"));
+        }
+        let mut anc = parent_of(&norm);
+        while !anc.is_empty() && anc != "/" {
+            if self.is_file_norm(anc) {
+                return Err(Refusal::new(
+                    Reason::Throws,
+                    "VFS ancestor is a regular file",
+                ));
+            }
+            anc = parent_of(anc);
+        }
+        let end = offset
+            .checked_add(data.len())
+            .ok_or_else(|| Refusal::new(Reason::Budget, "VFS total byte limit exceeded"))?;
+        self.whiteouts.remove(&norm);
+        self.mounted_paths.remove(&norm);
+        if let Some(hp) = self.resolve_host(&norm) {
+            let existing_len = fs::symlink_metadata(&hp)
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map(|m| m.len() as usize);
+            if existing_len.is_none() && self.files.len() >= limits().vfs_files {
+                return Err(Refusal::new(
+                    Reason::Budget,
+                    "VFS file count limit exceeded",
+                ));
+            }
+            let new_len = existing_len.unwrap_or(0).max(end);
+            if new_len > limits().vfs_bytes {
+                return Err(Refusal::new(
+                    Reason::Budget,
+                    "VFS total byte limit exceeded",
+                ));
+            }
+            self.register_ancestors(&norm);
+            if let Some(parent) = hp.parent() {
+                if fs::create_dir_all(parent).is_err() {
+                    return Err(Refusal::new(Reason::Throws, "VFS parent dir create failed"));
+                }
+            }
+            // Never pass `truncate(true)`: preserve bytes before `offset` and after `end`.
+            let write_res = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .open(&hp)
+                .and_then(|mut f| {
+                    f.seek(SeekFrom::Start(offset as u64))?;
+                    f.write_all(data)
+                });
+            if write_res.is_err() {
+                return Err(Refusal::new(Reason::Throws, "VFS host write_at failed"));
+            }
+            self.generation = self.generation.saturating_add(1);
+            return Ok(());
+        }
+        let existing_len = self.files.get(&norm).map(|b| b.len());
+        if existing_len.is_none() && self.files.len() >= limits().vfs_files {
+            return Err(Refusal::new(
+                Reason::Budget,
+                "VFS file count limit exceeded",
+            ));
+        }
+        let new_len = existing_len.unwrap_or(0).max(end);
+        let new_total = self
+            .total_bytes
+            .saturating_sub(existing_len.unwrap_or(0))
+            .checked_add(new_len)
+            .ok_or_else(|| Refusal::new(Reason::Budget, "VFS total byte limit exceeded"))?;
+        if new_total > limits().vfs_bytes {
+            return Err(Refusal::new(
+                Reason::Budget,
+                "VFS total byte limit exceeded",
+            ));
+        }
+        self.register_ancestors(&norm);
+        let mut buf = self
+            .files
+            .get(&norm)
+            .map(|b| b.to_vec())
+            .unwrap_or_default();
+        if buf.len() < end {
+            buf.resize(end, 0);
+        }
+        if !data.is_empty() {
+            buf[offset..end].copy_from_slice(data);
+        }
+        self.files.insert(norm, Rc::from(buf));
+        self.total_bytes = new_total;
+        self.generation = self.generation.saturating_add(1);
+        Ok(())
+    }
+
     fn is_file_norm(&self, norm: &str) -> bool {
         if self.is_hidden_norm(norm) {
             return false;

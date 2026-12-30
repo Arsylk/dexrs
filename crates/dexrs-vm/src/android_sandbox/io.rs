@@ -712,6 +712,7 @@ impl Evaluator<'_, '_> {
             _ => return refuse(Reason::Unmodelled, "FileInputStream constructor"),
         };
         let norm = self.resolve_vfs_path(&raw_path);
+        self.flush_mapped_files_for_path(Some(&norm));
         let data = match self.file_bytes(&norm)? {
             Ok(data) => data,
             Err(e) => return self.throw_open_error(&raw_path, e),

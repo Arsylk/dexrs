@@ -2842,6 +2842,7 @@ impl JniBridgeHost for RunidbgHost {
         is_path: bool,
         vm: &mut dyn JniVmView,
     ) -> Result<(), Refusal> {
+        vm.flush_mapped_files();
         let lib_name = {
             let mut bridge = self.0.borrow_mut();
             let lib_name = bridge.resolve_library(name_or_path, is_path, vm)?;
@@ -2888,6 +2889,7 @@ impl JniBridgeHost for RunidbgHost {
         call: &NativeCall,
         vm: &mut dyn JniVmView,
     ) -> Result<NativeCallResult, Refusal> {
+        vm.flush_mapped_files();
         let req = {
             let mut bridge = self.0.borrow_mut();
             bridge.sync_vfs(vm)?;
@@ -2921,6 +2923,7 @@ impl JniBridgeHost for RunidbgHost {
         quantum_insns: usize,
         vm: &mut dyn JniVmView,
     ) -> Result<NativeStepOutcome, Refusal> {
+        vm.flush_mapped_files();
         self.bridge().sync_vfs(vm)?;
         let (region_sync, array_sync) = {
             let mut bridge = self.bridge();
@@ -3120,6 +3123,8 @@ impl RunidbgHost {
                 bridge.ingest_new_regions(&frame, vm);
                 bridge.apply_region_deltas(&frame, vm);
                 bridge.apply_array_updates(&frame, vm);
+                drop(bridge);
+                vm.reload_mapped_files();
                 // Capture runidbg's multiline scheduler dump before the normal
                 // native error summary reduces it to the first line.
                 if let Some(error) = frame.get("error").and_then(JsonValue::as_string) {
@@ -3163,6 +3168,7 @@ impl RunidbgHost {
             bridge.apply_array_updates(frame, vm);
             bridge.parse_jni_callback(frame)
         };
+        vm.reload_mapped_files();
         let receiver_args = usize::from(callback.passes_receiver());
         // The native main context belongs to the calling Java thread. Only
         // independently spawned workers need a separate Java identity.
@@ -3193,6 +3199,7 @@ impl RunidbgHost {
                 ]))
             })
             .collect();
+        vm.flush_mapped_files();
         let (hidden, recreated) = bridge.whiteout_changes(whiteouts);
         let region_sync = bridge.drain_region_sync(vm);
         let array_sync = bridge.drain_array_sync(vm);

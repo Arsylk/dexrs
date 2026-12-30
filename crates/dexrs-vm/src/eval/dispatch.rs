@@ -3266,6 +3266,7 @@ impl Evaluator<'_, '_> {
                             false,
                             crate::region::RegionBacking::DirectBytes,
                         ) {
+                            sb.regions.mark_jni_exported(region_id);
                             let epoch = sb.regions.session_epoch;
                             self.heap.watch_region_array(arr_id);
                             return WireValue::Object {
@@ -4344,7 +4345,9 @@ impl JniVmView for Evaluator<'_, '_> {
         }
         let mut pending = Vec::new();
         for (&id, entry) in sb.regions.iter_mut() {
-            if entry.detached || (entry.bound_on_native && entry.generation == entry.synced_generation)
+            if !entry.jni_exported
+                || entry.detached
+                || (entry.bound_on_native && entry.generation == entry.synced_generation)
             {
                 continue;
             }
@@ -4402,7 +4405,7 @@ impl JniVmView for Evaluator<'_, '_> {
             return;
         }
         for delta in deltas {
-            let backing_array = {
+            let (backing_array, mapped_file) = {
                 let Some(sb) = self.sandbox.as_mut() else {
                     return;
                 };
@@ -4416,7 +4419,13 @@ impl JniVmView for Evaluator<'_, '_> {
                 if entry.detached {
                     continue;
                 }
-                entry.backing_array
+                let mf = match &entry.backing {
+                    crate::region::RegionBacking::MappedFile { path, file_offset } => {
+                        Some((path.clone(), *file_offset))
+                    }
+                    crate::region::RegionBacking::DirectBytes => None,
+                };
+                (entry.backing_array, mf)
             };
             // Write directly via `heap.get_mut` so native deltas are never echoed back as Java
             // mutations.
@@ -4430,6 +4439,15 @@ impl JniVmView for Evaluator<'_, '_> {
                                 *d = s as i8;
                             }
                         }
+                    }
+                }
+            }
+            // Mirror native direct-buffer writes to `SandboxVfs` for `MappedFile` regions without
+            // echoing back to native (`synced_generation` stays equal to `generation`).
+            if let Some((path, file_offset)) = mapped_file {
+                if let Some(sb) = self.sandbox.as_mut() {
+                    for (off, bytes) in &delta.spans {
+                        let _ = sb.vfs.write_at(&path, file_offset as usize + *off, bytes);
                     }
                 }
             }
@@ -4465,6 +4483,14 @@ impl JniVmView for Evaluator<'_, '_> {
         if let Some(sb) = self.sandbox.as_mut() {
             sb.regions.reset();
         }
+    }
+
+    fn flush_mapped_files(&mut self) {
+        self.flush_mapped_files_for_path(None);
+    }
+
+    fn reload_mapped_files(&mut self) {
+        Evaluator::reload_mapped_files(self);
     }
 }
 

@@ -63,6 +63,9 @@ pub struct RegionEntry {
     pub dirty_ranges: Vec<(usize, usize)>,
     /// Whether the native side has already mapped/bound this region.
     pub bound_on_native: bool,
+    /// Whether this region has been exported across the JNI bridge (false for unexported
+    /// `FileChannel.map(READ_WRITE)` buffers so they never consume `BRIDGE_REGION_BASE` slots).
+    pub jni_exported: bool,
     /// Direct buffer or mapped-file backing metadata.
     pub backing: RegionBacking,
     /// Generation last flushed back to `SandboxVfs` (for `MappedFile` regions).
@@ -209,6 +212,7 @@ impl RegionTable {
                 synced_generation: 0,
                 dirty_ranges: initial_dirty,
                 bound_on_native: false,
+                jni_exported: matches!(backing, RegionBacking::DirectBytes),
                 backing,
                 vfs_synced_generation: 1,
             },
@@ -257,6 +261,7 @@ impl RegionTable {
                 synced_generation: 0,
                 dirty_ranges: Vec::new(),
                 bound_on_native: true,
+                jni_exported: true,
                 backing: RegionBacking::DirectBytes,
                 vfs_synced_generation: 0,
             },
@@ -307,6 +312,22 @@ impl RegionTable {
         entry.dirty_ranges.clear();
         entry.dirty_ranges.push((0, entry.len));
         entry.generation = entry.generation.saturating_add(1);
+    }
+
+    /// Marks `id` as exported across the JNI bridge so `take_dirty_regions` syncs it.
+    pub fn mark_jni_exported(&mut self, id: u32) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            if !entry.jni_exported {
+                entry.jni_exported = true;
+                entry.bound_on_native = false;
+                if entry.len > 0 {
+                    entry.dirty_ranges.clear();
+                    entry.dirty_ranges.push((0, entry.len));
+                }
+                entry.generation = entry.generation.saturating_add(1);
+                entry.vfs_synced_generation = entry.generation;
+            }
+        }
     }
 
     /// Marks `id` detached after native unmapped or lost its backing memory.

@@ -451,6 +451,18 @@ function inForkedChild() {
   return Boolean(emu.threads.inForkedChild && emu.threads.inForkedChild());
 }
 
+function flushSharedMmapFiles() {
+  if (!inForkedChild() && emu.mem.flushSharedFiles) {
+    emu.mem.flushSharedFiles();
+  }
+}
+
+function reloadSharedMmapFiles() {
+  if (emu.mem.reloadSharedFiles) {
+    emu.mem.reloadSharedFiles();
+  }
+}
+
 function applyRegionSync(list) {
   if (!Array.isArray(list) || list.length === 0 || !emu.regions || !CONFIG.slabPath) return;
   for (let i = 0; i < list.length; i++) {
@@ -1050,6 +1062,7 @@ emu.jni.onUnhandled((info) => {
     }
   }
 
+  flushSharedMmapFiles();
   sendResp({
     op: "jni_callback",
     tid: emu.threads.currentTid(),
@@ -1084,6 +1097,7 @@ emu.jni.onUnhandled((info) => {
     applyPathChanges(reply.whiteouts, reply.recreated);
     applyRegionSync(reply.regionSync);
     applyArraySync(reply.arraySync);
+    reloadSharedMmapFiles();
     for (const m of reply.mutatedArgs || []) {
       writeBackArray(rawArgs[m.index], wireArgs[m.index], m.value);
     }
@@ -1480,6 +1494,7 @@ function handleHostOp(msg) {
     try {
       applyRegionSync(msg.regionSync);
       applyArraySync(msg.arraySync);
+      reloadSharedMmapFiles();
       frameSlabCursor = 0;
       if (loadedModules.has(msg.lib)) {
         sendResp({
@@ -1497,6 +1512,7 @@ function handleHostOp(msg) {
         runNativeHooks(nativeOnLoadHooks, msg.lib, mod);
         const ver = emu.jniOnLoad(mod);
         runNativeHooks(nativeAfterLoadHooks, msg.lib, mod);
+        flushSharedMmapFiles();
         frameSlabCursor = 0;
         sendResp({
           op: "load_result",
@@ -1508,6 +1524,7 @@ function handleHostOp(msg) {
         });
       }
     } catch (e) {
+      flushSharedMmapFiles();
       frameSlabCursor = 0;
       sendResp({
         op: "load_result",
@@ -1525,6 +1542,7 @@ function handleHostOp(msg) {
     try {
       applyRegionSync(msg.regionSync);
       applyArraySync(msg.arraySync);
+      reloadSharedMmapFiles();
       const parsedSig = parseMethodSig(msg.sig || "()V");
       const allArgs = Array.isArray(msg.args) ? msg.args : [];
       const argOffset = !msg.is_static && allArgs.length > 0 ? 1 : 0;
@@ -1659,6 +1677,7 @@ function handleHostOp(msg) {
         }
       }
 
+      flushSharedMmapFiles();
       frameSlabCursor = 0;
       const decoded = nativeExc ? { t: "void" } : decodeNativeReturn(retX0, parsedSig.ret, retD0Str);
       sendResp({
@@ -1673,6 +1692,7 @@ function handleHostOp(msg) {
         registeredNatives: collectRegisteredNativesPayload(),
       });
     } catch (e) {
+      flushSharedMmapFiles();
       frameSlabCursor = 0;
       sendResp({
         op: "call_result",
@@ -1702,6 +1722,7 @@ function handleHostOp(msg) {
     try {
       applyRegionSync(msg.regionSync);
       applyArraySync(msg.arraySync);
+      reloadSharedMmapFiles();
       const step = emu.threads.step(msg.quantum);
       // Timers are in the native monotonic epoch. Convert before rounding so
       // host-side realtime offsets and sub-millisecond deadlines are preserved.
@@ -1711,6 +1732,7 @@ function handleHostOp(msg) {
         const wall = t.realtimeNs + BigInt(step.earliestDeadlineNs) - t.unixNs;
         deadlineMs = Number((wall + NS_PER_MS - 1n) / NS_PER_MS);
       }
+      flushSharedMmapFiles();
       frameSlabCursor = 0;
       sendResp({
         op: "step_result",
@@ -1721,6 +1743,7 @@ function handleHostOp(msg) {
         vfsExports: flushVfsExports(),
       });
     } catch (e) {
+      flushSharedMmapFiles();
       frameSlabCursor = 0;
       sendResp({ op: "step_result", error: String(e), regionDeltas: collectRegionDeltas(), arrayUpdates: collectArrayUpdates() });
     }

@@ -1268,10 +1268,10 @@ pub fn typed_classes() -> &'static [ClassDef] {
                 all.push(subclass(e.view, e.class));
             }
         }
-        all.push(subclass(
-            "Ljava/nio/MappedByteBuffer;",
-            "Ljava/nio/ByteBuffer;",
-        ));
+        all.push(ClassDef {
+            instance_methods: MAPPED_METHODS,
+            ..subclass("Ljava/nio/MappedByteBuffer;", "Ljava/nio/ByteBuffer;")
+        });
         all.push(subclass(
             "Ljava/nio/DirectByteBuffer;",
             "Ljava/nio/MappedByteBuffer;",
@@ -1279,6 +1279,79 @@ pub fn typed_classes() -> &'static [ClassDef] {
         all
     })
 }
+
+fn mapped_force(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    h: &NativeHandle,
+    _name: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    let b = buffer(h)?;
+    let sub_range = if desc.starts_with("(II)") {
+        let idx = int(args, 1)?;
+        let len = int(args, 2)?;
+        match range(idx, len, b.cap) {
+            Some(r) => Some((b.off + r.start, b.off + r.end)),
+            None => return ev.throw_java(IOOBE, None),
+        }
+    } else {
+        None
+    };
+    if let EvalValue::Ref(arr_id) = b.mem {
+        ev.flush_mapped_file_region(arr_id, sub_range)?;
+    }
+    this(id)
+}
+
+fn mapped_load(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    _h: &NativeHandle,
+    _name: &str,
+    _desc: &str,
+    _args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    this(id)
+}
+
+fn mapped_is_loaded(
+    ev: &mut Evaluator<'_, '_>,
+    _id: ObjId,
+    _h: &NativeHandle,
+    _name: &str,
+    _desc: &str,
+    _args: &[EvalValue],
+) -> Handled {
+    ev.charge(1)?;
+    ret_bool(true)
+}
+
+const MAPPED_METHODS: &[InstanceMethodDef] = &[
+    InstanceMethodDef {
+        name: "force",
+        desc: "()Ljava/nio/MappedByteBuffer;",
+        handler: mapped_force,
+    },
+    InstanceMethodDef {
+        name: "force",
+        desc: "(II)Ljava/nio/MappedByteBuffer;",
+        handler: mapped_force,
+    },
+    InstanceMethodDef {
+        name: "load",
+        desc: "()Ljava/nio/MappedByteBuffer;",
+        handler: mapped_load,
+    },
+    InstanceMethodDef {
+        name: "isLoaded",
+        desc: "()Z",
+        handler: mapped_is_loaded,
+    },
+];
 
 const CHARS: &[(&str, &str, InstanceMethodFn)] = &[
     ("charAt", "(I)C", char_sequence),

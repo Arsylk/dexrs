@@ -168,10 +168,183 @@ impl Evaluator<'_, '_> {
         Ok(None)
     }
 
+    /// Flushes dirty `MappedFile` regions (for `path_filter`, or all when `None`) back into
+    /// `SandboxVfs` via `write_at`.
+    pub(crate) fn flush_mapped_files_for_path(&mut self, path_filter: Option<&str>) {
+        let dirty_arrays = self.heap.take_dirty_region_arrays();
+        let pending = {
+            let Some(sb) = self.sandbox.as_mut() else {
+                return;
+            };
+            for arr_id in dirty_arrays {
+                sb.regions.mark_dirty_full(arr_id);
+            }
+            if sb.regions.is_empty() {
+                return;
+            }
+            let filter_norm = path_filter.map(|p| sb.vfs.resolve_path(p));
+            let mut out = Vec::new();
+            for (&id, entry) in sb.regions.iter_mut() {
+                if entry.detached || entry.generation == entry.vfs_synced_generation {
+                    continue;
+                }
+                if let crate::region::RegionBacking::MappedFile { path, file_offset } =
+                    &entry.backing
+                {
+                    if filter_norm.as_deref().is_some_and(|f| f != path) {
+                        continue;
+                    }
+                    entry.vfs_synced_generation = entry.generation;
+                    out.push((id, entry.backing_array, path.clone(), *file_offset, entry.len));
+                }
+            }
+            out
+        };
+        for (_id, backing_array, path, file_offset, len) in pending {
+            let bytes = match self.heap.get(backing_array) {
+                Some(crate::value::Obj::Array(arr)) => match &arr.data {
+                    ArrData::B(v) => v[..len.min(v.len())]
+                        .iter()
+                        .map(|&b| b as u8)
+                        .collect::<Vec<u8>>(),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if let Some(sb) = self.sandbox.as_mut() {
+                let _ = sb.vfs.write_at(&path, file_offset as usize, &bytes);
+            }
+        }
+    }
+
+    /// Flushes a specific `MappedFile` region (or byte sub-range `[start, end)`) for `force()`.
+    pub(crate) fn flush_mapped_file_region(
+        &mut self,
+        backing_array: ObjId,
+        sub_range: Option<(usize, usize)>,
+    ) -> EvalResult<()> {
+        let info = {
+            let Some(sb) = self.sandbox.as_mut() else {
+                return Ok(());
+            };
+            let Some(id) = sb.regions.lookup_by_array(backing_array) else {
+                return Ok(());
+            };
+            let Some(entry) = sb.regions.get_mut(id) else {
+                return Ok(());
+            };
+            if entry.detached {
+                return Ok(());
+            }
+            let crate::region::RegionBacking::MappedFile { path, file_offset } = &entry.backing
+            else {
+                return Ok(());
+            };
+            if sub_range.is_none() {
+                entry.vfs_synced_generation = entry.generation;
+            }
+            (path.clone(), *file_offset, entry.len)
+        };
+        let (path, file_offset, len) = info;
+        let (start, end) = sub_range.unwrap_or((0, len));
+        let start = start.min(len);
+        let end = end.min(len);
+        if start >= end {
+            return Ok(());
+        }
+        let bytes = match self.heap.get(backing_array) {
+            Some(crate::value::Obj::Array(arr)) => match &arr.data {
+                ArrData::B(v) => {
+                    let s = start.min(v.len());
+                    let e = end.min(v.len());
+                    v[s..e].iter().map(|&b| b as u8).collect::<Vec<u8>>()
+                }
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        if let Some(sb) = self.sandbox.as_mut() {
+            sb.vfs
+                .write_at(&path, file_offset as usize + start, &bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Reloads all non-detached `MappedFile` regions from `SandboxVfs` after native calls return.
+    pub(crate) fn reload_mapped_files(&mut self) {
+        let items: Vec<(u32, ObjId, Vec<u8>)> = {
+            let Some(sb) = self.sandbox.as_ref() else {
+                return;
+            };
+            if sb.regions.is_empty() {
+                return;
+            }
+            let mut out = Vec::new();
+            for (&id, entry) in sb.regions.iter() {
+                if entry.detached {
+                    continue;
+                }
+                if let crate::region::RegionBacking::MappedFile { path, file_offset } =
+                    &entry.backing
+                {
+                    if let Some(bytes) = sb.vfs.read_at(path, *file_offset as usize, entry.len) {
+                        out.push((id, entry.backing_array, bytes));
+                    }
+                }
+            }
+            out
+        };
+        let mut changed_ids = Vec::new();
+        for (id, backing_array, bytes) in items {
+            if let Some(crate::value::Obj::Array(arr)) = self.heap.get_mut(backing_array) {
+                if let ArrData::B(dst) = &mut arr.data {
+                    let n = bytes.len().min(dst.len());
+                    let mut changed = false;
+                    for (d, &s) in dst[..n].iter_mut().zip(&bytes[..n]) {
+                        let s_i8 = s as i8;
+                        if *d != s_i8 {
+                            *d = s_i8;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        changed_ids.push(id);
+                    }
+                }
+            }
+        }
+        if !changed_ids.is_empty() {
+            if let Some(sb) = self.sandbox.as_mut() {
+                for id in changed_ids {
+                    if let Some(entry) = sb.regions.get_mut(id) {
+                        if entry.jni_exported && entry.len > 0 {
+                            entry.dirty_ranges.clear();
+                            entry.dirty_ranges.push((0, entry.len));
+                            entry.generation = entry.generation.saturating_add(1);
+                            entry.vfs_synced_generation = entry.generation;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn channel_path(&self, owner: ObjId) -> Option<String> {
+        match self.android_obj_by_id(owner) {
+            Some(AndroidObj::RandomAccessFile {
+                path, fixed: None, ..
+            })
+            | Some(AndroidObj::FileInputStream { path, .. })
+            | Some(AndroidObj::FileOutputStream { path, .. }) => Some(path.clone()),
+            _ => None,
+        }
+    }
+
     /// Reads up to `want` bytes at the file pointer, advancing it; `None` at EOF.
     fn raf_read_bytes(&mut self, recv_id: ObjId, want: usize) -> EvalResult<Option<Vec<u8>>> {
-        let (_, pos, _, closed) = self.raf_state(recv_id)?;
+        let (path, pos, _, closed) = self.raf_state(recv_id)?;
         self.raf_open_check(closed)?;
+        self.flush_mapped_files_for_path(Some(&path));
         let len = self.raf_len(recv_id);
         if pos >= len {
             return Ok(if want == 0 { Some(Vec::new()) } else { None });
@@ -198,6 +371,7 @@ impl Evaluator<'_, '_> {
         if is_device(&path) {
             return Ok(None);
         }
+        self.flush_mapped_files_for_path(Some(&path));
         let mut data = self.raf_bytes(&path);
         let end = pos.saturating_add(bytes.len());
         if data.len() < end {
@@ -521,6 +695,9 @@ impl Evaluator<'_, '_> {
                 self.charge(1)?;
                 let (owner, closed) = self.channel_state(recv_id)?;
                 self.channel_open_check(closed)?;
+                if let Some(p) = self.channel_path(owner) {
+                    self.flush_mapped_files_for_path(Some(&p));
+                }
                 let (size, _) = self.channel_size_pos(owner)?;
                 Ok(Some(EvalValue::I64(size as i64)))
             })(),
@@ -640,6 +817,9 @@ impl Evaluator<'_, '_> {
         self.charge(1)?;
         let (owner, closed) = self.channel_state(recv_id)?;
         self.channel_open_check(closed)?;
+        if let Some(p) = self.channel_path(owner) {
+            self.flush_mapped_files_for_path(Some(&p));
+        }
         let buf = arg(args, 1);
         let (size, pos) = self.channel_size_pos(owner)?;
         let at = match args.get(2) {
@@ -694,15 +874,13 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// `FileChannel.map`: the bytes of the region as they are now, for reading.
+    /// `FileChannel.map`: supports `READ_ONLY`, `PRIVATE` (COW snapshot), and `READ_WRITE`
+    /// (registered in `RegionTable` as `RegionBacking::MappedFile`).
     fn channel_map(&mut self, recv_id: ObjId, args: &[EvalValue]) -> EvalResult<Option<EvalValue>> {
         self.charge(1)?;
         let (owner, closed) = self.channel_state(recv_id)?;
         self.channel_open_check(closed)?;
-        let mode = self.display(&arg(args, 1))?;
-        if String::from_utf16_lossy(&mode) != "READ_ONLY" {
-            return refuse(Reason::Unmodelled, "FileChannel.map for writing");
-        }
+        let mode_str = String::from_utf16_lossy(&self.display(&arg(args, 1))?);
         let region = (
             usize::try_from(long(args, 2)?),
             usize::try_from(long(args, 3)?),
@@ -710,15 +888,91 @@ impl Evaluator<'_, '_> {
         let (Ok(at), Ok(n)) = region else {
             return self.throw_java(IAE, Some("Negative position or size"));
         };
-        let bytes = self.channel_bytes(owner, at, n)?;
-        if bytes.len() < n {
-            return self.throw_java(
-                "Ljava/io/IOException;",
-                Some("Channel not open for writing - cannot extend file to required size"),
-            );
+        if n > i32::MAX as usize {
+            return self.throw_java(IAE, Some("Size exceeds Integer.MAX_VALUE"));
         }
-        let buf = self.new_external_direct_buffer(&bytes)?;
-        self.java_call(&buf, "asReadOnlyBuffer", "()Ljava/nio/ByteBuffer;", &[])
+        match mode_str.as_str() {
+            "READ_ONLY" => {
+                if let Some(p) = self.channel_path(owner) {
+                    self.flush_mapped_files_for_path(Some(&p));
+                }
+                let bytes = self.channel_bytes(owner, at, n)?;
+                if bytes.len() < n {
+                    return self.throw_java(
+                        "Ljava/io/IOException;",
+                        Some("Channel not open for writing - cannot extend file to required size"),
+                    );
+                }
+                let buf = self.new_external_direct_buffer(&bytes)?;
+                self.java_call(&buf, "asReadOnlyBuffer", "()Ljava/nio/ByteBuffer;", &[])
+            }
+            "PRIVATE" | "READ_WRITE" => {
+                let writable_path = match self.android_obj_by_id(owner) {
+                    Some(AndroidObj::RandomAccessFile {
+                        path,
+                        fixed: None,
+                        writable: true,
+                        ..
+                    })
+                    | Some(AndroidObj::FileOutputStream { path, .. }) => Some(path.clone()),
+                    Some(AndroidObj::RandomAccessFile { fixed: Some(_), .. }) => {
+                        return refuse(
+                            Reason::Unmodelled,
+                            "FileChannel.map(READ_WRITE) on fixed resource",
+                        );
+                    }
+                    _ => None,
+                };
+                let Some(path) = writable_path else {
+                    return self.throw_java("Ljava/nio/channels/NonWritableChannelException;", None);
+                };
+                self.flush_mapped_files_for_path(Some(&path));
+                if n > 0 {
+                    let end = at
+                        .checked_add(n)
+                        .ok_or_else(|| Refusal::new(Reason::Budget, "map offset overflow"))?;
+                    let cur_len = self
+                        .sandbox
+                        .as_ref()
+                        .map_or(0, |sb| sb.vfs.length(&path) as usize);
+                    if cur_len < end {
+                        if let Some(sb) = self.sandbox.as_mut() {
+                            sb.vfs.write_at(&path, end - 1, &[0])?;
+                        }
+                    }
+                }
+                let bytes = if n == 0 {
+                    Vec::new()
+                } else {
+                    self.sandbox
+                        .as_ref()
+                        .and_then(|sb| sb.vfs.read_at(&path, at, n))
+                        .unwrap_or_else(|| vec![0u8; n])
+                };
+                let buf = self.new_external_direct_buffer(&bytes)?;
+                if mode_str == "READ_WRITE" {
+                    if let EvalValue::Ref(buf_id) = &buf {
+                        if let Some((arr_id, full_len, _, _, _)) = self.direct_buffer_info(*buf_id)
+                        {
+                            if let Some(sb) = self.sandbox.as_mut() {
+                                sb.regions.bind_vm_array(
+                                    arr_id,
+                                    full_len,
+                                    false,
+                                    crate::region::RegionBacking::MappedFile {
+                                        path,
+                                        file_offset: at as u64,
+                                    },
+                                )?;
+                            }
+                            self.heap.watch_region_array(arr_id);
+                        }
+                    }
+                }
+                Ok(Some(buf))
+            }
+            _ => refuse(Reason::Unmodelled, "unknown FileChannel.MapMode"),
+        }
     }
 
     /// `FileChannel.transferTo(position, count, target)`.

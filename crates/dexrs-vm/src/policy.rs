@@ -635,6 +635,12 @@ pub trait JniVmView {
 
     /// Clears all bridged direct-buffer regions and bumps `session_epoch`.
     fn reset_regions(&mut self) {}
+
+    /// Flushes dirty `FileChannel.map(READ_WRITE)` regions back into `SandboxVfs`.
+    fn flush_mapped_files(&mut self) {}
+
+    /// Reloads live `FileChannel.map(READ_WRITE)` regions from `SandboxVfs` after native execution.
+    fn reload_mapped_files(&mut self) {}
 }
 
 /// Outcome of stepping background native worker threads across [`JniBridgeHost::step_native_quantum`].

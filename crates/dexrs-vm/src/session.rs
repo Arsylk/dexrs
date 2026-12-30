@@ -452,6 +452,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
                     .record_artifact(art.kind, art.path.clone(), art.bytes.clone());
             }
         }
+        self.ev.flush_mapped_files_for_path(None);
         let mut artifacts = self
             .ev
             .sandbox
