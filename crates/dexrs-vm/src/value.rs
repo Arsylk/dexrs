@@ -694,7 +694,7 @@ impl Obj {
     /// that `getClass()` may give it: not for a `MessageDigest`, `Charset`, `ByteBuffer` or
     /// `CharBuffer`, whose class is abstract and whose run-time class an implementation
     /// subclass that varies with the release and the provider, nor for a helper object unless
-    /// its own class's constructor built it or its class is one of [`EXACT_HELPER_CLASSES`].
+    /// its own class's constructor built it or its class is one of `EXACT_HELPER_CLASSES`.
     #[must_use]
     pub fn class_is_exact(&self) -> bool {
         match self {

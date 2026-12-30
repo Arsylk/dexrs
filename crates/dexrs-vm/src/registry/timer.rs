@@ -1,4 +1,4 @@
-//! `java.util.Timer` and `TimerTask`. A timer's thread is a thread of [`crate::sched`] that
+//! `java.util.Timer` and `TimerTask`. A timer's thread is a thread of `crate::sched` that
 //! waits as a `Looper` does. Its one message is the time of the task due next, and each delivery
 //! is one round of `TimerThread.mainLoop`.
 

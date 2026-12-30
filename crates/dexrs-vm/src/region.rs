@@ -1,6 +1,6 @@
 //! Session-scoped shared direct-buffer region metadata for `dexrs-vm` ↔ native bridges.
 //!
-//! Only attached inside [`SandboxState`](crate::sandbox::SandboxState); `PureFold` never touches
+//! Only attached inside `SandboxState`; `PureFold` never touches
 //! this module.
 
 use std::collections::BTreeMap;
