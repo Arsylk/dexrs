@@ -192,6 +192,16 @@ pub(crate) fn locale_recipe(tag: &str) -> Option<WireValue> {
     })
 }
 
+/// The value of `BigInteger`'s and `BigDecimal`'s constant `name`.
+fn number_constant(name: &str) -> Option<i64> {
+    match name {
+        "ZERO" => Some(0),
+        "ONE" => Some(1),
+        "TEN" => Some(10),
+        _ => None,
+    }
+}
+
 impl<'a> Evaluator<'a, '_> {
     /// Sets the JVM helper the evaluation calls (`StageCx::jdk`, `docs/DEOBF.md` §3.4);
     /// `None` (the default) refuses every helper call with [`Reason::HelperAbsent`].
@@ -269,6 +279,11 @@ impl<'a> Evaluator<'a, '_> {
                 return self.session_member(row.class, row.name, row.descriptor, args);
             }
             return self.helper_member(row.class, row.name, row.descriptor, args);
+        }
+        if matches!(row.home, Home::None(_)) && self.is_sandbox() {
+            if let Some(out) = jdk::floats::decimal_member(self, row, args) {
+                return out;
+            }
         }
         if matches!(row.home, Home::None(_)) && self.has_sandbox_session() {
             return self.session_member(row.class, row.name, row.descriptor, args);
@@ -476,9 +491,13 @@ impl<'a> Evaluator<'a, '_> {
     }
 
     /// The value of a static field of a helper class (`RoundingMode.HALF_UP`,
-    /// `BigInteger.ONE`): a helper object by the recipe that builds it. Without a helper, an
-    /// opaque value, as any unmodelled framework static (§5.2).
+    /// `BigInteger.ONE`): a helper object by the recipe that builds it, in the sandbox one of
+    /// its session. Without a helper, an opaque value, as any unmodelled framework static
+    /// (§5.2).
     pub(crate) fn helper_field(&mut self, row: &JdkMember) -> EvalResult<EvalValue> {
+        if self.has_sandbox_session() {
+            return self.session_field(row);
+        }
         if self.helper.jdk.is_none() {
             return Ok(self.opaque(row.descriptor, None));
         }
@@ -488,11 +507,8 @@ impl<'a> Evaluator<'a, '_> {
                 args: Vec::new(),
             },
             ("Ljava/math/BigInteger;" | "Ljava/math/BigDecimal;", n) => {
-                let v: i64 = match n {
-                    "ZERO" => 0,
-                    "ONE" => 1,
-                    "TEN" => 10,
-                    _ => return Ok(self.opaque(row.descriptor, None)),
+                let Some(v) = number_constant(n) else {
+                    return Ok(self.opaque(row.descriptor, None));
                 };
                 let desc = format!("(J){}", row.class);
                 BuildStep {
@@ -507,6 +523,29 @@ impl<'a> Evaluator<'a, '_> {
             build: vec![step],
         })?;
         Ok(EvalValue::Ref(id))
+    }
+
+    /// [`helper_field`](Self::helper_field) in the sandbox: the same object at each read. A
+    /// session that does not answer leaves the value opaque.
+    fn session_field(&mut self, row: &JdkMember) -> EvalResult<EvalValue> {
+        let number = matches!(
+            row.class,
+            "Ljava/math/BigInteger;" | "Ljava/math/BigDecimal;"
+        );
+        let Some(v) = number_constant(row.name).filter(|_| number) else {
+            return Ok(self.opaque(row.descriptor, None));
+        };
+        let made = self.singleton(&format!("{}{}", row.class, row.name), |ev| {
+            let desc = format!("(J){}", row.class);
+            ev.session_member(row.class, "valueOf", &desc, &[EvalValue::I64(v)])?
+                .ok_or(Refusal::new(Reason::Unmodelled, "helper constant"))
+        });
+        match made {
+            Err(r) if matches!(r.reason, Reason::HelperRefused | Reason::HelperFailure) => {
+                Ok(self.opaque(row.descriptor, None))
+            }
+            made => made,
+        }
     }
 
     /// `v` in the value form where type `desc` is declared, for a helper request: primitives

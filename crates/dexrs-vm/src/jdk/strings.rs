@@ -11,6 +11,7 @@ use super::{
 };
 use crate::jdk::boxes::{int_to_string, long_to_string};
 use crate::jdk::charset::{decode, encode};
+use crate::jdk::floats::decimal_text;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::value::{ArrData, BoxKind, CharsetKind, EvalValue, Obj, ObjId};
 
@@ -2041,6 +2042,8 @@ fn appended(host: &mut dyn Host, p: &str, args: &[EvalValue], i: usize) -> EvalR
             let v = arg(args, i)?.clone();
             to_string(host, &v)?.to_vec()
         }
+        "F" if host.is_sandbox() => utf16(&decimal_text(true, i64::from(int(args, i)?))).to_vec(),
+        "D" if host.is_sandbox() => utf16(&decimal_text(false, long(args, i)?)).to_vec(),
         "F" | "D" => return refuse(Reason::Platform, "floating-point to decimal"),
         _ => return refuse(Reason::Unmodelled, "append argument"),
     })

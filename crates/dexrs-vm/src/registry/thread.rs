@@ -40,6 +40,11 @@ impl Thread {
         u64::try_from(self.id).unwrap_or(1)
     }
 
+    /// The `Runnable` it runs, or the `Timer` of a `TimerThread`.
+    pub(super) fn target(&self) -> &EvalValue {
+        &self.target
+    }
+
     /// Kernel thread id: the process id for the main thread, one of its own for any other.
     fn tid(&self) -> i32 {
         if let Some(tid) = self.native_tid {
@@ -401,6 +406,46 @@ fn thread_init(
             looper: None,
         }),
     )
+}
+
+/// The started `TimerThread` of `timer` and its id in the scheduler. It waits for the messages
+/// queued under the timer's id until that queue has `quit`.
+pub(super) fn start_timer_thread(
+    ev: &mut Evaluator<'_, '_>,
+    timer: &EvalValue,
+    name: String,
+    daemon: bool,
+) -> EvalResult<(EvalValue, u64)> {
+    let looper = ev.object_id(timer)?;
+    let android = &mut ev.sandbox.as_mut().ok_or_else(lost_state)?.android;
+    // `Thread()` takes a default name before the timer gives it one.
+    android.next_thread_idx += 1;
+    android.threads_made += 1;
+    let state = Thread {
+        class: "Ljava/util/TimerThread;",
+        target: timer.clone(),
+        name,
+        id: android.threads_made + 1,
+        native_tid: None,
+        started: true,
+        daemon,
+        interrupted: false,
+        park_permit: false,
+        priority: 5,
+        loader: None,
+        handler: EvalValue::Null,
+        looper: None,
+    };
+    let tid = state.java_id();
+    let thread = ev.alloc_native(make_native(state))?;
+    let mut run = crate::sched::JavaThread::new(tid, thread.clone(), false, daemon);
+    run.looper_loop = Some(looper);
+    run.state =
+        crate::sched::JavaThreadState::Blocked(crate::sched::WaitReason::LooperIdle { looper });
+    let sched = &mut ev.sandbox.as_mut().ok_or_else(lost_state)?.sched;
+    sched.threads.insert(tid, run);
+    sched.looper_queues.entry(looper).or_default().looping_tid = Some(tid);
+    Ok((thread, tid))
 }
 
 fn thread_call(

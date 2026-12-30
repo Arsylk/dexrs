@@ -2024,12 +2024,19 @@ impl Evaluator<'_, '_> {
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }
             ("getSigners" | "getEnumConstants", "()[Ljava/lang/Object;")
-            | ("getPackage", "()Ljava/lang/Package;")
             | ("getProtectionDomain", "()Ljava/security/ProtectionDomain;") => {
                 let res = (|| {
                     let _ = Self::class_arg(args, 0)?;
                     self.charge(1)?;
                     Ok(Some(EvalValue::Null))
+                })();
+                return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
+            }
+            ("getPackage", "()Ljava/lang/Package;") => {
+                let res = (|| {
+                    let c = Self::class_arg(args, 0)?;
+                    self.charge(1)?;
+                    crate::registry::lang::package_of(self, &c).map(Some)
                 })();
                 return Some(self.ensure_pending_exception("Ljava/lang/Class;", name, res));
             }

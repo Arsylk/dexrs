@@ -2454,7 +2454,11 @@ impl Evaluator<'_, '_> {
             // Framework Activity / Service lifecycle a program subclass calls through `super`:
             // the base implementation has no side effect the sandbox needs.
             ("onCreate", "(Landroid/os/Bundle;)V" | "()V")
-            | ("onStart" | "onResume" | "onPause" | "onStop" | "onRestart" | "onDestroy", "()V")
+            | (
+                "onStart" | "onResume" | "onPause" | "onStop" | "onRestart" | "onDestroy"
+                | "onServiceConnected",
+                "()V",
+            )
             | ("setContentView", "(I)V" | "(Landroid/view/View;)V")
             | ("startActivityForResult", "(Landroid/content/Intent;I)V") => {
                 Some(self.charge(1).map(|()| None))
@@ -4548,8 +4552,9 @@ impl Evaluator<'_, '_> {
                         .map_or_else(String::new, |c| c.to_string()),
                     BoxKind::Int => (bits as i32).to_string(),
                     BoxKind::Long => bits.to_string(),
-                    BoxKind::Float => f32::from_bits(bits as u32).to_string(),
-                    BoxKind::Double => f64::from_bits(bits as u64).to_string(),
+                    BoxKind::Float | BoxKind::Double => {
+                        crate::jdk::floats::decimal_text(kind == BoxKind::Float, bits)
+                    }
                 }),
                 Some(Obj::Scratch(_)) if depth < 16 => {
                     if let Some(res) = self.try_android_object_to_string_depth(*id, depth + 1) {

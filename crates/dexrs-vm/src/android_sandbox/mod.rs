@@ -350,6 +350,8 @@ pub(crate) struct AndroidSandboxState {
     pub running_thread: Option<EvalValue>,
     /// Threads constructed so far.
     pub threads_made: i64,
+    /// Unnamed `Timer`s constructed so far.
+    pub timers_made: i64,
 }
 
 /// Table of open synthetic file descriptors (`fd -> (vfs_path, optional_unlinked_bytes)`).
@@ -379,16 +381,10 @@ pub(crate) fn is_android_sandbox_subtype(sub: &str, sup: &str) -> bool {
             .unwrap_or_else(|| jdk::is_jdk_exception_subtype(sub, sup))
 }
 
+/// `Context` and the framework classes below it, the bases of an app's components among them.
 pub(crate) fn is_context_class(class: &str) -> bool {
-    matches!(
-        class,
-        "Landroid/content/Context;"
-            | "Landroid/content/ContextWrapper;"
-            | "Landroid/app/ContextImpl;"
-            | "Landroid/app/Activity;"
-            | "Landroid/app/Application;"
-            | "Landroid/app/Service;"
-    )
+    class.starts_with("Landroid/")
+        && crate::registry::registry().is_subtype(class, "Landroid/content/Context;") == Some(true)
 }
 
 /// The system services the sandbox answers for: `Context.getSystemService` names and the
@@ -1218,11 +1214,6 @@ impl Evaluator<'_, '_> {
                 "Ldalvik/system/DexFile;" => return Some(self.handle_dex_file_init(desc, args)),
                 "Landroid/content/pm/Signature;" => {
                     return Some(self.handle_signature_init(desc, args));
-                }
-                // Framework base-class constructors a payload's subclass calls through `super`
-                // (`extends VpnService` / `JobService`); no-op.
-                "Landroid/net/VpnService;" | "Landroid/app/job/JobService;" if desc == "()V" => {
-                    return Some(self.charge(1).map(|()| None));
                 }
                 _ => {
                     if let Some(res) = self.try_packer_ctor(class, desc, args) {

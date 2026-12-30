@@ -206,6 +206,16 @@ pub static TYPES: &[ClassDef] = &[
         "Ljava/net/HttpURLConnection;",
         &[],
     ),
+    iface("Ljavax/net/ssl/TrustManager;", &[]),
+    iface(
+        "Ljavax/net/ssl/X509TrustManager;",
+        &["Ljavax/net/ssl/TrustManager;"],
+    ),
+    class(
+        "Ljavax/net/ssl/X509ExtendedTrustManager;",
+        OBJECT,
+        &["Ljavax/net/ssl/X509TrustManager;"],
+    ),
     // java.util
     iface("Ljava/util/concurrent/Callable;", &[]),
     iface("Ljava/util/concurrent/Future;", &[]),
@@ -239,11 +249,6 @@ pub static TYPES: &[ClassDef] = &[
         "Ljava/util/AbstractSequentialList;",
         "Ljava/util/AbstractList;",
         &[],
-    ),
-    class(
-        "Ljava/util/AbstractSet;",
-        "Ljava/util/AbstractCollection;",
-        &["Ljava/util/Set;"],
     ),
     new("Ljava/util/UUID;", OBJECT, &[SERIALIZABLE, COMPARABLE]),
     new(
@@ -310,6 +315,13 @@ pub static TYPES: &[ClassDef] = &[
         "Landroid/content/ContextWrapper;",
         &[],
     ),
+    class(
+        "Landroid/accessibilityservice/AccessibilityService;",
+        "Landroid/app/Service;",
+        &[],
+    ),
+    class("Landroid/app/job/JobService;", "Landroid/app/Service;", &[]),
+    class("Landroid/net/VpnService;", "Landroid/app/Service;", &[]),
     class("Landroid/app/ActivityManager;", OBJECT, &[]),
     new(
         "Landroid/app/ActivityManager$MemoryInfo;",

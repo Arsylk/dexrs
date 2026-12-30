@@ -610,30 +610,32 @@ impl<'a> Evaluator<'a, '_> {
         }
     }
 
+    /// Whether two such objects may be one in the original: strings and boxes are interned and
+    /// cached.
+    pub(crate) fn may_be_shared(&self, id: ObjId) -> bool {
+        matches!(
+            self.heap.get(id),
+            Some(
+                Obj::Str(_)
+                    | Obj::Boxed(..)
+                    | Obj::Charset(_)
+                    | Obj::Locale(_)
+                    | Obj::B64Encoder { .. }
+                    | Obj::B64Decoder(_)
+                    | Obj::Recipe { .. }
+            )
+        )
+    }
+
     /// Reference identity of two values, at least one of which is a non-null reference.
-    fn same_object(&self, a: &EvalValue, b: &EvalValue) -> EvalResult<bool> {
+    pub(crate) fn same_object(&self, a: &EvalValue, b: &EvalValue) -> EvalResult<bool> {
         if a.is_null() || b.is_null() {
             return Ok(a.is_null() && b.is_null());
         }
         match (a, b) {
             (EvalValue::Ref(x), EvalValue::Ref(y)) if x == y => Ok(true),
             (EvalValue::Ref(x), EvalValue::Ref(y)) => {
-                // Strings and boxes may be one object in the original (interning, caches).
-                let shared = |id| {
-                    matches!(
-                        self.heap.get(id),
-                        Some(
-                            Obj::Str(_)
-                                | Obj::Boxed(..)
-                                | Obj::Charset(_)
-                                | Obj::Locale(_)
-                                | Obj::B64Encoder { .. }
-                                | Obj::B64Decoder(_)
-                                | Obj::Recipe { .. }
-                        )
-                    )
-                };
-                if shared(*x) && shared(*y) {
+                if self.may_be_shared(*x) && self.may_be_shared(*y) {
                     return refuse(Reason::Identity, "reference comparison");
                 }
                 Ok(false)

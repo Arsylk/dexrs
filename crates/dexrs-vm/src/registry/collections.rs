@@ -114,7 +114,7 @@ impl Evaluator<'_, '_> {
         self.alloc_native(make_native(Order::Reverse(cmp.clone())))
     }
 
-    /// A member an app's subclass of `AbstractCollection` or `AbstractList` inherits.
+    /// A member an app's subclass of `AbstractCollection`, `AbstractList` or `AbstractSet` inherits.
     fn skeleton_call(
         &mut self,
         id: ObjId,
@@ -1065,6 +1065,56 @@ class! {
     fn "equals" "(Ljava/lang/Object;)Z" => coll_object;
 }
 
+/// `AbstractSet.equals` and `hashCode`, through what an app's own set defines.
+fn set_object(
+    ev: &mut Evaluator<'_, '_>,
+    id: ObjId,
+    h: &NativeHandle,
+    name: &str,
+    desc: &str,
+    args: &[EvalValue],
+) -> Handled {
+    if with::<Skeleton, _>(h, |_| ()).is_err() {
+        return coll_object(ev, id, h, name, desc, args);
+    }
+    ev.charge(1)?;
+    let this = EvalValue::Ref(id);
+    if name == "hashCode" {
+        let mut hash = 0i32;
+        for x in ev.iterate(&this)? {
+            hash = hash.wrapping_add(ev.java_hash(&x)?);
+        }
+        return ret_int(hash);
+    }
+    let other = arg(args, 1);
+    if other == this {
+        return ret_bool(true);
+    }
+    if !matches!(other, EvalValue::Ref(_)) || !ev.instance_of(&other, "Ljava/util/Set;")? {
+        return ret_bool(false);
+    }
+    let theirs = ev.java_call_int(&other, "size", "()I", &[])?;
+    if theirs != ev.java_call_int(&this, "size", "()I", &[])? {
+        return ret_bool(false);
+    }
+    let all = "(Ljava/util/Collection;)Z";
+    let same = ev.java_call_int(&this, "containsAll", all, std::slice::from_ref(&other));
+    let same = ev
+        .catch_java(same, "Ljava/lang/ClassCastException;")
+        .map(|same| same.unwrap_or(0));
+    ret_bool(ev.catch_java(same, NPE)?.unwrap_or(0) != 0)
+}
+
+class! {
+    ABSTRACT_SET = "Ljava/util/AbstractSet;" extends "Ljava/util/AbstractCollection;" implements ["Ljava/util/Set;"];
+    new "()V" => |ev, recv, _, _| {
+        ev.charge(1)?;
+        ev.init_native_obj(recv, make_native(Skeleton("Ljava/util/AbstractSet;")))
+    };
+    fn "hashCode" "()I" => set_object;
+    fn "equals" "(Ljava/lang/Object;)Z" => set_object;
+}
+
 // ---------------------------------------------------------------------------
 // List
 // ---------------------------------------------------------------------------
@@ -1385,7 +1435,7 @@ class! {
     fn "iterator" "()Ljava/util/Iterator;" => snapshot;
 }
 
-/// What an app's own `AbstractCollection` or `AbstractList` answers through its overrides.
+/// What an app's own `AbstractCollection`, `AbstractList` or `AbstractSet` answers through its overrides.
 #[derive(Debug)]
 pub struct Skeleton(&'static str);
 
@@ -2468,6 +2518,7 @@ impl Evaluator<'_, '_> {
 pub static ALL_CLASSES: &[&ClassDef] = &[
     &ABSTRACT_COLLECTION,
     &ABSTRACT_LIST,
+    &ABSTRACT_SET,
     &ARRAY_LIST,
     &VECTOR,
     &STACK,

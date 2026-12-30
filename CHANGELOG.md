@@ -55,10 +55,15 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `isSynthetic` of `Field`, `Method` and `Constructor`.
 - Generic types: `Field.getGenericType`, `getGenericSuperclass` and `getGenericInterfaces` of `Class`, `getGenericReturnType` and `getGenericParameterTypes` of methods and constructors, and `getTypeParameters`, with `ParameterizedType`, `GenericArrayType`, `WildcardType` and `TypeVariable` objects as Android has them. `getGenericSuperclass` gave `null` and `getTypeParameters` an empty array for every class.
 - `Class.getTypeName` and `Class.getDeclaringClass`.
+- `SocketFactory.getDefault`, `SSLSocketFactory.getDefault`, `SSLContext`, `TrustManagerFactory` with the platform's trust manager, `X509TrustManagerExtensions` and `ProxySelector.getDefault`, as objects that HTTP clients such as OkHttp can be made with. dexrs implements no TLS: opening a socket, checking a certificate and selecting a proxy are refused.
+- `Float.toString` and `Double.toString`, `String.valueOf`, `StringBuilder.append` and `insert` of a `float` or `double`, and `Arrays.toString` of their arrays, in `dexrs eval` and `dexrs unpack`. They give the shortest digits; a device may print other last digits for some values. The deobfuscator still refuses to fold them.
+- `java.util.Timer` and `TimerTask`, on the thread scheduler and its clock.
+- An app's own `AccessibilityService`, and `Context` members of an app's own `VpnService` and `JobService`.
+- `IdentityHashMap`, without `containsValue`, `equals` and `hashCode`, and an app's own subclasses of `AbstractSet`.
 - `sun.misc.Unsafe`, through `theUnsafe` or `getUnsafe()`: `allocateInstance`, which Gson uses for classes without a constructor it can call, field and array offsets, and `int`, `long`, `boolean` and object access. The rest is missing, `compareAndSwap*` included.
 - `java.util.ServiceLoader`: `load`, `loadInstalled`, `iterator`, `forEach` and `reload`, with the providers the APK lists in `META-INF/services`. `stream` and `findFirst` are missing.
 - `java.util.stream.Stream` from `Arrays.stream` of an object array and from the framework's collections: `filter`, `map`, `limit`, `skip`, `anyMatch`, `allMatch`, `noneMatch`, `forEach`, `count`, `findFirst`, `toArray`, and `collect` with `Collectors.toList` or `toSet`. It is lazy and stops early, as Java's is. `Optional`. The primitive streams are missing.
-- `android.util.JsonWriter`. `float` and `double` values are refused, as their text is everywhere.
+- `android.util.JsonWriter`.
 - `Bundle.clone`, `StatFs` of `/data` and shared storage, with the numbers native code gets from runidbg, and `PackageManager.checkPermission`.
 - `getClass()` of a `Charset`: `CharsetICU`, in the package it has on the device's Android version.
 - `Context.checkSelfPermission` and `checkCallingOrSelfPermission`: granted for the app's own permissions and those Android grants at install, if the manifest asks for them, and denied otherwise. Refused without a manifest.
@@ -88,6 +93,9 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `getConstructor` and `getDeclaredConstructor` throw `NoSuchMethodException` for a constructor an app's class, an interface or an array does not have, and `Class.newInstance` throws `InstantiationException`. They were refused, or gave a constructor that does not exist.
 - `getConstructors` and `getDeclaredConstructors` of an app's class list its constructors. They gave an empty array.
 - `Class.getInterfaces` gives the interfaces a class declares, for an app's class in order. It gave an empty array for every class.
+- `Class.getPackage` gives the package, with its name. It gave `null` for every class, so Room and AndroidX Lifecycle looked for their generated classes under wrong names.
+- `ZERO`, `ONE` and `TEN` of `BigDecimal` and `BigInteger` are numbers when the JVM helper runs. They were unknown values, and a call on one was refused.
+- `TextUtils.join` writes a `Float` or `Double` as Java does, `1.0` and not `1`.
 - `Class.getEnclosingClass` gives the class a nested class is in. It gave `null` for every class.
 - The hash of a `Class` inside `Objects.hash`, `Arrays.hashCode` and similar is the one `Class.hashCode` gives. It was refused.
 - `Class.getModifiers` of an array class or a primitive has the bits ART gives it.

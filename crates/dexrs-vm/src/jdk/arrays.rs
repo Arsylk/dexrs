@@ -10,6 +10,7 @@ use super::{
     ok_bool, ok_int, size_arg, to_string, utf16,
 };
 use crate::jdk::boxes::long_to_string;
+use crate::jdk::floats::decimal_text;
 use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::value::{ArrData, EvalValue};
 
@@ -273,7 +274,7 @@ fn array_hash(host: &mut dyn Host, a: &ArrData, deep: bool, depth: usize) -> Eva
 }
 
 /// `Arrays.toString` (or `deepToString`) of an array into `out`. Float and double elements
-/// refuse (§3.2: floating-point to decimal is not folded).
+/// refuse outside the sandbox (§3.2: floating-point to decimal is not folded).
 fn array_text(
     host: &mut dyn Host,
     a: &ArrData,
@@ -286,7 +287,7 @@ fn array_text(
     }
     let n = a.len();
     out.push(u16::from(b'['));
-    if matches!(a, ArrData::F(_) | ArrData::D(_)) {
+    if matches!(a, ArrData::F(_) | ArrData::D(_)) && !host.is_sandbox() {
         return refuse(Reason::Platform, "floating-point to decimal");
     }
     for i in 0..n {
@@ -304,6 +305,8 @@ fn array_text(
                 long_to_string(i64::from(*x), 10)
             }
             (ArrData::J(_), EvalValue::I64(x)) => long_to_string(*x, 10),
+            (ArrData::F(_), EvalValue::I32(x)) => utf16(&decimal_text(true, i64::from(*x))),
+            (ArrData::D(_), EvalValue::I64(x)) => utf16(&decimal_text(false, *x)),
             (ArrData::L(_), e) => {
                 let e = e.clone();
                 host.charge(content_len(host.heap(), &e) as u64)?;

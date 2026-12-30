@@ -98,6 +98,7 @@ pub mod clock;
 pub mod collections;
 pub mod concurrent;
 pub mod crypto;
+pub mod factories;
 pub mod files;
 pub mod io_in;
 pub mod io_out;
@@ -121,6 +122,7 @@ pub(crate) mod support;
 pub mod text;
 pub mod thread;
 pub(crate) mod throwable;
+pub mod timer;
 pub mod timezone;
 pub mod types;
 pub mod uri;
@@ -246,12 +248,14 @@ static MODULES: &[&[&ClassDef]] = &[
     android::ALL_CLASSES,
     assets::ALL_CLASSES,
     clock::ALL_CLASSES,
+    factories::ALL_CLASSES,
     files::ALL_CLASSES,
     scanner::ALL_CLASSES,
     service_loader::ALL_CLASSES,
     json::ALL_CLASSES,
     lang::ALL_CLASSES,
     os::ALL_CLASSES,
+    timer::ALL_CLASSES,
     timezone::ALL_CLASSES,
     thread::ALL_CLASSES,
     collections::ALL_CLASSES,

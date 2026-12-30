@@ -59,6 +59,8 @@ pub struct JMap {
     linked: Option<BTreeMap<u64, usize>>,
     access_order: bool,
     comparator: EvalValue,
+    /// `IdentityHashMap`: a key is found by its reference.
+    identity: bool,
     pub(crate) mods: u32,
     /// Changing the map throws: `Collections.unmodifiableMap`, `emptyMap`, `singletonMap`.
     frozen: bool,
@@ -107,6 +109,7 @@ impl JMap {
             linked: None,
             access_order: false,
             comparator: EvalValue::Null,
+            identity: false,
             mods: 0,
             frozen: false,
             view_of: None,
@@ -520,10 +523,28 @@ impl Evaluator<'_, '_> {
             }
             return Ok(Err((0, lo)));
         }
-        let hash = self.java_hash(key)?;
+        let identity = map(h, |m| m.identity)?;
+        let hash = match key {
+            EvalValue::Ref(id) if identity => {
+                if self.may_be_shared(*id) {
+                    // Whether it is another key's object may not be known.
+                    for (k, _) in map(h, |m| m.entries())? {
+                        self.charge(1)?;
+                        self.same_object(key, &k)?;
+                    }
+                }
+                crate::android_sandbox::sandbox_identity_hash(*id)
+            }
+            _ => self.java_hash(key)?,
+        };
         for (slot, k) in map(h, |m| m.candidates(hash))? {
             self.charge(1)?;
-            if self.java_equals(key, &k)? {
+            let same = if identity {
+                *key == k
+            } else {
+                self.java_equals(key, &k)?
+            };
+            if same {
                 return Ok(Ok((slot, hash)));
             }
         }
@@ -1375,6 +1396,7 @@ pub static ALL_CLASSES: &[&ClassDef] = &[
     &LINKED_HASH_MAP,
     &CONCURRENT_HASH_MAP,
     &WEAK_HASH_MAP,
+    &IDENTITY_HASH_MAP,
     &ENUM_MAP,
     &HASHTABLE,
     &TREE_MAP,
@@ -1512,6 +1534,41 @@ class! {
     new "(I)V" => weak_init;
     new "(IF)V" => weak_init;
     new "(Ljava/util/Map;)V" => weak_init;
+}
+
+fn identity_init(
+    ev: &mut Evaluator<'_, '_>,
+    recv: &EvalValue,
+    desc: &str,
+    args: &[EvalValue],
+) -> EvalResult<()> {
+    let mut m = JMap::new("Ljava/util/IdentityHashMap;", Layout::Hash);
+    m.identity = true;
+    map_init(ev, recv, desc, args, m)
+}
+
+fn by_value(
+    _: &mut Evaluator<'_, '_>,
+    _: ObjId,
+    _: &NativeHandle,
+    _: &str,
+    _: &str,
+    _: &[EvalValue],
+) -> Handled {
+    refuse(Reason::Unmodelled, "IdentityHashMap by its values")
+}
+
+class! {
+    /// `IdentityHashMap`. Its order follows the identity hashes, which vary on a device too.
+    IDENTITY_HASH_MAP = "Ljava/util/IdentityHashMap;" extends "Ljava/util/AbstractMap;"
+        implements ["Ljava/util/Map;", "Ljava/io/Serializable;", "Ljava/lang/Cloneable;"];
+    new "()V" => identity_init;
+    new "(I)V" => identity_init;
+    new "(Ljava/util/Map;)V" => identity_init;
+    // These compare the values by reference as well.
+    fn "containsValue" "(Ljava/lang/Object;)Z" => by_value;
+    fn "equals" "(Ljava/lang/Object;)Z" => by_value;
+    fn "hashCode" "()I" => by_value;
 }
 
 fn enum_init(

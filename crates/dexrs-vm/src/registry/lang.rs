@@ -1055,7 +1055,45 @@ class! {
     };
 }
 
+/// The `Package` of a class. Android's class loaders make one for any name, without a manifest.
+#[derive(Debug)]
+pub struct Package(String);
+
+native_object!(Package, _s => "Ljava/lang/Package;",
+    fn java_hash_code(&self) -> Option<i32> {
+        Some(crate::jdk::strings::java_hash(&self.0.encode_utf16().collect::<Vec<u16>>()))
+    }
+);
+
+/// `Class.getPackage()` of the class `desc`: `null` for a primitive type, an array and a class
+/// without a package.
+pub(crate) fn package_of(ev: &mut Evaluator<'_, '_>, desc: &str) -> EvalResult<EvalValue> {
+    let package = desc.strip_prefix('L').and_then(|d| d.rsplit_once('/'));
+    let Some((path, _)) = package else {
+        return Ok(EvalValue::Null);
+    };
+    let name = path.replace('/', ".");
+    ev.singleton(&format!("package:{name}"), |ev| {
+        ev.alloc_native(make_native(Package(name)))
+    })
+}
+
+class! {
+    PACKAGE = "Ljava/lang/Package;" extends "Ljava/lang/Object;"
+        implements ["Ljava/lang/reflect/AnnotatedElement;"];
+    fn "getName" "()Ljava/lang/String;" => |ev, _, h, _, _, _| {
+        ev.charge(1)?;
+        let name = with::<Package, _>(h, |p| p.0.clone())?;
+        ev.alloc_str(&name).map(Some)
+    };
+    // It depends on the API level the app targets.
+    fn "toString" "()Ljava/lang/String;" => |_, _, _, _, _, _| {
+        refuse(Reason::Unmodelled, "Package.toString")
+    };
+}
+
 pub static ALL_CLASSES: &[&ClassDef] = &[
+    &PACKAGE,
     &LOCALE,
     &ENUM,
     &ROUNDING_MODE,

@@ -4,7 +4,8 @@
 //! conversions of `Float` and `Double`. Rust's `str::parse::<f64>` is not that grammar (it
 //! accepts `inf` and `nan` in any case and rejects `1d`): this module checks the grammar
 //! itself and hands Rust's correctly rounded decimal conversion only a validated decimal.
-//! Floating-point to decimal conversion is never folded (§3.6 P14).
+//! Floating-point to decimal conversion is never folded (§3.6 P14); [`decimal_member`] and
+//! [`decimal_text`] do it for the sandbox.
 
 #![allow(
     clippy::float_cmp,
@@ -367,6 +368,92 @@ pub(crate) fn float_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue
     }
 }
 
+/// The text of a `float` or `double` in the sandbox: the shortest decimal that reads back as the
+/// same value, laid out as `Double.toString` says. Android's own digits may differ (§3.6 P14).
+pub(crate) fn decimal_text(single: bool, bits: i64) -> String {
+    let (short, two) = if single {
+        let v = f32::from_bits(bits as u32);
+        (format!("{v:e}"), format!("{v:.1e}"))
+    } else {
+        let v = f64::from_bits(bits as u64);
+        (format!("{v:e}"), format!("{v:.1e}"))
+    };
+    let reads_back = |text: &str| {
+        if single {
+            text.parse::<f32>()
+                .is_ok_and(|v| v.to_bits() == bits as u32)
+        } else {
+            text.parse::<f64>()
+                .is_ok_and(|v| v.to_bits() == bits as u64)
+        }
+    };
+    // Java prints two digits at least, and then the closest two: `4.9E-324`, not `5.0E-324`.
+    let text = if !short.contains('.') && reads_back(&two) {
+        two
+    } else {
+        short
+    };
+    let (sign, text) = match text.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", &*text),
+    };
+    let parts = text
+        .split_once('e')
+        .and_then(|(m, e)| Some((m, e.parse::<i32>().ok()?)));
+    let Some((mantissa, exp)) = parts else {
+        // Rust writes `inf` and `NaN`.
+        return match text {
+            "inf" => format!("{sign}Infinity"),
+            _ => "NaN".to_owned(),
+        };
+    };
+    let (first, rest) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let rest = rest.trim_end_matches('0');
+    let or_zero = |s: &str| if s.is_empty() { "0" } else { s }.to_owned();
+    match usize::try_from(exp) {
+        Ok(0..=6) => {
+            let at = exp as usize;
+            let digits = format!("{rest:0<at$}");
+            let (whole, fraction) = digits.split_at(at);
+            format!("{sign}{first}{whole}.{}", or_zero(fraction))
+        }
+        Err(_) if exp >= -3 => {
+            let zeros = "0".repeat(exp.unsigned_abs() as usize - 1);
+            format!("{sign}0.{zeros}{first}{rest}")
+        }
+        _ => format!("{sign}{first}.{}E{exp}", or_zero(rest)),
+    }
+}
+
+/// The members that write a `float` or `double` as decimal text, in the sandbox only: their
+/// rows have no home, so that no exact fold reaches them (§3.6 P14). `None` for any other row.
+pub(crate) fn decimal_member(host: &mut dyn Host, m: &JdkMember, args: &[EvalValue]) -> Option<R> {
+    let single = match (m.class, m.name, m.descriptor) {
+        ("Ljava/lang/Float;" | "Ljava/lang/Double;", "toString", "()Ljava/lang/String;") => {
+            return Some((|| {
+                let text = super::to_string(host, arg(args, 0)?)?;
+                super::new_string(host, text)
+            })());
+        }
+        ("Ljava/lang/Float;", "toString", _)
+        | ("Ljava/lang/String;", "valueOf", "(F)Ljava/lang/String;") => true,
+        ("Ljava/lang/Double;", "toString", _)
+        | ("Ljava/lang/String;", "valueOf", "(D)Ljava/lang/String;") => false,
+        ("Ljava/lang/StringBuilder;" | "Ljava/lang/StringBuffer;", "append" | "insert", _) => {
+            return Some(super::strings::builder_member(host, m, args));
+        }
+        _ => return None,
+    };
+    Some((|| {
+        let bits = if single {
+            i64::from(int(args, 0)?)
+        } else {
+            long(args, 0)?
+        };
+        super::new_string(host, super::utf16(&decimal_text(single, bits)))
+    })())
+}
+
 /// `Float.compare`/`Double.compare`: `-0.0 < 0.0`, NaN above everything and equal to
 /// itself.
 fn java_compare(a: f64, b: f64, same_bits: bool) -> i32 {
@@ -448,6 +535,35 @@ mod tests {
         ] {
             assert_eq!(d(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn decimal_text_has_javas_layout() {
+        let f = |v: f32| decimal_text(true, i64::from(v.to_bits()));
+        let d = |v: f64| decimal_text(false, v.to_bits() as i64);
+        for (v, text) in [
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
+            (1.0, "1.0"),
+            (-20.5, "-20.5"),
+            (0.1, "0.1"),
+            (0.001, "0.001"),
+            (0.000_999, "9.99E-4"),
+            (9_999_999.0, "9999999.0"),
+            (1.0e7, "1.0E7"),
+            (16_777_216.0, "1.6777216E7"),
+            (f32::MAX, "3.4028235E38"),
+            (f32::from_bits(1), "1.4E-45"),
+            (f32::NEG_INFINITY, "-Infinity"),
+            (f32::NAN, "NaN"),
+        ] {
+            assert_eq!(f(v), text);
+        }
+        assert_eq!(d(f64::from(0.1f32)), "0.10000000149011612");
+        assert_eq!(d(300.0), "300.0");
+        assert_eq!(d(1.0e23), "1.0E23");
+        assert_eq!(d(f64::from_bits(1)), "4.9E-324");
+        assert_eq!(d(f64::MIN_POSITIVE), "2.2250738585072014E-308");
     }
 
     #[test]

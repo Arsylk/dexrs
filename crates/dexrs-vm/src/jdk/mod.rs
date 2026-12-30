@@ -34,7 +34,7 @@ mod boxes;
 pub(crate) mod charset;
 pub(crate) mod cipher;
 pub(crate) mod digest;
-mod floats;
+pub(crate) mod floats;
 pub(crate) mod inflate;
 pub(crate) mod io;
 mod math;
@@ -757,7 +757,8 @@ pub(crate) fn ok_bool(v: bool) -> EvalResult<Option<EvalValue>> {
 }
 
 /// The string form `String.valueOf(Object)` gives of `v` (§3.2, §3.3): a string itself, a
-/// builder's contents, a box's `toString` (refused for `Float` and `Double`, §3.2), `"null"`,
+/// builder's contents, a box's `toString` (refused for `Float` and `Double` outside the
+/// sandbox, §3.2), `"null"`,
 /// a scratch object's `toString` override, in the sandbox a class's kind and name; anything
 /// else refuses (identity-based output, or a `toString` this evaluator does not model, such as
 /// `Locale`'s).
@@ -765,7 +766,7 @@ pub(crate) fn ok_bool(v: bool) -> EvalResult<Option<EvalValue>> {
 /// # Errors
 ///
 /// [`Reason::Identity`] for a value whose `toString` is `Object`'s, [`Reason::Platform`]
-/// for a floating box, [`Reason::Opaque`] for an opaque value, [`Reason::Unmodelled`] for a
+/// for a floating box outside the sandbox, [`Reason::Opaque`] for an opaque value, [`Reason::Unmodelled`] for a
 /// `Locale`.
 pub fn to_string(host: &mut dyn Host, v: &EvalValue) -> EvalResult<Rc<[u16]>> {
     match v {
@@ -776,6 +777,11 @@ pub fn to_string(host: &mut dyn Host, v: &EvalValue) -> EvalResult<Rc<[u16]>> {
             match host.heap().get(id) {
                 Some(Obj::Str(s)) => Ok(Rc::clone(s)),
                 Some(Obj::Builder { text, .. }) => Ok(Rc::from(&text[..])),
+                Some(Obj::Boxed(k @ (BoxKind::Float | BoxKind::Double), bits))
+                    if host.is_sandbox() =>
+                {
+                    Ok(utf16(&floats::decimal_text(*k == BoxKind::Float, *bits)))
+                }
                 Some(Obj::Boxed(k, bits)) => boxes::box_to_string(*k, *bits),
                 Some(Obj::Scratch(_)) => host.program_to_string(id),
                 Some(Obj::Recipe { .. }) => host.recipe_to_string(id),
