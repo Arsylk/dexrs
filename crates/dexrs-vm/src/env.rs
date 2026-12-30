@@ -13,7 +13,7 @@ use dexrs_model::{FieldId, InvokeKind, TypeId};
 
 use crate::eval::{Evaluator, MethodNames};
 use crate::policy::EvalMode;
-use crate::refusal::{EvalResult, Reason, refuse};
+use crate::refusal::{EvalResult, Reason, Refusal, refuse};
 use crate::value::{EvalValue, Obj, ObjId};
 
 /// Environment hooks consulted by the pure SSA VM kernel at well-defined extension points.
@@ -245,12 +245,33 @@ impl VmEnv for SandboxEnv {
         ty: TypeId,
         desc: &str,
     ) -> Option<EvalResult<EvalValue>> {
-        if crate::android_sandbox::is_constructible_android_class(desc) || ev.has_sandbox_session()
-        {
-            let class = ev.class_name_for_env(ty);
-            return Some(ev.heap.alloc(Obj::Uninit(class)).map(EvalValue::Ref));
+        // A class the registry defines is constructible if its definition says so. For any other
+        // class the helper's whitelist decides when `<init>` runs.
+        let owned = crate::registry::registry().get(desc).is_some();
+        if !ev.replaces_ctor(desc, None) {
+            // The constructors of an abstract class are for its subclasses.
+            if owned && ev.is_abstract_or_interface_framework_class(desc) {
+                let name = crate::eval::binary_name(desc);
+                return Some(ev.throw_runtime(
+                    "Ljava/lang/InstantiationError;",
+                    name.as_deref(),
+                    "new-instance of an abstract class",
+                ));
+            }
+            if !crate::android_sandbox::is_constructible_android_class(desc) {
+                if owned {
+                    let detail =
+                        Refusal::new(Reason::Unmodelled, "new-instance of a framework class")
+                            .with_message(format!("new {desc}: no constructor is modelled"));
+                    return Some(Err(detail));
+                }
+                if !ev.has_sandbox_session() {
+                    return None;
+                }
+            }
         }
-        None
+        let class = ev.class_name_for_env(ty);
+        Some(ev.heap.alloc(Obj::Uninit(class)).map(EvalValue::Ref))
     }
 
     fn on_instance_get(

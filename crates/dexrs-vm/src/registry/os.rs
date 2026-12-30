@@ -3,6 +3,7 @@
 
 use super::ClassDef;
 use super::builtins::make_native;
+use super::files;
 use super::support::{Handled, arg, int, ret_bool, ret_int, void, with};
 use crate::device::{APP_PID, APP_PPID, APP_UID, START_UPTIME_MS, UIDS_PER_USER, app_environment};
 use crate::eval::Evaluator;
@@ -124,7 +125,7 @@ fn sysconf(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[EvalVa
 }
 
 class! {
-    /// The `_SC_*` constants; `sysconf` answers exactly these.
+    /// The file constants, and the `_SC_*` ones: `sysconf` answers exactly these.
     OS_CONSTANTS = "Landroid/system/OsConstants;" extends "Ljava/lang/Object;" implements [];
     sget "_SC_ARG_MAX" "I" => sysconf_constant;
     sget "_SC_CLK_TCK" "I" => sysconf_constant;
@@ -146,6 +147,39 @@ class! {
     sget "_SC_AVPHYS_PAGES" "I" => sysconf_constant;
     sget "_SC_MONOTONIC_CLOCK" "I" => sysconf_constant;
     sget "_SC_HOST_NAME_MAX" "I" => sysconf_constant;
+    sget "O_ACCMODE" "I" => files::os_constant;
+    sget "O_RDONLY" "I" => files::os_constant;
+    sget "O_WRONLY" "I" => files::os_constant;
+    sget "O_RDWR" "I" => files::os_constant;
+    sget "O_CREAT" "I" => files::os_constant;
+    sget "O_EXCL" "I" => files::os_constant;
+    sget "O_TRUNC" "I" => files::os_constant;
+    sget "O_APPEND" "I" => files::os_constant;
+    sget "O_NONBLOCK" "I" => files::os_constant;
+    sget "O_NOFOLLOW" "I" => files::os_constant;
+    sget "O_CLOEXEC" "I" => files::os_constant;
+    sget "F_OK" "I" => files::os_constant;
+    sget "X_OK" "I" => files::os_constant;
+    sget "W_OK" "I" => files::os_constant;
+    sget "R_OK" "I" => files::os_constant;
+    sget "SEEK_SET" "I" => files::os_constant;
+    sget "SEEK_CUR" "I" => files::os_constant;
+    sget "SEEK_END" "I" => files::os_constant;
+    sget "S_IFMT" "I" => files::os_constant;
+    sget "S_IFDIR" "I" => files::os_constant;
+    sget "S_IFREG" "I" => files::os_constant;
+    sget "S_IFLNK" "I" => files::os_constant;
+    sget "S_IRWXU" "I" => files::os_constant;
+    sget "S_IRUSR" "I" => files::os_constant;
+    sget "S_IWUSR" "I" => files::os_constant;
+    sget "S_IXUSR" "I" => files::os_constant;
+    sget "ENOENT" "I" => files::os_constant;
+    sget "EACCES" "I" => files::os_constant;
+    sget "EEXIST" "I" => files::os_constant;
+    sget "ENOTDIR" "I" => files::os_constant;
+    sget "EISDIR" "I" => files::os_constant;
+    sget "EROFS" "I" => files::os_constant;
+    static "S_ISDIR" | "S_ISREG" | "S_ISLNK" "(I)Z" => files::os_mode_test;
 }
 
 impl Evaluator<'_, '_> {
@@ -244,6 +278,17 @@ class! {
     };
     static "setenv" "(Ljava/lang/String;Ljava/lang/String;Z)V" => change_env;
     static "unsetenv" "(Ljava/lang/String;)V" => change_env;
+    // What it does with files. `android_sandbox::context` has the rest.
+    static "open" "(Ljava/lang/String;II)Ljava/io/FileDescriptor;" => files::os_open;
+    static "read" | "write" "(Ljava/io/FileDescriptor;[BII)I" => files::os_transfer;
+    static "lseek" "(Ljava/io/FileDescriptor;JI)J" => files::os_lseek;
+    static "stat" | "lstat" "(Ljava/lang/String;)Landroid/system/StructStat;" => files::os_stat;
+    static "fstat" "(Ljava/io/FileDescriptor;)Landroid/system/StructStat;" => files::os_stat;
+    static "access" "(Ljava/lang/String;I)Z" => files::os_access;
+    static "readlink" "(Ljava/lang/String;)Ljava/lang/String;" => files::os_readlink;
+    static "remove" "(Ljava/lang/String;)V" => files::os_change;
+    static "mkdir" | "chmod" "(Ljava/lang/String;I)V" => files::os_change;
+    static "rename" "(Ljava/lang/String;Ljava/lang/String;)V" => files::os_change;
 }
 
 class! {

@@ -1169,6 +1169,23 @@ impl Evaluator<'_, '_> {
 
         // Constructors for sandbox-modelled classes
         if name == "<init>" {
+            // An object allocated as this very class: one of its own constructors or none. An
+            // app's subclass is no such object, and may call what the models have for it.
+            let direct = matches!(recv, EvalValue::Ref(id)
+                if matches!(self.heap.get(*id), Some(Obj::Uninit(c)) if &**c == class));
+            if direct && crate::registry::registry().declares_ctor(class, desc) == Some(false) {
+                self.record_missing_env(
+                    crate::sandbox::MissingEnvKind::Method,
+                    class,
+                    name,
+                    desc,
+                    "constructor not modelled",
+                );
+                return Some(refuse(
+                    Reason::Unmodelled,
+                    "constructor of a modelled class",
+                ));
+            }
             if class == "Ljava/lang/ClassLoader;"
                 && matches!(desc, "()V" | "(Ljava/lang/ClassLoader;)V")
             {

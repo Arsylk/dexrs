@@ -1556,7 +1556,7 @@ impl Evaluator<'_, '_> {
             Some(v) if ret.len() == 1 => {
                 let (k, bits) =
                     box_bits(&v, ret).ok_or(Refusal::new(Reason::Unmodelled, "result kind"))?;
-                Ok(Some(EvalValue::Ref(self.heap.alloc(Obj::Boxed(k, bits))?)))
+                self.heap.boxed(k, bits).map(Some)
             }
             Some(v) => Ok(Some(v)),
         }
@@ -1691,7 +1691,7 @@ impl Evaluator<'_, '_> {
             ("get", t) if t.len() == 1 => {
                 let (k, bits) =
                     box_bits(&v, t).ok_or(Refusal::new(Reason::Unmodelled, "field value"))?;
-                return Ok(Some(EvalValue::Ref(self.heap.alloc(Obj::Boxed(k, bits))?)));
+                return self.heap.boxed(k, bits).map(Some);
             }
             ("get", _) => return Ok(Some(v)),
             ("getBoolean", "Z")
@@ -2718,7 +2718,7 @@ fn box_reflective_result(
         Some(v) if ret.len() == 1 => {
             let (k, bits) =
                 box_bits(&v, ret).ok_or(Refusal::new(Reason::Unmodelled, "result kind"))?;
-            Ok(Some(EvalValue::Ref(ev.heap.alloc(Obj::Boxed(k, bits))?)))
+            ev.heap.boxed(k, bits).map(Some)
         }
         Some(v) => Ok(Some(v)),
     }

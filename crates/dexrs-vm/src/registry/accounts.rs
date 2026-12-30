@@ -333,7 +333,7 @@ fn manager_async(
         "removeAccount" => {
             let account = ev.account_arg(args, 1)?;
             with::<Manager, _>(h, |m| m.remove(&account))?;
-            let yes = EvalValue::Ref(ev.heap.alloc(Obj::Boxed(BoxKind::Boolean, 1))?);
+            let yes = ev.heap.boxed(BoxKind::Boolean, 1)?;
             if desc.contains("Landroid/app/Activity;") {
                 let map = BTreeMap::from([("booleanResult".to_owned(), yes)]);
                 ev.alloc_android_obj("Landroid/os/Bundle;", AndroidObj::Bundle(map))?

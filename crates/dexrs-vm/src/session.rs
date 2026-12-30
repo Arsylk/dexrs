@@ -87,6 +87,7 @@ impl<'a, 'p> SandboxSession<'a, 'p> {
 
         let mut ev = Evaluator::new(cx);
         ev.heap = crate::value::Heap::with_limit(limits().heap_elements);
+        ev.heap.share_boxes();
         ev.policy = vm_policy;
         ev.sandbox_opts = Some(sandbox_opts);
         let mut sb = SandboxState::new(

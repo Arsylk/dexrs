@@ -811,6 +811,12 @@ pub struct Heap {
     /// Optional exception metadata attached to program exception subclasses represented as
     /// [`Obj::Scratch`].
     exception_meta: BTreeMap<ObjId, ScratchExceptionMeta>,
+    /// Whether boxes have the identity they have on Android ([`share_boxes`](Self::share_boxes)).
+    shares_boxes: bool,
+    /// The boxes `valueOf` shares, by what they hold.
+    box_cache: BTreeMap<(BoxKind, i64), ObjId>,
+    /// Boxes that came in as values, which do not tell whether `valueOf` shares them.
+    imported_boxes: BTreeSet<ObjId>,
 }
 
 /// The most array elements and string code units one evaluation's heap holds (a bound on
@@ -851,7 +857,48 @@ impl Heap {
             limit,
             written: BTreeSet::new(),
             exception_meta: BTreeMap::new(),
+            shares_boxes: false,
+            box_cache: BTreeMap::new(),
+            imported_boxes: BTreeSet::new(),
         }
+    }
+
+    /// From now on [`boxed`](Self::boxed) gives the boxes `valueOf` shares on Android, one object
+    /// each, so that `==` of two boxes has an answer. For the sandbox: an exact fold does not
+    /// know the identity of the boxes it is given.
+    pub fn share_boxes(&mut self) {
+        self.shares_boxes = true;
+    }
+
+    /// The box `valueOf` gives: the shared one of a value every release shares
+    /// ([`box_cached`](crate::platform::box_cached)), a new one otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`Reason::Size`] past the heap's bound.
+    pub fn boxed(&mut self, kind: BoxKind, bits: i64) -> EvalResult<EvalValue> {
+        let shared = self.shares_boxes
+            && crate::platform::box_cached(kind, bits, crate::platform::SHORT_LONG_CACHE_FROM);
+        if let Some(&id) = self.box_cache.get(&(kind, bits)).filter(|_| shared) {
+            return Ok(EvalValue::Ref(id));
+        }
+        let id = self.alloc(Obj::Boxed(kind, bits))?;
+        if shared {
+            self.box_cache.insert((kind, bits), id);
+        }
+        Ok(EvalValue::Ref(id))
+    }
+
+    /// Whether [`share_boxes`](Self::share_boxes) was called.
+    #[must_use]
+    pub fn shares_boxes(&self) -> bool {
+        self.shares_boxes
+    }
+
+    /// Whether `id` is a box that came in as a value, whose identity is not known.
+    #[must_use]
+    pub fn is_imported_box(&self, id: ObjId) -> bool {
+        self.imported_boxes.contains(&id)
     }
 
     /// The number of objects.
@@ -1167,7 +1214,13 @@ impl Heap {
                 EvalValue::Ref(self.alloc(Obj::Array(ArrayObj { ty, data, origin }))?)
             }
             WireValue::Object { ty, build } => match box_of(ty, build) {
-                Some((kind, bits)) => EvalValue::Ref(self.alloc(Obj::Boxed(kind, bits))?),
+                Some((kind, bits)) => {
+                    let id = self.alloc(Obj::Boxed(kind, bits))?;
+                    if self.shares_boxes {
+                        self.imported_boxes.insert(id);
+                    }
+                    EvalValue::Ref(id)
+                }
                 // A JDK object of the helper (§3.4), by its recipe.
                 None if !build.is_empty() => EvalValue::Ref(self.alloc(Obj::Recipe {
                     ty: Rc::from(&**ty),

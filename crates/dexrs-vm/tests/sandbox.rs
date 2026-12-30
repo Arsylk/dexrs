@@ -20012,3 +20012,281 @@ fn own_sets_compare_by_value_and_identity_maps_by_reference() {
     })
     .expect("smali test ran");
 }
+
+const LOOKUP_SMALI: &str = r#"
+.class public Ltest/Lookup;
+.super Ljava/lang/Object;
+
+.method public static direct()Ljava/lang/Object;
+    .registers 1
+    new-instance v0, Ljava/util/concurrent/locks/ReentrantReadWriteLock;
+    invoke-direct {v0}, Ljava/util/concurrent/locks/ReentrantReadWriteLock;-><init>()V
+    invoke-virtual {v0}, Ljava/util/concurrent/locks/ReentrantReadWriteLock;->readLock()Ljava/util/concurrent/locks/Lock;
+    move-result-object v0
+    return-object v0
+.end method
+
+# `getMethod` names no return type, and the class has two such methods.
+.method public static reflective()Ljava/lang/Object;
+    .registers 6
+    const/4 v5, 0x0
+    const-class v0, Ljava/util/concurrent/locks/ReentrantReadWriteLock;
+    new-array v1, v5, [Ljava/lang/Class;
+    const-string v2, "readLock"
+    invoke-virtual {v0, v2, v1}, Ljava/lang/Class;->getMethod(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;
+    move-result-object v2
+    invoke-virtual {v0, v1}, Ljava/lang/Class;->getConstructor([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;
+    move-result-object v0
+    new-array v1, v5, [Ljava/lang/Object;
+    invoke-virtual {v0, v1}, Ljava/lang/reflect/Constructor;->newInstance([Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v0
+    invoke-virtual {v2, v0, v1}, Ljava/lang/reflect/Method;->invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static name(Ljava/lang/Object;)Ljava/lang/String;
+    .registers 2
+    invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v0
+    invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static names()Ljava/lang/String;
+    .registers 2
+    invoke-static {}, Ltest/Lookup;->direct()Ljava/lang/Object;
+    move-result-object v0
+    invoke-static {v0}, Ltest/Lookup;->name(Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v0
+    invoke-static {}, Ltest/Lookup;->reflective()Ljava/lang/Object;
+    move-result-object v1
+    invoke-static {v1}, Ltest/Lookup;->name(Ljava/lang/Object;)Ljava/lang/String;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+# No `LinkedHashSet` has this constructor.
+.method public static badDirect()V
+    .registers 2
+    new-instance v0, Ljava/util/LinkedHashSet;
+    const-string v1, "x"
+    invoke-direct {v0, v1}, Ljava/util/LinkedHashSet;-><init>(Ljava/lang/String;)V
+    return-void
+.end method
+
+.method public static badReflective()V
+    .registers 4
+    const/4 v0, 0x1
+    new-array v0, v0, [Ljava/lang/Class;
+    const/4 v1, 0x0
+    const-class v2, Ljava/lang/String;
+    aput-object v2, v0, v1
+    const-class v1, Ljava/util/LinkedHashSet;
+    invoke-virtual {v1, v0}, Ljava/lang/Class;->getDeclaredConstructor([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;
+    return-void
+.end method
+"#;
+
+/// Calls, reflection and JNI find the same members of a modelled class, and none of them asks
+/// the JVM helper for a constructor the class does not have.
+#[test]
+fn members_of_modelled_classes_resolve_alike_with_a_helper_session() {
+    #[derive(Default)]
+    struct CountingSession(AtomicUsize);
+    impl JdkSession for CountingSession {
+        fn open_session(&self) -> Result<u64, JdkFailure> {
+            Ok(1)
+        }
+        fn call(&self, _: u64, _: &SessionCall) -> Result<SessionReply, JdkFailure> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(SessionReply::Refused("asked".into()))
+        }
+        fn close_session(&self, _: u64) -> Result<(), JdkFailure> {
+            Ok(())
+        }
+    }
+
+    const LOCK: &str = "Ljava/util/concurrent/locks/ReentrantReadWriteLock;";
+    const READ_LOCK: &str = "java.util.concurrent.locks.ReentrantReadWriteLock$ReadLock";
+    with_smali(&[("Lookup.smali", LOOKUP_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let helper = CountingSession::default();
+        let mut sess = SandboxSession::new(p, &lift, Some(&helper), None, SandboxPolicy::default());
+        let names = find_method(p, "Ltest/Lookup;", "names", "()Ljava/lang/String;");
+        let rep = sess.call(&base_req(names, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            wire_text(rep.response.value.as_ref().unwrap()),
+            format!("{READ_LOCK}{READ_LOCK}")
+        );
+        let name = sess.with_jni_view(50_000, 64, &[], true, |vm| {
+            let lock = vm.new_object(LOCK, "()V", &[])?;
+            let desc = "()Ljava/util/concurrent/locks/Lock;";
+            let read = vm.call_method(LOCK, "readLock", desc, false, &[lock])?;
+            let desc = "(Ljava/lang/Object;)Ljava/lang/String;";
+            vm.call_method("Ltest/Lookup;", "name", desc, true, &[read.unwrap()])
+        });
+        assert_eq!(wire_text(name.unwrap().as_ref().unwrap()), READ_LOCK);
+
+        for bad in ["badDirect", "badReflective"] {
+            let rep = sess.call(&base_req(
+                find_method(p, "Ltest/Lookup;", bad, "()V"),
+                vec![],
+            ));
+            assert_eq!(rep.response.status, EvalStatus::Refused, "{bad}: {rep:?}");
+            assert!(
+                rep.missing_env.iter().any(|m| {
+                    m.class == "Ljava/util/LinkedHashSet;"
+                        && m.name == "<init>"
+                        && m.descriptor == "(Ljava/lang/String;)V"
+                }),
+                "{bad}: {rep:?}"
+            );
+        }
+        sess.with_jni_view(50_000, 64, &[], true, |vm| {
+            let text = [WireValue::string("x")];
+            assert!(
+                vm.new_object("Ljava/util/LinkedHashSet;", "(Ljava/lang/String;)V", &text)
+                    .is_err()
+            );
+            // An app's subclass calls this constructor; the class itself is abstract.
+            assert!(vm.new_object("Ljava/util/TimerTask;", "()V", &[]).is_err());
+        });
+        assert_eq!(helper.0.load(Ordering::SeqCst), 0);
+    })
+    .expect("smali test ran");
+}
+
+const BOX_SMALI: &str = r"
+.class public Ltest/Box;
+.super Ljava/lang/Object;
+
+.field private static kept:Ljava/lang/Object;
+
+.method private static add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    .registers 4
+    const/4 v0, 0x0
+    if-ne p1, p2, :other
+    const/4 v0, 0x1
+    :other
+    invoke-virtual {p0, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    return-void
+.end method
+
+.method private static twice(Ljava/lang/StringBuilder;I)V
+    .registers 4
+    invoke-static {p1}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v0
+    invoke-static {p1}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v1
+    invoke-static {p0, v0, v1}, Ltest/Box;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    return-void
+.end method
+
+.method public static run()Ljava/lang/String;
+    .registers 8
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+    const/16 v1, -0x81
+    invoke-static {v0, v1}, Ltest/Box;->twice(Ljava/lang/StringBuilder;I)V
+    const/16 v1, -0x80
+    invoke-static {v0, v1}, Ltest/Box;->twice(Ljava/lang/StringBuilder;I)V
+    const/16 v1, 0x7f
+    invoke-static {v0, v1}, Ltest/Box;->twice(Ljava/lang/StringBuilder;I)V
+    const/16 v1, 0x80
+    invoke-static {v0, v1}, Ltest/Box;->twice(Ljava/lang/StringBuilder;I)V
+
+    # `new Integer(5)` is another object, equal to the shared one, and leaves that alone.
+    const/4 v1, 0x5
+    invoke-static {v1}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v2
+    new-instance v3, Ljava/lang/Integer;
+    invoke-direct {v3, v1}, Ljava/lang/Integer;-><init>(I)V
+    invoke-static {v0, v2, v3}, Ltest/Box;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v3, v3}, Ltest/Box;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    invoke-static {v0, v1}, Ltest/Box;->twice(Ljava/lang/StringBuilder;I)V
+    invoke-virtual {v2, v3}, Ljava/lang/Integer;->equals(Ljava/lang/Object;)Z
+    move-result v4
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Ljava/lang/Integer;->hashCode()I
+    move-result v4
+    invoke-virtual {v3}, Ljava/lang/Integer;->intValue()I
+    move-result v5
+    add-int/2addr v4, v5
+    invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+
+    # A `Long` of the same value is no `Integer`, and `Boolean.TRUE` is what `valueOf` gives.
+    const-wide/16 v4, 0x5
+    invoke-static {v4, v5}, Ljava/lang/Long;->valueOf(J)Ljava/lang/Long;
+    move-result-object v4
+    invoke-static {v0, v2, v4}, Ltest/Box;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    const/4 v4, 0x1
+    invoke-static {v4}, Ljava/lang/Boolean;->valueOf(Z)Ljava/lang/Boolean;
+    move-result-object v4
+    sget-object v5, Ljava/lang/Boolean;->TRUE:Ljava/lang/Boolean;
+    invoke-static {v0, v4, v5}, Ltest/Box;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+
+    # The box of an earlier call, `null` in the first one.
+    sget-object v4, Ltest/Box;->kept:Ljava/lang/Object;
+    invoke-static {v0, v2, v4}, Ltest/Box;->add(Ljava/lang/StringBuilder;Ljava/lang/Object;Ljava/lang/Object;)V
+    sput-object v2, Ltest/Box;->kept:Ljava/lang/Object;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    return-object v0
+.end method
+
+.method public static isFive(Ljava/lang/Object;)Z
+    .registers 2
+    const/4 v0, 0x5
+    invoke-static {v0}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;
+    move-result-object v0
+    if-ne p0, v0, :no
+    const/4 v0, 0x1
+    return v0
+    :no
+    const/4 v0, 0x0
+    return v0
+.end method
+";
+
+#[test]
+fn boxes_have_androids_identity_in_a_session() {
+    with_smali(&[("Box.smali", BOX_SMALI)], |p| {
+        let lift = lift_fn(p);
+        let run = find_method(p, "Ltest/Box;", "run", "()Ljava/lang/String;");
+        for _ in 0..2 {
+            let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default());
+            for expected in ["0110011true10010", "0110011true10011"] {
+                let rep = sess.call(&base_req(run, vec![]));
+                assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+                assert_eq!(wire_text(rep.response.value.as_ref().unwrap()), expected);
+            }
+            // A box given as a value does not say which object it was, only which it was not.
+            let is_five = find_method(p, "Ltest/Box;", "isFive", "(Ljava/lang/Object;)Z");
+            let boxed = |n| WireValue::Object {
+                ty: "Ljava/lang/Integer;".into(),
+                build: vec![dexrs_plugin::BuildStep {
+                    member: MemberRef::new(
+                        "Ljava/lang/Integer;",
+                        "valueOf",
+                        "(I)Ljava/lang/Integer;",
+                    ),
+                    args: vec![WireValue::Int(n)],
+                }],
+            };
+            let rep = sess.call(&base_req(is_five, vec![boxed(5)]));
+            assert_eq!(rep.response.status, EvalStatus::Refused, "{rep:?}");
+            let rep = sess.call(&base_req(is_five, vec![boxed(6)]));
+            assert_eq!(
+                rep.response.value,
+                Some(WireValue::Boolean(false)),
+                "{rep:?}"
+            );
+        }
+    })
+    .expect("smali test ran");
+}

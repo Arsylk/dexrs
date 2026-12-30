@@ -130,7 +130,6 @@ pub static TYPES: &[ClassDef] = &[
         "Ljava/nio/charset/Charset;",
         &[],
     ),
-    class("Ljava/nio/charset/Charset;", OBJECT, &[COMPARABLE]),
     class("Ljava/lang/ClassLoader;", OBJECT, &[]),
     class("Ljava/lang/Runtime;", OBJECT, &[]),
     class("Ljava/lang/Process;", OBJECT, &[]),
@@ -436,3 +435,156 @@ pub static TYPES: &[ClassDef] = &[
         &[],
     ),
 ];
+
+/// The constructors of the `new` classes above and of `RandomAccessFile`. Their models are in
+/// `android_sandbox` and `android_packer_sdk`, but for that of `FileDescriptor`, which has none
+/// and is refused when it runs.
+pub static LEGACY_CTORS: &[(&str, &[&str])] = &[
+    (
+        "Ljava/lang/ProcessBuilder;",
+        &["([Ljava/lang/String;)V", "(Ljava/util/List;)V"],
+    ),
+    ("Ljava/lang/ref/WeakReference;", REFERENCE_CTORS),
+    ("Ljava/lang/ref/SoftReference;", REFERENCE_CTORS),
+    ("Ljava/io/FileDescriptor;", &["()V"]),
+    (
+        "Ljava/io/FileInputStream;",
+        &[
+            "(Ljava/lang/String;)V",
+            "(Ljava/io/File;)V",
+            "(Ljava/io/FileDescriptor;)V",
+        ],
+    ),
+    (
+        "Ljava/io/FileOutputStream;",
+        &[
+            "(Ljava/lang/String;)V",
+            "(Ljava/io/File;)V",
+            "(Ljava/lang/String;Z)V",
+            "(Ljava/io/File;Z)V",
+        ],
+    ),
+    (
+        "Ljava/io/RandomAccessFile;",
+        &[
+            "(Ljava/io/File;Ljava/lang/String;)V",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+        ],
+    ),
+    (
+        "Ljava/util/zip/ZipFile;",
+        &[
+            "(Ljava/lang/String;)V",
+            "(Ljava/io/File;)V",
+            "(Ljava/io/File;I)V",
+        ],
+    ),
+    (
+        "Ljava/net/URL;",
+        &[
+            "(Ljava/lang/String;)V",
+            "(Ljava/net/URL;Ljava/lang/String;)V",
+        ],
+    ),
+    (
+        "Ljava/net/Socket;",
+        &[
+            "()V",
+            "(Ljava/lang/String;I)V",
+            "(Ljava/net/InetAddress;I)V",
+        ],
+    ),
+    (
+        "Ljava/net/InetSocketAddress;",
+        &[
+            "(Ljava/lang/String;I)V",
+            "(Ljava/net/InetAddress;I)V",
+            "(I)V",
+        ],
+    ),
+    ("Ljava/util/UUID;", &["(JJ)V"]),
+    ("Ljava/security/SecureRandom;", &["()V", "([B)V"]),
+    ("Lorg/json/JSONObject;", &["()V", "(Ljava/lang/String;)V"]),
+    ("Lorg/json/JSONArray;", &["()V", "(Ljava/lang/String;)V"]),
+    (
+        "Ldalvik/system/DexFile;",
+        &[
+            "(Ljava/lang/String;)V",
+            "(Ljava/io/File;)V",
+            "([Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;[Ldalvik/system/DexPathList$Element;)V",
+        ],
+    ),
+    (
+        "Ldalvik/system/DexFile$OptimizationInfo;",
+        &["(Ljava/lang/String;Ljava/lang/String;)V"],
+    ),
+    (
+        "Ldalvik/system/BaseDexClassLoader;",
+        &["(Ljava/lang/String;Ljava/io/File;Ljava/lang/String;Ljava/lang/ClassLoader;)V"],
+    ),
+    (
+        "Ldalvik/system/PathClassLoader;",
+        &[
+            "(Ljava/lang/String;Ljava/lang/ClassLoader;)V",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)V",
+        ],
+    ),
+    (
+        "Ldalvik/system/DexClassLoader;",
+        &["(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)V"],
+    ),
+    (
+        "Ldalvik/system/InMemoryDexClassLoader;",
+        &[
+            "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
+            "([Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
+            "([Ljava/nio/ByteBuffer;Ljava/lang/String;Ljava/lang/ClassLoader;)V",
+        ],
+    ),
+    ("Landroid/app/ActivityManager$MemoryInfo;", &["()V"]),
+    (
+        "Landroid/app/ActivityManager$RunningAppProcessInfo;",
+        &["()V"],
+    ),
+    (
+        "Landroid/content/ComponentName;",
+        &[
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            "(Landroid/content/Context;Ljava/lang/Class;)V",
+        ],
+    ),
+    (
+        "Landroid/content/Intent;",
+        &[
+            "()V",
+            "(Ljava/lang/String;)V",
+            "(Ljava/lang/String;Landroid/net/Uri;)V",
+            "(Landroid/content/Context;Ljava/lang/Class;)V",
+            "(Ljava/lang/String;Landroid/net/Uri;Landroid/content/Context;Ljava/lang/Class;)V",
+            "(Landroid/content/Intent;)V",
+        ],
+    ),
+    (
+        "Landroid/content/pm/Signature;",
+        &["([B)V", "(Ljava/lang/String;)V"],
+    ),
+    (
+        "Landroid/os/Bundle;",
+        &["()V", "(I)V", "(Landroid/os/Bundle;)V"],
+    ),
+    ("Landroid/util/SparseArray;", SPARSE_CTORS),
+    ("Landroid/util/SparseIntArray;", SPARSE_CTORS),
+    ("Landroid/util/SparseBooleanArray;", SPARSE_CTORS),
+    ("Landroid/util/DisplayMetrics;", &["()V"]),
+    (
+        "Landroid/util/Pair;",
+        &["(Ljava/lang/Object;Ljava/lang/Object;)V"],
+    ),
+];
+
+const REFERENCE_CTORS: &[&str] = &[
+    "(Ljava/lang/Object;)V",
+    "(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V",
+];
+const SPARSE_CTORS: &[&str] = &["()V", "(I)V"];

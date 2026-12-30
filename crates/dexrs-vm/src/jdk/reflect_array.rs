@@ -470,8 +470,7 @@ pub(crate) fn reflect_array_member(host: &mut dyn Host, m: &JdkMember, args: &[E
                 }
             };
             if let Some((kind, bits)) = boxed {
-                let bid = host.heap_mut().alloc(Obj::Boxed(kind, bits))?;
-                return Ok(Some(EvalValue::Ref(bid)));
+                return host.heap_mut().boxed(kind, bits).map(Some);
             }
             Ok(Some(EvalValue::Null))
         }

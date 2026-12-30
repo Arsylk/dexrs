@@ -103,7 +103,7 @@ Strictly isolated from `EvalMode::PureFold` (zero impact on automatic decompilat
 
 ## 8. Framework Classes in the Registry (`v0.10.0`)
 
-A framework class is one `class!` block in the module of its family, and nothing else: the block gives its superclass and interfaces, constructors, static and instance fields, and methods, and `ClassRegistry` derives the rest (§7). `registry/types.rs` holds one hierarchy row for each class that has no members there yet.
+A framework class is one `class!` block in the module of its family, and nothing else: the block gives its superclass and interfaces, constructors, static and instance fields, and methods, and `ClassRegistry` derives the rest (§7). `registry/types.rs` holds one hierarchy row for each class that has no members there yet. A class has exactly one definition.
 
 | Module | Classes |
 |---|---|
@@ -114,7 +114,7 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `collections`, `maps` | lists, deques, sets, `PriorityQueue`, maps, `Collections`, `Arrays`, with the JDK's iteration order, load factors and fail-fast iterators |
 | `concurrent`, `thread`, `timer` | executors, futures, latches, locks, atomics, `ThreadLocalRandom`, `Thread`, `HandlerThread`, `Looper`, `Handler`, `Message`, `Messenger`, `LockSupport`, `Timer`, `TimerTask` |
 | `accounts` | `Account`, `AccountManager` with a store that starts empty. The app may manage accounts of every type, as if it had the authenticator for each, but no authenticator runs: `blockingGetAuthToken` without a stored token gives `null`, `getAuthToken` is refused, `removeAccount` always succeeds. An `AccountManagerCallback` is refused |
-| `files`, `scanner` | `java.nio.file.Files`, the file calls of `android.system.Os` with `OsConstants`, `Scanner` over lines, whitespace and fixed delimiters |
+| `files`, `os`, `scanner` | `java.nio.file.Files`, `android.system.Os` with `OsConstants`, `Process`, `UserHandle`, `Binder`, `Scanner` over lines, whitespace and fixed delimiters |
 | `text`, `timezone`, `clock` | `Date`, `Instant` (its numbers, its text and its ISO date in UTC), `Clock` (without `offset` and `tick`), `ZoneId` (its id, no rules), `SimpleDateFormat` (formatting only), `TimeZone` |
 | `uri` | `android.net.Uri` and `Uri.Builder` with Android's encoding and parsing. A `Uri` is its text: `build()` refuses the few parts the text would read back differently, such as an empty query or a path that starts with `//` without an authority |
 | `net` | `URLEncoder.encode` and `URLDecoder.decode` with a charset name or the default UTF-8. The overloads with a `Charset` are not modelled |
@@ -126,9 +126,21 @@ A framework class is one `class!` block in the module of its family, and nothing
 | `sun_misc` | `sun.misc.Unsafe`: `allocateInstance`, field and array offsets, `int`, `long`, `boolean` and object access |
 | `throwable`, `lang`, `builtins`, `android` | exceptions, `Locale`, `Enum`, `RoundingMode`, `Currency`, `Collator`, `ThreadLocal`, `Character`, small classes, `File` and `DexPathList` factories |
 
+**Lookup order.** Calls, reflection and JNI find the members of these classes in the same way, whatever order the definitions come in:
+
+1. An app's own override, mocks, wires and hooks come before the registry, as for every framework call.
+2. An instance method is looked up on the class, then on its superclasses, then on their interfaces. An interface's method hides that of its superinterfaces. If unrelated interfaces declare the same method and no class does, there is no answer, and the call is refused.
+3. A static method is looked up on the class and its superclasses, never on interfaces.
+4. `getMethod` names no return type. Of methods that differ only in that, it gives the one with the most specific type.
+5. A constructor belongs to its own class. One the class does not declare is refused, also when a superclass has it or a JVM helper runs. An abstract class cannot be allocated, but an app's subclass may call its constructors.
+
+Building the registry rejects a class or member that is defined twice, a cycle in the hierarchy, and a class listed as an interface. `LEGACY_CTORS` in `registry/types.rs` lists the constructors whose models are still in `android_sandbox` and `android_packer_sdk`.
+
+**Identity of boxes.** In a session `valueOf`, autoboxing and reflection give one object for each value Android caches: -128 to 127 for `Integer`, `Long`, `Short` and `Byte`, 0 to 127 for `Character`, and both values of `Boolean`. `new Integer(5)` and every other box is an object of its own, so `==` has an answer. A box that came in as a value, such as an argument, a mock's result or one from the JVM helper, does not say which object it was: `==` with an equal box is refused. Exact folds have no such cache and refuse to compare boxes (`docs/DEOBF.md` §6.4).
+
 The annotations of an app's classes, fields, methods and constructors are read from the DEX file (`eval/annotations.rs`). An annotation object is an instance of its annotation type that answers each element from the file or its default; `getClass()` of one, a `Proxy` on a device, is refused.
 
-A lookup of a constructor, method or field on an app's class throws `NoSuchMethodException` or `NoSuchFieldException` when the class does not have it. If a public method may be a hidden one of a framework superclass, the lookup is in `missing_env` too. A framework class may have hidden constructors the class set does not list, so a lookup of one gives a handle, and running it decides; `getConstructors` and `getDeclaredConstructors` of a framework class are empty. `Class.getSuperclass()` answers from the DEX file, then the class set, then the registry. `Class.getInterfaces()` answers from the first two and refuses a class only the registry has, which does not tell interfaces from other supertypes. The interfaces of an app's class are in declared order; those of a framework class are sorted by simple name, as the SDK's `android.jar` lists them.
+A lookup of a constructor, method or field on an app's class throws `NoSuchMethodException` or `NoSuchFieldException` when the class does not have it. If a public method may be a hidden one of a framework superclass, the lookup is in `missing_env` too. A framework class may have hidden constructors the class set does not list. A lookup of one gives a handle if the registry declares it. If not, it is refused and in `missing_env` for a class of the registry, and with a JVM helper gives a handle for any other class, where running it decides. `getConstructors` and `getDeclaredConstructors` of a framework class are empty. `Class.getSuperclass()` answers from the DEX file, then the class set, then the registry. `Class.getInterfaces()` answers from the first two and refuses a class only the registry has, which does not tell interfaces from other supertypes. The interfaces of an app's class are in declared order; those of a framework class are sorted by simple name, as the SDK's `android.jar` lists them.
 
 Generic types (`eval/generics.rs`) come from the `Signature` annotations of the DEX files and the signatures of the class set, read with the parser of `dexrs-types`. `Field.getGenericType()`, the `getGeneric*` members of `Class`, `Method` and `Constructor` and `getTypeParameters()` give `ParameterizedType`, `GenericArrayType`, `WildcardType` and `TypeVariable` objects, and plain classes where there is no signature. They behave as Android's `libcore.reflect` classes, not the JDK's: a type without arguments of its own is its class, and an array in a signature is a `GenericArrayType` even for `String[]`. A class a signature names that is not there throws `TypeNotPresentException` when it is asked for, and is in `missing_env`. A malformed signature is refused, and so are the generic types of a framework method the program has no reference to.
 

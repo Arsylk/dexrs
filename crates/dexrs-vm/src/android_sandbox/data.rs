@@ -304,24 +304,14 @@ impl Evaluator<'_, '_> {
                     Ok(EvalValue::Null)
                 }
             }
-            JsonValue::Bool(b) => Ok(EvalValue::Ref(
-                self.heap
-                    .alloc(Obj::Boxed(BoxKind::Boolean, i64::from(*b)))?,
-            )),
+            JsonValue::Bool(b) => self.heap.boxed(BoxKind::Boolean, i64::from(*b)),
             JsonValue::Number(n) => {
                 if let Ok(i) = n.parse::<i32>() {
-                    Ok(EvalValue::Ref(
-                        self.heap.alloc(Obj::Boxed(BoxKind::Int, i64::from(i)))?,
-                    ))
+                    self.heap.boxed(BoxKind::Int, i64::from(i))
                 } else if let Ok(l) = n.parse::<i64>() {
-                    Ok(EvalValue::Ref(
-                        self.heap.alloc(Obj::Boxed(BoxKind::Long, l))?,
-                    ))
+                    self.heap.boxed(BoxKind::Long, l)
                 } else if let Ok(d) = n.parse::<f64>() {
-                    Ok(EvalValue::Ref(
-                        self.heap
-                            .alloc(Obj::Boxed(BoxKind::Double, d.to_bits() as i64))?,
-                    ))
+                    self.heap.boxed(BoxKind::Double, d.to_bits() as i64)
                 } else {
                     self.alloc_str(n)
                 }
@@ -1498,7 +1488,7 @@ impl Evaluator<'_, '_> {
                             _ => None,
                         };
                         let val_arg = match kind.zip(bits) {
-                            Some((k, n)) => EvalValue::Ref(self.heap.alloc(Obj::Boxed(k, n))?),
+                            Some((k, n)) => self.heap.boxed(k, n)?,
                             None => val_arg,
                         };
                         if let Some(AndroidObj::Bundle(map)) = self

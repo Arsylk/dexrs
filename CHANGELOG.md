@@ -104,6 +104,9 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 - `getApplicationContext()` of an `Activity` or `Service` gives the app, not the component itself.
 - `getClass()` of a `Class` works. R8 uses it as a null check.
 - `getClass()` of an object the JVM helper holds, such as a `BigDecimal` or `Cipher`, works. It is refused if the helper knows only an interface or abstract class of the object.
+- `==` of two boxes has Android's answer in `dexrs eval` and `dexrs unpack`: `Integer.valueOf` gives one object for each value from -128 to 127, and `new Integer` a new one. It was refused, which stopped Kotlin coroutines. The other box classes follow their own ranges.
+- `getMethod` of a framework class gives the method with the most specific return type, as Java does: `ReentrantReadWriteLock.readLock` returns a `ReadLock`, not a `Lock`.
+- A constructor dexrs does not model of a framework class it does is refused by name, in direct calls, reflection and JNI. With the JVM helper, reflection gave a `Constructor` for any parameter types, and `new` allocated abstract classes.
 - An array of direct buffers from native code reaches Java as buffers. `InMemoryDexClassLoader(ByteBuffer[], ...)` refused it.
 
 ## [0.11.1] - 2026-12-28

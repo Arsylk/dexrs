@@ -273,11 +273,9 @@ fn kind_of(m: &JdkMember) -> EvalResult<BoxKind> {
     BoxKind::of_class(m.class).ok_or(Refusal::new(Reason::Unmodelled, "box class"))
 }
 
-/// A new box.
+/// The box `valueOf` gives.
 fn new_box(host: &mut dyn Host, kind: BoxKind, bits: i64) -> R {
-    host.heap_mut()
-        .alloc(Obj::Boxed(kind, bits))
-        .map(|id| Some(EvalValue::Ref(id)))
+    host.heap_mut().boxed(kind, bits).map(Some)
 }
 
 /// The receiver's value as a box of the row's own kind.

@@ -635,7 +635,18 @@ impl<'a> Evaluator<'a, '_> {
         match (a, b) {
             (EvalValue::Ref(x), EvalValue::Ref(y)) if x == y => Ok(true),
             (EvalValue::Ref(x), EvalValue::Ref(y)) => {
-                if self.may_be_shared(*x) && self.may_be_shared(*y) {
+                let may_be_one = match (self.heap.get(*x), self.heap.get(*y)) {
+                    // The sandbox shares boxes as Android does. Only one that came in as a value
+                    // may stand for an equal other.
+                    (Some(Obj::Boxed(kind, bits)), Some(Obj::Boxed(kind2, bits2)))
+                        if self.heap.shares_boxes() =>
+                    {
+                        (kind, bits) == (kind2, bits2)
+                            && (self.heap.is_imported_box(*x) || self.heap.is_imported_box(*y))
+                    }
+                    _ => self.may_be_shared(*x) && self.may_be_shared(*y),
+                };
+                if may_be_one {
                     return refuse(Reason::Identity, "reference comparison");
                 }
                 Ok(false)
@@ -1514,7 +1525,10 @@ impl<'a> Evaluator<'a, '_> {
                 let id = self.heap.alloc(Obj::Uninit(class))?;
                 Ok(EvalValue::Ref(id))
             }
-            d if self.is_sandbox() && crate::android_sandbox::is_constructible_android_class(d) => {
+            d if self.is_sandbox()
+                && crate::android_sandbox::is_constructible_android_class(d)
+                && !self.is_abstract_or_interface_framework_class(d) =>
+            {
                 let class = self.class_name(ty);
                 self.heap.alloc(Obj::Uninit(class)).map(EvalValue::Ref)
             }

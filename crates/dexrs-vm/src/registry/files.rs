@@ -197,7 +197,13 @@ class! {
     static "readSymbolicLink" "(Ljava/nio/file/Path;)Ljava/nio/file/Path;" => files_read;
 }
 
-fn os_open(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[EvalValue]) -> Handled {
+pub(super) fn os_open(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    _: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
     ev.charge(1)?;
     let raw = ev.read_str_req(&arg(args, 0), "Os.open(null)")?;
     match open_path(ev, &raw, int(args, 1)?)? {
@@ -278,7 +284,7 @@ pub(super) fn open_path(
 }
 
 /// `Os.read` and `Os.write` of a `byte[]` range.
-fn os_transfer(
+pub(super) fn os_transfer(
     ev: &mut Evaluator<'_, '_>,
     _: &str,
     name: &str,
@@ -340,7 +346,13 @@ fn os_transfer(
     ret_int(moved as i32)
 }
 
-fn os_lseek(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[EvalValue]) -> Handled {
+pub(super) fn os_lseek(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    _: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
     ev.charge(1)?;
     let fd = ev.fd_of(&arg(args, 0))?;
     ev.fd_path(fd, "lseek")?;
@@ -366,7 +378,7 @@ fn os_lseek(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[EvalV
     Ok(Some(EvalValue::I64(to)))
 }
 
-fn os_stat(
+pub(super) fn os_stat(
     ev: &mut Evaluator<'_, '_>,
     _: &str,
     name: &str,
@@ -407,7 +419,13 @@ fn os_stat(
     .map(Some)
 }
 
-fn os_access(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[EvalValue]) -> Handled {
+pub(super) fn os_access(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    _: &str,
+    _: &str,
+    args: &[EvalValue],
+) -> Handled {
     ev.charge(1)?;
     let path = ev.read_str_req(&arg(args, 0), "Os.access(null)")?;
     let mode = int(args, 1)?;
@@ -422,7 +440,7 @@ fn os_access(ev: &mut Evaluator<'_, '_>, _: &str, _: &str, _: &str, args: &[Eval
     }
 }
 
-fn os_readlink(
+pub(super) fn os_readlink(
     ev: &mut Evaluator<'_, '_>,
     _: &str,
     _: &str,
@@ -438,7 +456,7 @@ fn os_readlink(
 }
 
 /// `Os.remove`, `mkdir`, `chmod` and `rename`.
-fn os_change(
+pub(super) fn os_change(
     ev: &mut Evaluator<'_, '_>,
     _: &str,
     name: &str,
@@ -490,21 +508,6 @@ fn os_change(
     ev.throw_errno(name, e)
 }
 
-class! {
-    /// The file calls of `android.system.Os`; the others are in `android_sandbox::context`.
-    OS = "Landroid/system/Os;" extends "Ljava/lang/Object;" implements [];
-    static "open" "(Ljava/lang/String;II)Ljava/io/FileDescriptor;" => os_open;
-    static "read" | "write" "(Ljava/io/FileDescriptor;[BII)I" => os_transfer;
-    static "lseek" "(Ljava/io/FileDescriptor;JI)J" => os_lseek;
-    static "stat" | "lstat" "(Ljava/lang/String;)Landroid/system/StructStat;" => os_stat;
-    static "fstat" "(Ljava/io/FileDescriptor;)Landroid/system/StructStat;" => os_stat;
-    static "access" "(Ljava/lang/String;I)Z" => os_access;
-    static "readlink" "(Ljava/lang/String;)Ljava/lang/String;" => os_readlink;
-    static "remove" "(Ljava/lang/String;)V" => os_change;
-    static "mkdir" | "chmod" "(Ljava/lang/String;I)V" => os_change;
-    static "rename" "(Ljava/lang/String;Ljava/lang/String;)V" => os_change;
-}
-
 /// The constants of `<fcntl.h>`, `<unistd.h>`, `<sys/stat.h>` and `<errno.h>` on arm64.
 const CONSTANTS: &[(&str, i32)] = &[
     ("O_ACCMODE", O_ACCMODE),
@@ -541,7 +544,12 @@ const CONSTANTS: &[(&str, i32)] = &[
     ("EROFS", 30),
 ];
 
-fn os_constant(ev: &mut Evaluator<'_, '_>, _: &str, name: &str, _: &str) -> EvalResult<EvalValue> {
+pub(super) fn os_constant(
+    ev: &mut Evaluator<'_, '_>,
+    _: &str,
+    name: &str,
+    _: &str,
+) -> EvalResult<EvalValue> {
     ev.charge(1)?;
     match CONSTANTS.iter().find(|(n, _)| *n == name) {
         Some((_, v)) => Ok(EvalValue::I32(*v)),
@@ -549,7 +557,7 @@ fn os_constant(ev: &mut Evaluator<'_, '_>, _: &str, name: &str, _: &str) -> Eval
     }
 }
 
-fn os_mode_test(
+pub(super) fn os_mode_test(
     ev: &mut Evaluator<'_, '_>,
     _: &str,
     name: &str,
@@ -565,42 +573,4 @@ fn os_mode_test(
     })
 }
 
-class! {
-    /// The file constants of `android.system.OsConstants`.
-    OS_CONSTANTS = "Landroid/system/OsConstants;" extends "Ljava/lang/Object;" implements [];
-    sget "O_ACCMODE" "I" => os_constant;
-    sget "O_RDONLY" "I" => os_constant;
-    sget "O_WRONLY" "I" => os_constant;
-    sget "O_RDWR" "I" => os_constant;
-    sget "O_CREAT" "I" => os_constant;
-    sget "O_EXCL" "I" => os_constant;
-    sget "O_TRUNC" "I" => os_constant;
-    sget "O_APPEND" "I" => os_constant;
-    sget "O_NONBLOCK" "I" => os_constant;
-    sget "O_NOFOLLOW" "I" => os_constant;
-    sget "O_CLOEXEC" "I" => os_constant;
-    sget "F_OK" "I" => os_constant;
-    sget "X_OK" "I" => os_constant;
-    sget "W_OK" "I" => os_constant;
-    sget "R_OK" "I" => os_constant;
-    sget "SEEK_SET" "I" => os_constant;
-    sget "SEEK_CUR" "I" => os_constant;
-    sget "SEEK_END" "I" => os_constant;
-    sget "S_IFMT" "I" => os_constant;
-    sget "S_IFDIR" "I" => os_constant;
-    sget "S_IFREG" "I" => os_constant;
-    sget "S_IFLNK" "I" => os_constant;
-    sget "S_IRWXU" "I" => os_constant;
-    sget "S_IRUSR" "I" => os_constant;
-    sget "S_IWUSR" "I" => os_constant;
-    sget "S_IXUSR" "I" => os_constant;
-    sget "ENOENT" "I" => os_constant;
-    sget "EACCES" "I" => os_constant;
-    sget "EEXIST" "I" => os_constant;
-    sget "ENOTDIR" "I" => os_constant;
-    sget "EISDIR" "I" => os_constant;
-    sget "EROFS" "I" => os_constant;
-    static "S_ISDIR" | "S_ISREG" | "S_ISLNK" "(I)Z" => os_mode_test;
-}
-
-pub static ALL_CLASSES: &[&ClassDef] = &[&FILES, &OS, &OS_CONSTANTS];
+pub static ALL_CLASSES: &[&ClassDef] = &[&FILES];

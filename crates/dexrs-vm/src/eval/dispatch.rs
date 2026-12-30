@@ -1608,7 +1608,7 @@ impl Evaluator<'_, '_> {
             (EvalValue::I64(x), BoxKind::Long | BoxKind::Double) => *x,
             _ => return refuse(Reason::Unmodelled, "Ldexrs/Vm; primitive return mismatch"),
         };
-        Ok(EvalValue::Ref(self.heap.alloc(Obj::Boxed(kind, bits))?))
+        self.heap.boxed(kind, bits)
     }
 
     /// Default silent stubs for `android.util.Log`, sandbox `System.out`/`System.err`
@@ -3598,6 +3598,15 @@ impl Evaluator<'_, '_> {
             self.note_mutated_args(args, full_args.get(1..).unwrap_or_default());
             res?;
             return Ok(self.export_for_jni(&new_obj, &class_desc));
+        }
+        if crate::registry::registry().get(&class_desc).is_some()
+            && self.is_abstract_or_interface_framework_class(&class_desc)
+        {
+            return self.throw_runtime(
+                "Ljava/lang/InstantiationError;",
+                None,
+                "InstantiationError",
+            );
         }
         if crate::android_sandbox::is_constructible_android_class(&class_desc) {
             if let Some(res) =

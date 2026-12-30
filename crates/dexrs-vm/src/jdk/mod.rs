@@ -1005,9 +1005,7 @@ pub(crate) fn boolean_constant_field(
         "FALSE" => 0,
         _ => return refuse(Reason::Unmodelled, "Boolean field"),
     };
-    host.heap_mut()
-        .alloc(Obj::Boxed(BoxKind::Boolean, bit))
-        .map(|id| Some(EvalValue::Ref(id)))
+    host.heap_mut().boxed(BoxKind::Boolean, bit).map(Some)
 }
 
 /// The primitive `TYPE` fields of the wrapper classes: `int.class` and friends.

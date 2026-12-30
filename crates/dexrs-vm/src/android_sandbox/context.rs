@@ -102,8 +102,10 @@ impl Evaluator<'_, '_> {
         desc: &str,
         args: &[EvalValue],
     ) -> Option<EvalResult<Option<EvalValue>>> {
-        if let Some(handler) = crate::registry::registry().static_method(class, name, desc) {
-            return Some(handler(self, class, name, desc, args));
+        if let Some((declaring, handler)) =
+            crate::registry::registry().static_method(class, name, desc)
+        {
+            return Some(handler(self, declaring, name, desc, args));
         }
         match (class, name, desc) {
             ("Landroid/graphics/Color;", "parseColor", "(Ljava/lang/String;)I") => {

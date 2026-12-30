@@ -132,6 +132,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -278,12 +279,26 @@ static MODULES: &[&[&ClassDef]] = &[
     uri::ALL_CLASSES,
 ];
 
+/// Where the members of one class are looked up, in order.
+#[derive(Default)]
+struct Lineage {
+    /// The class and its registered superclasses, nearest first.
+    classes: Vec<&'static ClassDef>,
+    /// The registered interfaces of those classes, each once, in the order the classes and
+    /// interfaces declare them.
+    interfaces: Vec<&'static ClassDef>,
+    /// Every supertype by name, the ones without a definition here included.
+    supertypes: HashSet<&'static str>,
+}
+
 /// Indexed, read-only registry built once from the modules' `ALL_CLASSES`.
 pub struct ClassRegistry {
     all: Vec<&'static ClassDef>,
     classes: HashMap<&'static str, &'static ClassDef>,
-    supertypes: HashMap<&'static str, HashSet<&'static str>>,
+    lineages: HashMap<&'static str, Lineage>,
     ctors: HashMap<(&'static str, &'static str), CtorFn>,
+    /// Constructors whose model is not a handler of the class's definition.
+    legacy_ctors: HashSet<(&'static str, &'static str)>,
     static_methods: HashMap<(&'static str, &'static str, &'static str), StaticMethodFn>,
     instance_methods: HashMap<(&'static str, &'static str, &'static str), InstanceMethodFn>,
     static_fields: HashMap<(&'static str, &'static str, &'static str), StaticFieldFn>,
@@ -298,12 +313,34 @@ pub fn registry() -> &'static ClassRegistry {
         let mut defs = MODULES.concat();
         defs.extend(nio::typed_classes());
         defs.extend(types::TYPES);
-        ClassRegistry::build(defs)
+        ClassRegistry::build(defs, types::LEGACY_CTORS)
+            .unwrap_or_else(|e| unreachable!("the class definitions of the registry: {e}"))
     })
 }
 
+/// Adds `key`, which nothing else may define.
+fn define<K: Copy + Eq + Hash + fmt::Debug, V>(
+    map: &mut HashMap<K, V>,
+    key: K,
+    value: V,
+) -> Result<(), String> {
+    match map.insert(key, value) {
+        Some(_) => Err(format!("{key:?} is defined twice")),
+        None => Ok(()),
+    }
+}
+
 impl ClassRegistry {
-    fn build(defs: Vec<&'static ClassDef>) -> Self {
+    /// Indexes `defs`, whose order has no effect on any lookup.
+    ///
+    /// # Errors
+    ///
+    /// Two definitions of one class or member, a cycle in the hierarchy, a class listed as an
+    /// interface, or a legacy constructor of a class that has none or its own handler.
+    fn build(
+        defs: Vec<&'static ClassDef>,
+        legacy: &[(&'static str, &'static [&'static str])],
+    ) -> Result<Self, String> {
         let mut classes = HashMap::with_capacity(defs.len());
         let mut ctors = HashMap::new();
         let mut static_methods = HashMap::new();
@@ -312,62 +349,96 @@ impl ClassRegistry {
         let mut instance_fields = HashMap::new();
 
         for &def in &defs {
-            classes.insert(def.desc, def);
+            define(&mut classes, def.desc, def)?;
             for c in def.ctors {
-                ctors.insert((def.desc, c.desc), c.handler);
+                define(&mut ctors, (def.desc, c.desc), c.handler)?;
             }
             for m in def.static_methods {
-                static_methods.insert((def.desc, m.name, m.desc), m.handler);
+                define(&mut static_methods, (def.desc, m.name, m.desc), m.handler)?;
             }
             for m in def.instance_methods {
-                instance_methods.insert((def.desc, m.name, m.desc), m.handler);
+                let key = (def.desc, m.name, m.desc);
+                if static_methods.contains_key(&key) {
+                    return Err(format!("{key:?} is static and not static"));
+                }
+                define(&mut instance_methods, key, m.handler)?;
             }
             for f in def.static_fields {
-                static_fields.insert((def.desc, f.name, f.ty), f.handler);
+                define(&mut static_fields, (def.desc, f.name, f.ty), f.handler)?;
             }
             for f in def.instance_fields {
-                instance_fields.insert((def.desc, f.name, f.ty), f.handler);
+                define(&mut instance_fields, (def.desc, f.name, f.ty), f.handler)?;
             }
         }
 
-        // Precompute transitive supertypes for O(1) subtype checks.
-        let mut supertypes: HashMap<&'static str, HashSet<&'static str>> =
-            HashMap::with_capacity(defs.len());
+        let mut legacy_ctors = HashSet::new();
+        for &(class, descs) in legacy {
+            if !classes.get(class).is_some_and(|d| d.constructible) {
+                return Err(format!("legacy constructors of {class}"));
+            }
+            for &desc in descs {
+                if ctors.contains_key(&(class, desc)) || !legacy_ctors.insert((class, desc)) {
+                    return Err(format!("{class}-><init>{desc} is defined twice"));
+                }
+            }
+        }
+
+        let mut lineages = HashMap::with_capacity(defs.len());
         for &def in &defs {
-            let mut set = HashSet::new();
-            let mut stack: Vec<&'static str> = Vec::new();
-            if let Some(sc) = def.superclass {
-                stack.push(sc);
-            }
-            for &iface in def.interfaces {
-                stack.push(iface);
-            }
-            while let Some(cur) = stack.pop() {
-                if !set.insert(cur) {
-                    continue;
-                }
-                if let Some(parent) = classes.get(cur) {
-                    if let Some(sc) = parent.superclass {
-                        stack.push(sc);
-                    }
-                    for &iface in parent.interfaces {
-                        stack.push(iface);
-                    }
-                }
-            }
-            supertypes.insert(def.desc, set);
+            lineages.insert(def.desc, Self::lineage_of(def, &classes)?);
         }
 
-        Self {
+        Ok(Self {
             all: defs,
             classes,
-            supertypes,
+            lineages,
             ctors,
+            legacy_ctors,
             static_methods,
             instance_methods,
             static_fields,
             instance_fields,
+        })
+    }
+
+    fn lineage_of(
+        def: &'static ClassDef,
+        classes: &HashMap<&'static str, &'static ClassDef>,
+    ) -> Result<Lineage, String> {
+        let mut out = Lineage::default();
+        let mut cur = Some(def);
+        while let Some(c) = cur {
+            out.classes.push(c);
+            cur = None;
+            if let Some(sup) = c.superclass {
+                if sup == def.desc || !out.supertypes.insert(sup) {
+                    return Err(format!("{} is in a superclass cycle", def.desc));
+                }
+                cur = classes.get(sup).copied();
+            }
         }
+        // Depth first, each interface before its superinterfaces.
+        let mut stack: Vec<&'static str> = Vec::new();
+        for c in &out.classes {
+            stack.extend(c.interfaces);
+        }
+        stack.reverse();
+        while let Some(name) = stack.pop() {
+            if name == def.desc {
+                return Err(format!("{name} is in an interface cycle"));
+            }
+            if !out.supertypes.insert(name) {
+                continue;
+            }
+            if let Some(&iface) = classes.get(name) {
+                if iface.superclass.is_some() {
+                    return Err(format!("{} implements class {name}", def.desc));
+                }
+                out.interfaces.push(iface);
+                stack.extend(iface.interfaces.iter().rev());
+            }
+        }
+        Ok(out)
     }
 
     /// All registered class definitions (for CLI introspection / coverage reports).
@@ -394,7 +465,7 @@ impl ClassRegistry {
     /// `Some(true/false)` when `sub` is a registered class; `None` if `sub` is not in the registry.
     #[must_use]
     pub fn is_subtype(&self, sub: &str, sup: &str) -> Option<bool> {
-        let set = self.supertypes.get(sub)?;
+        let set = &self.lineages.get(sub)?.supertypes;
         Some(sub == sup || sup == "Ljava/lang/Object;" || set.contains(sup))
     }
 
@@ -403,45 +474,99 @@ impl ClassRegistry {
         self.ctors.get(&(desc, proto)).copied()
     }
 
+    /// Whether a registered `class` itself declares constructor `proto`; `None` for a class that
+    /// is not in the registry. A superclass's constructor is not one of the class.
     #[must_use]
-    pub fn static_method(&self, class: &str, name: &str, desc: &str) -> Option<StaticMethodFn> {
-        self.static_methods.get(&(class, name, desc)).copied()
+    pub fn declares_ctor(&self, class: &str, proto: &str) -> Option<bool> {
+        self.classes.get(class)?;
+        Some(
+            self.ctors.contains_key(&(class, proto)) || self.legacy_ctors.contains(&(class, proto)),
+        )
     }
 
-    /// `class`, its registered superclasses, then its interfaces: where a member is looked up.
-    fn lineage<'a>(&'a self, class: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        let supers = std::iter::successors(Some(class), |c| self.superclass(c));
-        let interfaces = self.supertypes.get(class).into_iter().flatten().copied();
-        supers.chain(interfaces)
+    /// Static method `name` of `class` or its nearest superclass that declares it, with the
+    /// declaring class. Interfaces do not pass theirs on.
+    #[must_use]
+    pub fn static_method(
+        &self,
+        class: &str,
+        name: &str,
+        desc: &str,
+    ) -> Option<(&'static str, StaticMethodFn)> {
+        self.lineages.get(class)?.classes.iter().find_map(|c| {
+            let handler = self.static_methods.get(&(c.desc, name, desc))?;
+            Some((c.desc, *handler))
+        })
     }
 
-    /// Resolves an instance method on `class`, its superclasses and its interfaces.
+    /// The one interface of `line` that `declares` a member and has no subinterface there that
+    /// does too. `None` if no interface declares it, or if unrelated ones do.
+    fn most_specific(
+        &self,
+        line: &Lineage,
+        declares: impl Fn(&ClassDef) -> bool,
+    ) -> Option<&'static ClassDef> {
+        let found: Vec<_> = line
+            .interfaces
+            .iter()
+            .copied()
+            .filter(|i| declares(i))
+            .collect();
+        let mut specific = found.iter().copied().filter(|i| {
+            !found
+                .iter()
+                .any(|o| o.desc != i.desc && self.is_subtype(o.desc, i.desc) == Some(true))
+        });
+        specific.next().filter(|_| specific.next().is_none())
+    }
+
+    /// Resolves an instance method on `class`, its superclasses, then the most specific of their
+    /// interfaces.
     #[must_use]
     pub fn instance_method(&self, class: &str, name: &str, desc: &str) -> Option<InstanceMethodFn> {
-        self.lineage(class)
-            .find_map(|c| self.instance_methods.get(&(c, name, desc)).copied())
+        let line = self.lineages.get(class)?;
+        let on = |c: &ClassDef| self.instance_methods.get(&(c.desc, name, desc)).copied();
+        line.classes
+            .iter()
+            .find_map(|c| on(c))
+            .or_else(|| on(self.most_specific(line, |i| on(i).is_some())?))
     }
 
     /// The full descriptor and staticness of method `name` with parameters `params`
-    /// (`"(I)"`), looked up on `class` and its registered superclasses: what a reflective
-    /// lookup, which names no return type, needs.
+    /// (`"(I)"`): what a reflective lookup, which names no return type, needs. It searches in
+    /// the order of [`instance_method`](Self::instance_method) and
+    /// [`static_method`](Self::static_method). Of a class's methods that differ only in what
+    /// they return, it takes the one whose return type is a subtype of the others'.
     #[must_use]
     pub fn method_sig(&self, class: &str, name: &str, params: &str) -> Option<(String, bool)> {
-        let fits = |n: &str, d: &str| {
-            n == name
-                && d.strip_prefix(params)
-                    .is_some_and(|ret| !ret.is_empty() && params.ends_with(')'))
+        let line = self.lineages.get(class)?;
+        let ret = |desc: &'static str| {
+            let ret = desc.strip_prefix(params)?;
+            (params.ends_with(')') && !ret.is_empty()).then_some(ret)
         };
-        self.lineage(class)
-            .filter_map(|c| self.get(c))
-            .find_map(|def| {
-                let instance = def.instance_methods.iter().map(|m| (m.name, m.desc, false));
-                let statics = def.static_methods.iter().map(|m| (m.name, m.desc, true));
-                instance
-                    .chain(statics)
-                    .find(|(n, d, _)| fits(n, d))
-                    .map(|(_, d, is_static)| (d.to_owned(), is_static))
-            })
+        let instance = |c: &ClassDef| -> Vec<_> {
+            let all = c.instance_methods.iter().filter(|m| m.name == name);
+            all.filter_map(|m| Some((ret(m.desc)?, false))).collect()
+        };
+        let mut found = Vec::new();
+        for c in &line.classes {
+            found = instance(c);
+            let statics = c.static_methods.iter().filter(|m| m.name == name);
+            found.extend(statics.filter_map(|m| Some((ret(m.desc)?, true))));
+            if !found.is_empty() {
+                break;
+            }
+        }
+        if found.is_empty() {
+            found = instance(self.most_specific(line, |i| !instance(i).is_empty())?);
+        }
+        let below = |a: &str, b: &str| {
+            a == b || b == "Ljava/lang/Object;" || self.is_subtype(a, b) == Some(true)
+        };
+        let (ret, is_static) = found
+            .iter()
+            .find(|(a, _)| found.iter().all(|(b, _)| below(a, b)))?;
+        Some((format!("{params}{ret}"), *is_static))
     }
 
     #[must_use]
@@ -458,13 +583,140 @@ impl ClassRegistry {
 
     #[must_use]
     pub fn instance_field(&self, class: &str, name: &str, ty: &str) -> Option<InstanceFieldFn> {
-        let mut cur = Some(class);
-        while let Some(c) = cur {
-            if let Some(&h) = self.instance_fields.get(&(c, name, ty)) {
-                return Some(h);
-            }
-            cur = self.classes.get(c).and_then(|d| d.superclass);
+        let line = self.lineages.get(class)?;
+        line.classes
+            .iter()
+            .find_map(|c| self.instance_fields.get(&(c.desc, name, ty)).copied())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn never(
+        _: &mut Evaluator<'_, '_>,
+        _: ObjId,
+        _: &NativeHandle,
+        _: &str,
+        _: &str,
+        _: &[EvalValue],
+    ) -> EvalResult<Option<EvalValue>> {
+        Ok(None)
+    }
+
+    // The return type tells whose `m` a lookup gives.
+    class! {
+        TOP = "Lt/Top;" extends "" implements [];
+        fn "m" "()Ljava/lang/Object;" => never;
+    }
+    class! {
+        LEFT = "Lt/Left;" extends "" implements ["Lt/Top;"];
+        fn "m" "()Lt/Left;" => never;
+    }
+    class! { RIGHT = "Lt/Right;" extends "" implements ["Lt/Top;"]; }
+    class! {
+        OTHER = "Lt/Other;" extends "" implements [];
+        fn "m" "()Ljava/lang/Object;" => never;
+    }
+    class! { DIAMOND = "Lt/Diamond;" extends "Lt/Base;" implements ["Lt/Left;"]; }
+    class! {
+        BASE = "Lt/Base;" extends "Ljava/lang/Object;" implements ["Lt/Right;"];
+        new "()V" => |_, _, _, _| Ok(());
+    }
+    class! { CLASH = "Lt/Clash;" extends "Ljava/lang/Object;" implements ["Lt/Left;", "Lt/Other;"]; }
+    class! {
+        OWN = "Lt/Own;" extends "Ljava/lang/Object;" implements [];
+        fn "m" "()Lt/Own;" => never;
+        fn "m" "(I)Lt/Own;" => never;
+    }
+    class! { SUB = "Lt/Sub;" extends "Lt/Own;" implements ["Lt/Left;", "Lt/Other;"]; }
+
+    #[test]
+    fn lookups_do_not_depend_on_the_order_of_definitions() {
+        let mut defs: Vec<&'static ClassDef> = vec![
+            &TOP, &LEFT, &RIGHT, &OTHER, &DIAMOND, &BASE, &CLASH, &OWN, &SUB,
+        ];
+        for _ in 0..2 {
+            let r = ClassRegistry::build(defs.clone(), &[]).unwrap();
+            let sig = |class: &str, params: &str| r.method_sig(class, "m", params).map(|s| s.0);
+            // `Left` overrides the `m` that `Right` has from `Top`.
+            assert_eq!(sig("Lt/Diamond;", "()").unwrap(), "()Lt/Left;");
+            assert!(
+                r.instance_method("Lt/Diamond;", "m", "()Ljava/lang/Object;")
+                    .is_some()
+            );
+            // Neither of two unrelated interfaces is preferred.
+            assert_eq!(sig("Lt/Clash;", "()"), None);
+            assert!(
+                r.instance_method("Lt/Clash;", "m", "()Ljava/lang/Object;")
+                    .is_none()
+            );
+            // A superclass comes before every interface, with all its overloads.
+            assert_eq!(sig("Lt/Sub;", "()").unwrap(), "()Lt/Own;");
+            assert_eq!(sig("Lt/Sub;", "(I)").unwrap(), "(I)Lt/Own;");
+            assert_eq!(r.is_subtype("Lt/Diamond;", "Lt/Top;"), Some(true));
+            assert_eq!(r.declares_ctor("Lt/Base;", "()V"), Some(true));
+            assert_eq!(r.declares_ctor("Lt/Diamond;", "()V"), Some(false));
+            assert_eq!(r.declares_ctor("Lt/Unknown;", "()V"), None);
+            defs.reverse();
         }
-        None
+    }
+
+    #[test]
+    fn duplicates_and_cycles_are_rejected() {
+        class! {
+            TWICE = "Lt/Twice;" extends "Ljava/lang/Object;" implements [];
+            fn "m" | "m" "()V" => never;
+        }
+        class! { A = "Lt/A;" extends "Lt/B;" implements []; }
+        class! { B = "Lt/B;" extends "Lt/A;" implements []; }
+        class! { BELOW = "Lt/Below;" extends "Lt/A;" implements []; }
+        class! { I = "Lt/I;" extends "" implements ["Lt/J;"]; }
+        class! { J = "Lt/J;" extends "" implements ["Lt/I;"]; }
+        class! { WRONG = "Lt/Wrong;" extends "Ljava/lang/Object;" implements ["Lt/Own;"]; }
+        let bad: [&[&'static ClassDef]; 5] = [
+            &[&OWN, &OWN],
+            &[&TWICE],
+            &[&BELOW, &A, &B],
+            &[&I, &J],
+            &[&WRONG, &OWN],
+        ];
+        for defs in bad {
+            let mut defs = defs.to_vec();
+            assert!(ClassRegistry::build(defs.clone(), &[]).is_err());
+            defs.reverse();
+            assert!(ClassRegistry::build(defs, &[]).is_err());
+        }
+        // A legacy constructor of a class that has it already, or that nobody allocates.
+        assert!(ClassRegistry::build(vec![&BASE], &[("Lt/Base;", &["()V"])]).is_err());
+        assert!(ClassRegistry::build(vec![&OWN], &[("Lt/Own;", &["()V"])]).is_err());
+    }
+
+    /// Every member of the catalog is found from every class that has it, and every class code
+    /// may allocate has a constructor.
+    #[test]
+    fn the_catalog_has_no_ambiguous_member() {
+        let r = registry();
+        for def in r.all_classes() {
+            let line = &r.lineages[def.desc];
+            for c in line.classes.iter().chain(&line.interfaces) {
+                for m in c.instance_methods {
+                    let at = format!("{}->{}{}", def.desc, m.name, m.desc);
+                    assert!(
+                        r.instance_method(def.desc, m.name, m.desc).is_some(),
+                        "{at}"
+                    );
+                    let params = &m.desc[..=m.desc.rfind(')').unwrap()];
+                    assert!(r.method_sig(def.desc, m.name, params).is_some(), "{at}");
+                }
+            }
+            let mut ctors = r.ctors.keys().chain(&r.legacy_ctors);
+            assert!(
+                !def.constructible || ctors.any(|c| c.0 == def.desc),
+                "{}",
+                def.desc
+            );
+        }
     }
 }

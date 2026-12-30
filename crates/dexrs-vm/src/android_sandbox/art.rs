@@ -4,9 +4,9 @@
 use super::{
     AndroidObj, ArrData, BTreeSet, BoxKind, EvalArtifactKind, EvalResult, EvalValue, Evaluator,
     MAX_DEX_FILE_ENTRIES, MissingEnvKind, Obj, ObjId, Rc, Reason, Refusal,
-    classify_dynamic_payload, descriptor_to_binary_name, is_constructible_android_class,
-    is_context_class, is_known_sandbox_class, is_reference, jdk, jdk_member_is_static,
-    parse_dex_class_binary_names, refuse, sandbox_builtin_method_sig, vfs,
+    classify_dynamic_payload, descriptor_to_binary_name, is_context_class, is_known_sandbox_class,
+    is_reference, jdk, jdk_member_is_static, parse_dex_class_binary_names, refuse,
+    sandbox_builtin_method_sig, vfs,
 };
 use dexrs_plugin::limits::limits;
 
@@ -1562,7 +1562,11 @@ impl Evaluator<'_, '_> {
                 }
             }
         }
-        // 2. Check program's framework method declarations.
+        // 2. What a call to a class of the registry runs.
+        if let Some(sig) = crate::registry::registry().method_sig(class, name, &param_prefix) {
+            return Some(sig);
+        }
+        // 3. Check program's framework method declarations.
         if let Some(ty) = self.cx.program.symbols().lookup_type(class) {
             for fm in self.cx.program.framework_methods(ty, name) {
                 if fm.descriptor.starts_with(&param_prefix) {
@@ -1570,7 +1574,7 @@ impl Evaluator<'_, '_> {
                 }
             }
         }
-        // 3. Check embedded framework class set (walking superclasses).
+        // 4. Check embedded framework class set (walking superclasses).
         if let Some(fw) = self.cx.program.framework() {
             let mut cur = Some(class);
             for _ in 0..32 {
@@ -1587,7 +1591,7 @@ impl Evaluator<'_, '_> {
                 cur = sc.superclass();
             }
         }
-        // 4. Check pure-Rust JDK table.
+        // 5. Check pure-Rust JDK table.
         for row in jdk::MEMBERS {
             if !row.is_field()
                 && row.class == class
@@ -1600,34 +1604,58 @@ impl Evaluator<'_, '_> {
                 ));
             }
         }
-        // 5. Built-in sandbox Android/IO/malware-env method table.
+        // 6. Built-in sandbox Android/IO/malware-env method table.
         sandbox_builtin_method_sig(class, name, &param_prefix)
     }
 
-    /// Resolves a framework constructor descriptor `(<params>)V` for sandbox reflection.
+    /// Resolves a framework constructor descriptor `(<params>)V` for sandbox reflection: one that
+    /// is mocked, wired or declared by the class set, the registry or the JDK table. Only for a class
+    /// none of them defines does the helper decide when the constructor runs.
     pub(crate) fn resolve_sandbox_framework_ctor_sig(
-        &self,
+        &mut self,
         class: &str,
         params: &[&str],
     ) -> Option<String> {
         let desc = format!("({})V", params.concat());
-        if let Some(fw) = self.cx.program.framework() {
-            if let Some(sc) = fw.find(class) {
-                if sc
-                    .methods()
+        let listed = self.cx.program.framework().is_some_and(|fw| {
+            fw.find(class).is_some_and(|sc| {
+                sc.methods()
                     .any(|m| m.name() == "<init>" && m.descriptor() == desc)
-                {
-                    return Some(desc);
-                }
-            }
-        }
-        if is_constructible_android_class(class)
+            })
+        });
+        if listed
+            || self.replaces_ctor(class, Some(&desc))
             || jdk::lookup(class, "<init>", &desc).is_some()
-            || self.has_sandbox_session()
         {
             return Some(desc);
         }
-        None
+        match crate::registry::registry().declares_ctor(class, &desc) {
+            Some(true) => Some(desc),
+            Some(false) => {
+                self.record_missing_env(
+                    MissingEnvKind::Method,
+                    class,
+                    "<init>",
+                    &desc,
+                    "constructor not modelled",
+                );
+                None
+            }
+            None => (jdk::is_exception_class(class) || self.has_sandbox_session()).then_some(desc),
+        }
+    }
+
+    /// Whether the analyst mocked or wired constructor `desc` of `class`, or any of them.
+    pub(crate) fn replaces_ctor(&self, class: &str, desc: Option<&str>) -> bool {
+        let fits = |c: &str, name: &str, d: &str| {
+            c == class && name == "<init>" && desc.is_none_or(|want| want == d)
+        };
+        self.sandbox
+            .iter()
+            .flat_map(|sb| &sb.mocks)
+            .any(|m| fits(&m.member.class, &m.member.name, &m.member.descriptor))
+            || (self.policy.sandbox.method_wires.keys())
+                .any(|k| fits(&k.class, &k.name, &k.descriptor))
     }
 
     /// Resolves a framework field `(ty, is_static)` for sandbox reflection.
@@ -1784,9 +1812,7 @@ impl Evaluator<'_, '_> {
                     (EvalValue::I64(x), BoxKind::Long | BoxKind::Double) => *x,
                     _ => return refuse(Reason::Unmodelled, "field value"),
                 };
-                Ok(Some(EvalValue::Ref(
-                    self.heap.alloc(Obj::Boxed(kind, bits))?,
-                )))
+                self.heap.boxed(kind, bits).map(Some)
             }
             ("get", _)
             | ("getBoolean", "Z")

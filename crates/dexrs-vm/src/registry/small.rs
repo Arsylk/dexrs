@@ -234,7 +234,7 @@ fn property_number(
             } else {
                 BoxKind::Int
             };
-            Ok(Some(EvalValue::Ref(ev.heap.alloc(Obj::Boxed(kind, n))?)))
+            ev.heap.boxed(kind, n).map(Some)
         }
         None => Ok(Some(arg(args, 1))),
     }
@@ -845,8 +845,7 @@ impl Evaluator<'_, '_> {
         let map = self.java_new("Ljava/util/HashMap;", "()V", &[])?;
         for (key, value) in entries {
             let key = self.alloc_str(&key)?;
-            let mut boxed =
-                |kind, bits| self.heap.alloc(Obj::Boxed(kind, bits)).map(EvalValue::Ref);
+            let mut boxed = |kind, bits| self.heap.boxed(kind, bits);
             let value = match value {
                 PrefValue::Int(n) => boxed(BoxKind::Int, i64::from(n))?,
                 PrefValue::Long(n) => boxed(BoxKind::Long, n)?,
@@ -1068,8 +1067,7 @@ impl Evaluator<'_, '_> {
                 },
                 value => value,
             };
-            let mut boxed =
-                |kind, bits| self.heap.alloc(Obj::Boxed(kind, bits)).map(EvalValue::Ref);
+            let mut boxed = |kind, bits| self.heap.boxed(kind, bits);
             let value = match value {
                 Meta::Int(n) => boxed(BoxKind::Int, i64::from(n))?,
                 Meta::Float(bits) => boxed(BoxKind::Float, i64::from(bits))?,
