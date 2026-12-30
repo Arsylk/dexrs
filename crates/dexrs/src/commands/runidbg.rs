@@ -601,6 +601,37 @@ fn execute_parsed_jni_callback(
         return JniCallbackOutcome::Value(WireValue::Boolean(exists));
     }
 
+    if cb.kind == "GetSuperclass" {
+        return match vm.superclass_of(&cb.class_desc) {
+            Some(Some(sup)) => JniCallbackOutcome::Value(WireValue::Class(sup.into_boxed_str())),
+            Some(None) => JniCallbackOutcome::Value(WireValue::Null("Ljava/lang/Class;".into())),
+            None => JniCallbackOutcome::Error("unknown superclass".to_owned()),
+        };
+    }
+
+    if cb.kind == "IsAssignableFrom" {
+        let Some(WireValue::Class(sup)) = cb.decoded_args.first() else {
+            return JniCallbackOutcome::Error("missing target class".to_owned());
+        };
+        return match vm.is_assignable_from(&cb.class_desc, sup) {
+            Some(ok) => JniCallbackOutcome::Value(WireValue::Boolean(ok)),
+            None => JniCallbackOutcome::Error("unknown assignability".to_owned()),
+        };
+    }
+
+    if cb.kind == "IsInstanceOf" {
+        let Some(WireValue::Class(target)) = cb.decoded_args.first() else {
+            return JniCallbackOutcome::Error("missing target class".to_owned());
+        };
+        let Some(recv) = cb.this_wire.as_ref() else {
+            return JniCallbackOutcome::Value(WireValue::Boolean(true));
+        };
+        return match vm.is_instance_of(recv, target) {
+            Some(ok) => JniCallbackOutcome::Value(WireValue::Boolean(ok)),
+            None => JniCallbackOutcome::Error("unknown instanceof".to_owned()),
+        };
+    }
+
     if cb.kind == "NewObject" {
         return match vm.new_object(&cb.class_desc, &cb.sig, &cb.decoded_args) {
             Ok(val) => JniCallbackOutcome::Value(val),
@@ -1538,6 +1569,27 @@ impl RunidbgBridge {
     }
 
     fn encode_wire_value(&mut self, v: &WireValue) -> JsonValue {
+        // Unwrap `JniRef.array(obj_id, prim_array)` sentinels and attach `arr_id` directly on
+        // the array frame without routing through `bridge_id_of` / content hashing.
+        if let WireValue::Object { build, .. } = v {
+            if let [step] = build.as_slice() {
+                if &*step.member.class == "Ldexrs/JniRef;"
+                    && &*step.member.name == "array"
+                    && &*step.member.descriptor == "(ILjava/lang/Object;)Ljava/lang/Object;"
+                {
+                    if let [WireValue::Int(raw_id), inner] = step.args.as_slice() {
+                        let mut encoded = self.encode_wire_value(inner);
+                        if let JsonValue::Object(fields) = &mut encoded {
+                            fields.push((
+                                "arr_id".to_owned(),
+                                JsonValue::int(i64::from(*raw_id as u32)),
+                            ));
+                        }
+                        return encoded;
+                    }
+                }
+            }
+        }
         match v {
             WireValue::Null(ty) => JsonValue::object([
                 ("t", JsonValue::str("null")),
@@ -1785,6 +1837,36 @@ impl RunidbgBridge {
     }
 
     fn decode_wire_value(&self, val: &JsonValue, expected_ty: Option<&str>) -> Option<WireValue> {
+        let decoded = self.decode_wire_value_inner(val, expected_ty)?;
+        if let (WireValue::Array(arr), Some(arr_id)) = (
+            &decoded,
+            val.get("arr_id")
+                .and_then(JsonValue::as_u64)
+                .and_then(|n| u32::try_from(n).ok()),
+        ) {
+            if !matches!(arr, WireArray::Ref { .. }) {
+                let ty: Box<str> = Box::from(decoded.type_descriptor());
+                return Some(WireValue::Object {
+                    ty,
+                    build: vec![dexrs_plugin::BuildStep {
+                        member: dexrs_plugin::MemberRef::new(
+                            "Ldexrs/JniRef;",
+                            "array",
+                            "(ILjava/lang/Object;)Ljava/lang/Object;",
+                        ),
+                        args: vec![WireValue::Int(arr_id as i32), decoded],
+                    }],
+                });
+            }
+        }
+        Some(decoded)
+    }
+
+    fn decode_wire_value_inner(
+        &self,
+        val: &JsonValue,
+        expected_ty: Option<&str>,
+    ) -> Option<WireValue> {
         let tag = val.get("t")?.as_string()?;
         match tag.as_str() {
             "null" => {
@@ -2645,6 +2727,10 @@ impl JniBridgeHost for RunidbgHost {
 
 #[cfg(unix)]
 impl JniBridgeHost for RunidbgHost {
+    fn supports_bridged_memory(&self) -> bool {
+        true
+    }
+
     fn load_library(
         &self,
         name_or_path: &str,
@@ -2664,11 +2750,16 @@ impl JniBridgeHost for RunidbgHost {
         } else {
             vm.native_library_path(&lib_name).unwrap_or_default()
         };
-        let req = JsonValue::object([
+        let mut fields = vec![
             ("op", JsonValue::str("load")),
             ("lib", JsonValue::str(&lib_name)),
             ("path", JsonValue::str(&path)),
-        ]);
+        ];
+        let array_sync = self.bridge().drain_array_sync(vm);
+        if !array_sync.is_empty() {
+            fields.push(("arraySync", JsonValue::Array(array_sync)));
+        }
+        let req = JsonValue::object(fields);
         let resp = self.round_trip(&req, "load_result", vm);
         self.0.borrow_mut().finish_load(&lib_name, resp)
     }
@@ -2689,7 +2780,14 @@ impl JniBridgeHost for RunidbgHost {
         let req = {
             let mut bridge = self.0.borrow_mut();
             bridge.sync_vfs(vm)?;
-            bridge.encode_native_call(call)
+            let array_sync = bridge.drain_array_sync(vm);
+            let mut req = bridge.encode_native_call(call);
+            if !array_sync.is_empty() {
+                if let JsonValue::Object(fields) = &mut req {
+                    fields.push(("arraySync".to_owned(), JsonValue::Array(array_sync)));
+                }
+            }
+            req
         };
         let resp = self.round_trip(&req, "call_result", vm);
         self.0.borrow_mut().finish_native_call(call, resp)
@@ -2709,13 +2807,18 @@ impl JniBridgeHost for RunidbgHost {
         vm: &mut dyn JniVmView,
     ) -> Result<NativeStepOutcome, Refusal> {
         self.bridge().sync_vfs(vm)?;
-        let req = JsonValue::object([
+        let array_sync = self.bridge().drain_array_sync(vm);
+        let mut req_fields = vec![
             ("op", JsonValue::str("step_native")),
             (
                 "quantum",
                 JsonValue::int(i64::try_from(quantum_insns).unwrap_or(i64::MAX)),
             ),
-        ]);
+        ];
+        if !array_sync.is_empty() {
+            req_fields.push(("arraySync", JsonValue::Array(array_sync)));
+        }
+        let req = JsonValue::object(req_fields);
         let failure =
             |why| Refusal::new(Reason::Unmodelled, "runidbg worker step failed").with_message(why);
         let frame = self.round_trip(&req, "step_result", vm).map_err(failure)?;
@@ -2891,6 +2994,7 @@ impl RunidbgHost {
             if vm.vfs_rw_root().is_none() {
                 self.bridge().import_guest_vfs_exports(&frame, vm);
             }
+            self.bridge().apply_array_updates(&frame, vm);
             if op == expected_op {
                 // Capture runidbg's multiline scheduler dump before the normal
                 // native error summary reduces it to the first line.
@@ -2957,10 +3061,12 @@ impl RunidbgHost {
             })
             .collect();
         let (hidden, recreated) = bridge.whiteout_changes(whiteouts);
+        let array_sync = bridge.drain_array_sync(vm);
         if let JsonValue::Object(fields) = &mut reply {
             let strings = |v: Vec<String>| v.iter().map(|s| JsonValue::str(s)).collect();
             for (key, items) in [
                 ("mutatedArgs", mutated),
+                ("arraySync", array_sync),
                 ("whiteouts", strings(hidden)),
                 ("recreated", strings(recreated)),
             ] {
@@ -3125,6 +3231,36 @@ impl RunidbgBridge {
                 Refusal::new(Reason::Unmodelled, "runidbg native library load failed")
                     .with_message(self.last_diag_summary()),
             )
+        }
+    }
+
+    fn drain_array_sync(&mut self, vm: &mut dyn JniVmView) -> Vec<JsonValue> {
+        vm.take_dirty_bridged_arrays()
+            .into_iter()
+            .map(|(arr_id, value)| {
+                JsonValue::object([
+                    ("arrId", JsonValue::int(i64::from(arr_id))),
+                    ("value", self.encode_wire_value(&value)),
+                ])
+            })
+            .collect()
+    }
+
+    fn apply_array_updates(&self, frame: &JsonValue, vm: &mut dyn JniVmView) {
+        let Some(updates) = frame.get("arrayUpdates") else {
+            return;
+        };
+        for item in updates.items() {
+            let Some(arr_id) = item
+                .get("arrId")
+                .and_then(JsonValue::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+            else {
+                continue;
+            };
+            if let Some(w) = item.get("value").and_then(|v| self.decode_wire_value(v, None)) {
+                vm.apply_bridged_array_update(arr_id, &w);
+            }
         }
     }
 

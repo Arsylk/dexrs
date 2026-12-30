@@ -107,6 +107,8 @@ function installedLibraryPath(file) {
 const loadedModules = new Map();
 const bridgeIdToJniRef = new Map();
 const jniRefToBridgeId = new Map();
+const arrayObjIdToJniRef = new Map();
+const jniRefToArrayObjId = new Map();
 const handledJniSigs = new Set();
 const seenDexSigs = new Set();
 let nextDexDumpIdx = 0;
@@ -115,6 +117,8 @@ let nextJniBytesIdx = 0;
 function resetBridgeHandles() {
   bridgeIdToJniRef.clear();
   jniRefToBridgeId.clear();
+  arrayObjIdToJniRef.clear();
+  jniRefToArrayObjId.clear();
 }
 
 function readLe32(bytes, off) {
@@ -420,7 +424,11 @@ function writeBackArray(ref, before, after) {
   const image = wireArrayImage(after);
   if (image) {
     if (image.count === 0) return;
-    // Not `mem.alloc`: that moves the guest heap, and freeing it can free the block before it.
+    if (emu.jni.setArrayBytes) {
+      emu.jni.setArrayBytes(ref, image.elem, image.bytes);
+      return;
+    }
+    // Fallback for older bridge builds.
     const buf = emu.mem.allocScratch(image.bytes.length);
     emu.mem.writeBytes(buf, image.bytes);
     jniEnvCall(JNI_SET_ARRAY_REGION[image.elem], ref, 0, image.count, buf);
@@ -435,6 +443,39 @@ function writeBackArray(ref, before, after) {
     if (oldText === (item && item.t === "string" ? item.v : null)) continue;
     jniEnvCall(JNI_SET_OBJECT_ARRAY_ELEMENT, ref, i, decodeWireToJniValue(item, true));
   }
+}
+
+function inForkedChild() {
+  return Boolean(emu.threads.inForkedChild && emu.threads.inForkedChild());
+}
+
+function applyArraySync(list) {
+  if (!Array.isArray(list) || list.length === 0 || inForkedChild() || !emu.jni.setArrayBytes) return;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!item || item.arrId === undefined || !item.value) continue;
+    const ref = arrayObjIdToJniRef.get(item.arrId);
+    if (!ref || !emu.jni.describeObject(ref)) continue;
+    const img = wireArrayImage(item.value);
+    if (img && img.count > 0) emu.jni.setArrayBytes(ref, img.elem, img.bytes);
+  }
+}
+
+function collectArrayUpdates() {
+  if (inForkedChild() || !emu.jni.takeDirtyArrays) return [];
+  const dirty = emu.jni.takeDirtyArrays();
+  if (!Array.isArray(dirty) || dirty.length === 0) return [];
+  const out = [];
+  for (let i = 0; i < dirty.length; i++) {
+    const ref = dirty[i];
+    const arrId = jniRefToArrayObjId.get(ref);
+    if (arrId === undefined) continue;
+    const encoded = encodeJniArgToWire(ref, null);
+    if (encoded && encoded.t !== "null" && encoded.t !== "object") {
+      out.push({ arrId, value: encoded });
+    }
+  }
+  return out;
 }
 
 function applyPathChanges(hidden, recreated) {
@@ -553,35 +594,35 @@ function encodeJniArgToWire(val, paramSig) {
     }
     if ((desc && desc.kind === "boolean[]") || paramSig === "[Z") {
       const b = emu.jni.getBytes(ref);
-      if (b !== null) return encodeTypedArrayToWire("Z", b, () => ({ t: "booleans", v: Array.from(b, (x) => x !== 0) }));
+      if (b !== null) return attachArrId(ref, encodeTypedArrayToWire("Z", b, () => ({ t: "booleans", v: Array.from(b, (x) => x !== 0) })));
     }
     if ((desc && desc.kind === "byte[]") || paramSig === "[B") {
       const b = emu.jni.getBytes(ref);
-      if (b !== null) return encodeBytesToWire(b);
+      if (b !== null) return attachArrId(ref, encodeBytesToWire(b));
     }
     if ((desc && desc.kind === "short[]") || paramSig === "[S") {
       const shorts = emu.jni.getShorts(ref);
-      if (shorts !== null) return encodeTypedArrayToWire("S", shorts, () => ({ t: "shorts", v: Array.from(shorts) }));
+      if (shorts !== null) return attachArrId(ref, encodeTypedArrayToWire("S", shorts, () => ({ t: "shorts", v: Array.from(shorts) })));
     }
     if ((desc && desc.kind === "int[]") || paramSig === "[I") {
       const ints = emu.jni.getInts(ref);
-      if (ints !== null) return encodeTypedArrayToWire("I", ints, () => ({ t: "ints", v: Array.from(ints) }));
+      if (ints !== null) return attachArrId(ref, encodeTypedArrayToWire("I", ints, () => ({ t: "ints", v: Array.from(ints) })));
     }
     if ((desc && desc.kind === "char[]") || paramSig === "[C") {
       const chars = emu.jni.getChars(ref);
-      if (chars !== null) return encodeTypedArrayToWire("C", chars, () => ({ t: "chars", v: Array.from(chars) }));
+      if (chars !== null) return attachArrId(ref, encodeTypedArrayToWire("C", chars, () => ({ t: "chars", v: Array.from(chars) })));
     }
     if ((desc && desc.kind === "long[]") || paramSig === "[J") {
       const longs = emu.jni.getLongs(ref);
-      if (longs !== null) return encodeTypedArrayToWire("J", longs, () => ({ t: "longs", v: Array.from(longs, (x) => x.toString()) }));
+      if (longs !== null) return attachArrId(ref, encodeTypedArrayToWire("J", longs, () => ({ t: "longs", v: Array.from(longs, (x) => x.toString()) })));
     }
     if ((desc && desc.kind === "float[]") || paramSig === "[F") {
       const floats = emu.jni.getFloats(ref);
-      if (floats !== null) return encodeTypedArrayToWire("F", floats, () => ({ t: "floats", v: Array.from(floats, f32ToBits) }));
+      if (floats !== null) return attachArrId(ref, encodeTypedArrayToWire("F", floats, () => ({ t: "floats", v: Array.from(floats, f32ToBits) })));
     }
     if ((desc && desc.kind === "double[]") || paramSig === "[D") {
       const doubles = emu.jni.getDoubles(ref);
-      if (doubles !== null) return encodeTypedArrayToWire("D", doubles, () => ({ t: "doubles", v: Array.from(doubles, f64ToBitsStr) }));
+      if (doubles !== null) return attachArrId(ref, encodeTypedArrayToWire("D", doubles, () => ({ t: "doubles", v: Array.from(doubles, f64ToBitsStr) })));
     }
     if (paramSig === "[Ljava/lang/String;") {
       const arr = emu.jni.getStringArray(ref);
@@ -606,8 +647,41 @@ function encodeJniArgToWire(val, paramSig) {
   return { t: "null", ty: paramSig || "Ljava/lang/Object;" };
 }
 
+function attachArrId(ref, w) {
+  if (w && jniRefToArrayObjId.has(ref)) {
+    w.arr_id = jniRefToArrayObjId.get(ref);
+  }
+  return w;
+}
+
 function decodeWireToJniValue(w, forNativeArg) {
   if (!w || w.t === "void") return forNativeArg ? 0 : null;
+  if (w.arr_id !== undefined && w.arr_id !== null) {
+    const arrId = Number(w.arr_id);
+    if (!inForkedChild() && arrayObjIdToJniRef.has(arrId)) {
+      const known = arrayObjIdToJniRef.get(arrId);
+      if (emu.jni.describeObject(known)) {
+        const img = wireArrayImage(w);
+        if (img && img.count > 0 && emu.jni.setArrayBytes) {
+          emu.jni.setArrayBytes(known, img.elem, img.bytes);
+        }
+        return jniEnvCall(JNI_NEW_LOCAL_REF, known);
+      }
+      jniRefToArrayObjId.delete(known);
+      arrayObjIdToJniRef.delete(arrId);
+    }
+    const created = decodeWireToJniValueInner(w, forNativeArg);
+    const refKey = typeof created === "bigint" ? Number(created) : created;
+    if (refKey && !inForkedChild()) {
+      arrayObjIdToJniRef.set(arrId, refKey);
+      jniRefToArrayObjId.set(refKey, arrId);
+    }
+    return refKey;
+  }
+  return decodeWireToJniValueInner(w, forNativeArg);
+}
+
+function decodeWireToJniValueInner(w, forNativeArg) {
   switch (w.t) {
     case "null":
       return forNativeArg ? 0 : null;
@@ -735,35 +809,35 @@ function decodeNativeReturn(retVal, retSig, d0BitsStr) {
   }
   if (retSig === "[Z" || (desc && desc.kind === "boolean[]")) {
     const b = emu.jni.getBytes(key);
-    return b === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("Z", b, () => ({ t: "booleans", v: Array.from(b, (x) => x !== 0) }));
+    return b === null ? { t: "null", ty: retSig } : attachArrId(key, encodeTypedArrayToWire("Z", b, () => ({ t: "booleans", v: Array.from(b, (x) => x !== 0) })));
   }
   if (retSig === "[B" || (desc && desc.kind === "byte[]")) {
     const b = emu.jni.getBytes(key);
-    return b === null ? { t: "null", ty: retSig } : encodeBytesToWire(b);
+    return b === null ? { t: "null", ty: retSig } : attachArrId(key, encodeBytesToWire(b));
   }
   if (retSig === "[S" || (desc && desc.kind === "short[]")) {
     const shorts = emu.jni.getShorts(key);
-    return shorts === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("S", shorts, () => ({ t: "shorts", v: Array.from(shorts) }));
+    return shorts === null ? { t: "null", ty: retSig } : attachArrId(key, encodeTypedArrayToWire("S", shorts, () => ({ t: "shorts", v: Array.from(shorts) })));
   }
   if (retSig === "[I" || (desc && desc.kind === "int[]")) {
     const ints = emu.jni.getInts(key);
-    return ints === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("I", ints, () => ({ t: "ints", v: Array.from(ints) }));
+    return ints === null ? { t: "null", ty: retSig } : attachArrId(key, encodeTypedArrayToWire("I", ints, () => ({ t: "ints", v: Array.from(ints) })));
   }
   if (retSig === "[C" || (desc && desc.kind === "char[]")) {
     const chars = emu.jni.getChars(key);
-    return chars === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("C", chars, () => ({ t: "chars", v: Array.from(chars) }));
+    return chars === null ? { t: "null", ty: retSig } : attachArrId(key, encodeTypedArrayToWire("C", chars, () => ({ t: "chars", v: Array.from(chars) })));
   }
   if (retSig === "[J" || (desc && desc.kind === "long[]")) {
     const longs = emu.jni.getLongs(key);
-    return longs === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("J", longs, () => ({ t: "longs", v: Array.from(longs, (x) => x.toString()) }));
+    return longs === null ? { t: "null", ty: retSig } : attachArrId(key, encodeTypedArrayToWire("J", longs, () => ({ t: "longs", v: Array.from(longs, (x) => x.toString()) })));
   }
   if (retSig === "[F" || (desc && desc.kind === "float[]")) {
     const floats = emu.jni.getFloats(key);
-    return floats === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("F", floats, () => ({ t: "floats", v: Array.from(floats, f32ToBits) }));
+    return floats === null ? { t: "null", ty: retSig } : attachArrId(key, encodeTypedArrayToWire("F", floats, () => ({ t: "floats", v: Array.from(floats, f32ToBits) })));
   }
   if (retSig === "[D" || (desc && desc.kind === "double[]")) {
     const doubles = emu.jni.getDoubles(key);
-    return doubles === null ? { t: "null", ty: retSig } : encodeTypedArrayToWire("D", doubles, () => ({ t: "doubles", v: Array.from(doubles, f64ToBitsStr) }));
+    return doubles === null ? { t: "null", ty: retSig } : attachArrId(key, encodeTypedArrayToWire("D", doubles, () => ({ t: "doubles", v: Array.from(doubles, f64ToBitsStr) })));
   }
   if (retSig === "[Ljava/lang/String;") {
     const arr = emu.jni.getStringArray(key);
@@ -926,6 +1000,7 @@ emu.jni.onUnhandled((info) => {
     sig: info.sig,
     isStatic: Boolean(info.isStatic),
     args: wireArgs,
+    arrayUpdates: collectArrayUpdates(),
   });
 
   let reply;
@@ -944,6 +1019,7 @@ emu.jni.onUnhandled((info) => {
   }
   if (reply) {
     applyPathChanges(reply.whiteouts, reply.recreated);
+    applyArraySync(reply.arraySync);
     for (const m of reply.mutatedArgs || []) {
       writeBackArray(rawArgs[m.index], wireArgs[m.index], m.value);
     }
@@ -1338,11 +1414,13 @@ function handleHostOp(msg) {
 
   if (msg.op === "load") {
     try {
+      applyArraySync(msg.arraySync);
       if (loadedModules.has(msg.lib)) {
         sendResp({
           op: "load_result",
           ok: true,
           already_loaded: true,
+          arrayUpdates: collectArrayUpdates(),
           registeredNatives: collectRegisteredNativesPayload(),
         });
       } else {
@@ -1356,6 +1434,7 @@ function handleHostOp(msg) {
           op: "load_result",
           ok: true,
           jni_version: ver,
+          arrayUpdates: collectArrayUpdates(),
           registeredNatives: collectRegisteredNativesPayload(),
         });
       }
@@ -1364,6 +1443,7 @@ function handleHostOp(msg) {
         op: "load_result",
         ok: false,
         error: String(e),
+        arrayUpdates: collectArrayUpdates(),
         registeredNatives: collectRegisteredNativesPayload(),
       });
     }
@@ -1372,6 +1452,7 @@ function handleHostOp(msg) {
 
   if (msg.op === "call_native") {
     try {
+      applyArraySync(msg.arraySync);
       const parsedSig = parseMethodSig(msg.sig || "()V");
       const allArgs = Array.isArray(msg.args) ? msg.args : [];
       const argOffset = !msg.is_static && allArgs.length > 0 ? 1 : 0;
@@ -1495,6 +1576,8 @@ function handleHostOp(msg) {
       const mutatedArgs = [];
       for (let i = 0; i < trackedArrays.length; i++) {
         const tr = trackedArrays[i];
+        const w = paramWireArgs[tr.argIndex - argOffset];
+        if (w && w.arr_id !== undefined && !inForkedChild() && emu.jni.takeDirtyArrays) continue;
         const after = snapshotArray(tr.ref, tr.sig);
         if (after && typedArrayChanged(tr.before, after)) {
           mutatedArgs.push({
@@ -1510,6 +1593,7 @@ function handleHostOp(msg) {
         ok: true,
         value: decoded,
         mutatedArgs,
+        arrayUpdates: collectArrayUpdates(),
         exception: nativeExc,
         vfsExports: flushVfsExports(),
         registeredNatives: collectRegisteredNativesPayload(),
@@ -1519,6 +1603,7 @@ function handleHostOp(msg) {
         op: "call_result",
         ok: false,
         error: String(e),
+        arrayUpdates: collectArrayUpdates(),
         vfsExports: flushVfsExports(),
         registeredNatives: collectRegisteredNativesPayload(),
       });
@@ -1539,6 +1624,7 @@ function handleHostOp(msg) {
 
   if (msg.op === "step_native") {
     try {
+      applyArraySync(msg.arraySync);
       const step = emu.threads.step(msg.quantum);
       // Timers are in the native monotonic epoch. Convert before rounding so
       // host-side realtime offsets and sub-millisecond deadlines are preserved.
@@ -1548,9 +1634,15 @@ function handleHostOp(msg) {
         const wall = t.realtimeNs + BigInt(step.earliestDeadlineNs) - t.unixNs;
         deadlineMs = Number((wall + NS_PER_MS - 1n) / NS_PER_MS);
       }
-      sendResp({ op: "step_result", ...step, deadlineMs, vfsExports: flushVfsExports() });
+      sendResp({
+        op: "step_result",
+        ...step,
+        deadlineMs,
+        arrayUpdates: collectArrayUpdates(),
+        vfsExports: flushVfsExports(),
+      });
     } catch (e) {
-      sendResp({ op: "step_result", error: String(e) });
+      sendResp({ op: "step_result", error: String(e), arrayUpdates: collectArrayUpdates() });
     }
     return true;
   }

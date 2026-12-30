@@ -20407,3 +20407,177 @@ fn wave0_three_way_array_merge_and_external_direct_has_array_false() {
     })
     .expect("smali test ran");
 }
+
+#[test]
+fn wave1_hierarchy_hooks_and_bridged_array_identity_sync() {
+    struct Wave1Bridge;
+
+    impl JniBridgeHost for Wave1Bridge {
+        fn supports_bridged_memory(&self) -> bool {
+            true
+        }
+
+        fn load_library(
+            &self,
+            _: &str,
+            _: bool,
+            _: &mut dyn JniVmView,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn call_native(
+            &self,
+            call: &NativeCall,
+            vm: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            assert_eq!(call.name, "inspect");
+            let obj = &call.args[0];
+            let arr = &call.args[1];
+
+            // Hierarchy delegation
+            assert_eq!(
+                vm.superclass_of("Ltest/Sub;"),
+                Some(Some("Ltest/Base;".to_owned()))
+            );
+            assert_eq!(vm.superclass_of("Ljava/lang/Object;"), Some(None));
+            assert_eq!(
+                vm.is_assignable_from("Ltest/Sub;", "Ltest/Base;"),
+                Some(true)
+            );
+            assert_eq!(
+                vm.is_assignable_from("Ltest/Sub;", "Ltest/Iface;"),
+                Some(true)
+            );
+            assert_eq!(
+                vm.is_assignable_from("Ltest/Base;", "Ltest/Sub;"),
+                Some(false)
+            );
+            assert_eq!(
+                vm.is_assignable_from("[Ljava/lang/String;", "[Ljava/lang/Object;"),
+                Some(true)
+            );
+            assert_eq!(vm.is_instance_of(obj, "Ltest/Base;"), Some(true));
+            assert_eq!(vm.is_instance_of(obj, "Ltest/Iface;"), Some(true));
+            assert_eq!(vm.is_instance_of(obj, "Ljava/lang/String;"), Some(false));
+
+            // Bridged array arrives wrapped in JniRef.array(obj_id, [B)
+            let arr_id = match arr {
+                WireValue::Object { build, .. } => {
+                    let [step] = build.as_slice() else {
+                        panic!("expected single JniRef.array step: {arr:?}");
+                    };
+                    assert_eq!(&*step.member.class, "Ldexrs/JniRef;");
+                    assert_eq!(&*step.member.name, "array");
+                    assert_eq!(&*step.member.descriptor, "(ILjava/lang/Object;)Ljava/lang/Object;");
+                    match step.args.as_slice() {
+                        [WireValue::Int(id), WireValue::Array(WireArray::Byte(b))] => {
+                            assert_eq!(b, &[1, 2, 3]);
+                            *id as u32
+                        }
+                        other => panic!("unexpected JniRef.array args: {other:?}"),
+                    }
+                }
+                other => panic!("expected JniRef.array wrapper: {other:?}"),
+            };
+
+            // Initially no dirty arrays.
+            assert!(vm.take_dirty_bridged_arrays().is_empty());
+
+            // Java mutates index 1 -> shows up in take_dirty_bridged_arrays().
+            vm.call_method("Ltest/W1;", "mutate", "()V", true, &[])?;
+            let dirty = vm.take_dirty_bridged_arrays();
+            assert_eq!(dirty.len(), 1);
+            assert_eq!(dirty[0].0, arr_id);
+            assert_eq!(dirty[0].1, WireValue::Array(WireArray::Byte(vec![1, 0x55, 3])));
+            assert!(vm.take_dirty_bridged_arrays().is_empty());
+
+            // Native updates index 2 in place without re-marking dirty.
+            vm.apply_bridged_array_update(
+                arr_id,
+                &WireValue::Array(WireArray::Byte(vec![1, 0x55, 0x77])),
+            );
+            assert!(vm.take_dirty_bridged_arrays().is_empty());
+            Ok(None)
+        }
+    }
+
+    let base_smali = r#"
+.class public Ltest/Base;
+.super Ljava/lang/Object;
+"#;
+    let iface_smali = r#"
+.class public interface abstract Ltest/Iface;
+.super Ljava/lang/Object;
+"#;
+    let sub_smali = r#"
+.class public Ltest/Sub;
+.super Ltest/Base;
+.implements Ltest/Iface;
+.method public constructor <init>()V
+    .registers 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    return-void
+.end method
+"#;
+    let w1_smali = r#"
+.class public Ltest/W1;
+.super Ljava/lang/Object;
+.field private static arr:[B
+
+.method public static native inspect(Ljava/lang/Object;[B)V
+.end method
+
+.method public static mutate()V
+    .registers 3
+    sget-object v0, Ltest/W1;->arr:[B
+    const/4 v1, 0x1
+    const/16 v2, 0x55
+    aput-byte v2, v0, v1
+    return-void
+.end method
+
+.method public static run()[B
+    .registers 4
+    new-instance v0, Ltest/Sub;
+    invoke-direct {v0}, Ltest/Sub;-><init>()V
+    const/4 v1, 0x3
+    new-array v1, v1, [B
+    const/4 v2, 0x0
+    const/4 v3, 0x1
+    aput-byte v3, v1, v2
+    const/4 v2, 0x1
+    const/4 v3, 0x2
+    aput-byte v3, v1, v2
+    const/4 v2, 0x2
+    const/4 v3, 0x3
+    aput-byte v3, v1, v2
+    sput-object v1, Ltest/W1;->arr:[B
+    invoke-static {v0, v1}, Ltest/W1;->inspect(Ljava/lang/Object;[B)V
+    return-object v1
+.end method
+"#;
+    with_smali(
+        &[
+            ("Base.smali", base_smali),
+            ("Iface.smali", iface_smali),
+            ("Sub.smali", sub_smali),
+            ("W1.smali", w1_smali),
+        ],
+        |p| {
+            let lift = lift_fn(p);
+            let bridge = Wave1Bridge;
+            let mut sess =
+                SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+                    .with_jni_bridge(&bridge);
+            let m_run = find_method(p, "Ltest/W1;", "run", "()[B");
+            let rep = sess.call(&base_req(m_run, vec![]));
+            assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+            assert_eq!(
+                rep.response.value,
+                Some(WireValue::Array(WireArray::Byte(vec![1, 0x55, 0x77])))
+            );
+        },
+    )
+    .expect("smali test ran");
+}

@@ -817,6 +817,10 @@ pub struct Heap {
     box_cache: BTreeMap<(BoxKind, i64), ObjId>,
     /// Boxes that came in as values, which do not tell whether `valueOf` shares them.
     imported_boxes: BTreeSet<ObjId>,
+    /// Arrays exported across the JNI bridge whose mutations must be pushed on the next crossing.
+    watched_arrays: BTreeSet<ObjId>,
+    /// Subset of `watched_arrays` mutated via [`array_mut`](Self::array_mut) since last drain.
+    dirty_watched_arrays: BTreeSet<ObjId>,
 }
 
 /// The most array elements and string code units one evaluation's heap holds (a bound on
@@ -860,7 +864,38 @@ impl Heap {
             shares_boxes: false,
             box_cache: BTreeMap::new(),
             imported_boxes: BTreeSet::new(),
+            watched_arrays: BTreeSet::new(),
+            dirty_watched_arrays: BTreeSet::new(),
         }
+    }
+
+    /// Marks `id` as watched for bridge/region synchronization (no-op overhead when none exist).
+    pub fn watch_array(&mut self, id: ObjId) {
+        self.watched_arrays.insert(id);
+    }
+
+    /// Drains watched array IDs mutated since the last drain, in deterministic `ObjId` order.
+    pub fn take_dirty_watched_arrays(&mut self) -> BTreeSet<ObjId> {
+        std::mem::take(&mut self.dirty_watched_arrays)
+    }
+
+    /// Whether `id` is currently watched.
+    #[must_use]
+    pub fn is_watched_array(&self, id: ObjId) -> bool {
+        !self.watched_arrays.is_empty() && self.watched_arrays.contains(&id)
+    }
+
+    /// Marks `id` dirty if it is watched (used by writes that bypass `array_mut`).
+    pub fn mark_watched_array_dirty(&mut self, id: ObjId) {
+        if !self.watched_arrays.is_empty() && self.watched_arrays.contains(&id) {
+            self.dirty_watched_arrays.insert(id);
+        }
+    }
+
+    /// Clears all watched/dirty array tracking (e.g. on `reloadStage2()`).
+    pub fn clear_watched_arrays(&mut self) {
+        self.watched_arrays.clear();
+        self.dirty_watched_arrays.clear();
     }
 
     /// From now on [`boxed`](Self::boxed) gives the boxes `valueOf` shares on Android, one object
@@ -919,6 +954,8 @@ impl Heap {
         self.elements = 0;
         self.written.clear();
         self.exception_meta.clear();
+        self.watched_arrays.clear();
+        self.dirty_watched_arrays.clear();
     }
 
     /// Attaches exception metadata (`message`, `message_known`, `cause`, captured `stack`) to an
@@ -1144,6 +1181,9 @@ impl Heap {
                 Some(Obj::Array(a)) if a.origin.writable() => {
                     if let Origin::Arg { slot, .. } = a.origin {
                         self.written.insert(slot);
+                    }
+                    if !self.watched_arrays.is_empty() && self.watched_arrays.contains(id) {
+                        self.dirty_watched_arrays.insert(*id);
                     }
                     Ok(a)
                 }

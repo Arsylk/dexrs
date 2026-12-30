@@ -2678,7 +2678,9 @@ fn wire_return_compatible(target_ret: &str, repl_ret: &str) -> bool {
 /// Normalizes a `Ldexrs/Vm;` class descriptor: descriptors already shaped `L...;` are used as-is;
 /// dotted or slash-separated class names (`vdc.xf.ml.Vo`) are converted to `Lvdc/xf/ml/Vo;`.
 fn normalize_class_desc(raw: &str) -> String {
-    if raw.starts_with('L') && raw.ends_with(';') && raw.len() >= 3 {
+    if raw.starts_with('[') {
+        raw.replace('.', "/")
+    } else if raw.starts_with('L') && raw.ends_with(';') && raw.len() >= 3 {
         raw.to_owned()
     } else {
         let internal = raw.replace('.', "/");
@@ -2918,13 +2920,37 @@ impl Host for Evaluator<'_, '_> {
 const JNI_REF_CLASS: &str = "Ldexrs/JniRef;";
 const JNI_REF_METHOD: &str = "ref";
 const JNI_REF_DESC: &str = "(I)Ljava/lang/Object;";
+const JNI_ARRAY_METHOD: &str = "array";
+const JNI_ARRAY_DESC: &str = "(ILjava/lang/Object;)Ljava/lang/Object;";
 const JNI_DIRECT_BUF_METHOD: &str = "directBuffer";
 const JNI_DIRECT_BUF_DESC: &str = "([B)Ljava/nio/ByteBuffer;";
+
+/// Unwraps a `JniRef.array(obj_id, prim_array)` sentinel back to `(obj_id, inner_array)`.
+fn unwrap_jni_array(w: &WireValue) -> Option<(u32, &WireValue)> {
+    let WireValue::Object { build, .. } = w else {
+        return None;
+    };
+    let [step] = build.as_slice() else {
+        return None;
+    };
+    if &*step.member.class == JNI_REF_CLASS
+        && &*step.member.name == JNI_ARRAY_METHOD
+        && &*step.member.descriptor == JNI_ARRAY_DESC
+    {
+        if let [WireValue::Int(raw_id), inner] = step.args.as_slice() {
+            return Some((*raw_id as u32, inner));
+        }
+    }
+    None
+}
 
 /// Fuel cost for marshaling a value across the JNI bridge: bulk `byte[]` transfers (such as
 /// in-memory DEXes, assets, or decrypted blobs) charge 1 fuel per 256 bytes so multi-MiB payloads
 /// succeed under default fuel budgets while still scaling linearly with size.
 fn jni_wire_fuel(w: &WireValue) -> u64 {
+    if let Some((_, inner)) = unwrap_jni_array(w) {
+        return jni_wire_fuel(inner);
+    }
     match w {
         WireValue::Array(dexrs_plugin::WireArray::Byte(xs)) => (xs.len() as u64).div_ceil(256),
         _ => wire_units(w) as u64,
@@ -2932,7 +2958,7 @@ fn jni_wire_fuel(w: &WireValue) -> u64 {
 }
 
 /// Whether `w` is, or holds, a value only [`Evaluator::import_from_jni`] can import: a reference
-/// to a live object or a direct buffer.
+/// to a live object, a bridged primitive array, or a direct buffer.
 fn is_jni_ref_wire(w: &WireValue) -> bool {
     match w {
         WireValue::Object { build, .. } => matches!(
@@ -2942,6 +2968,7 @@ fn is_jni_ref_wire(w: &WireValue) -> bool {
                     && matches!(
                         (&*step.member.name, &*step.member.descriptor),
                         (JNI_REF_METHOD, JNI_REF_DESC)
+                            | (JNI_ARRAY_METHOD, JNI_ARRAY_DESC)
                             | (JNI_DIRECT_BUF_METHOD, JNI_DIRECT_BUF_DESC)
                     )
         ),
@@ -2980,6 +3007,7 @@ impl Evaluator<'_, '_> {
                     .map_or("Ljava/lang/Object;", |s| &**s)
             };
             let w = self.export_for_jni(val, desc);
+            self.watch_jni_arrays(&w);
             units = units.saturating_add(jni_wire_fuel(&w));
             wire_args.push(w);
         }
@@ -3058,6 +3086,8 @@ impl Evaluator<'_, '_> {
             }
         }
         use dexrs_plugin::WireArray as W;
+        let updated = unwrap_jni_array(updated).map_or(updated, |(_, inner)| inner);
+        let sent = sent.map(|s| unwrap_jni_array(s).map_or(s, |(_, inner)| inner));
         let (Some(Obj::Array(arr)), WireValue::Array(updated)) = (self.heap.get_mut(id), updated)
         else {
             return;
@@ -3140,6 +3170,9 @@ impl Evaluator<'_, '_> {
     /// compare by value.
     fn note_mutated_args(&mut self, wires: &[WireValue], vals: &[EvalValue]) {
         fn compares_by_value(w: &WireValue) -> bool {
+            if unwrap_jni_array(w).is_some() {
+                return true;
+            }
             match w {
                 WireValue::Array(dexrs_plugin::WireArray::Ref { ty, .. }) => {
                     &**ty == "[Ljava/lang/String;"
@@ -3160,12 +3193,45 @@ impl Evaluator<'_, '_> {
             .collect();
     }
 
+    fn watch_jni_arrays(&mut self, w: &WireValue) {
+        if let Some((arr_id, _)) = unwrap_jni_array(w) {
+            self.heap.watch_array(ObjId(arr_id));
+            return;
+        }
+        if let WireValue::Array(dexrs_plugin::WireArray::Ref { items, .. }) = w {
+            for item in items {
+                self.watch_jni_arrays(item);
+            }
+        }
+    }
+
     pub(crate) fn export_for_jni(&self, val: &EvalValue, desc: &str) -> WireValue {
         self.export_for_jni_depth(val, desc, 0)
     }
 
     fn export_for_jni_depth(&self, val: &EvalValue, desc: &str, depth: usize) -> WireValue {
         if let Some(w) = self.heap.export(val, desc) {
+            if self
+                .jni_bridge
+                .is_some_and(|b| b.supports_bridged_memory())
+            {
+                if let (EvalValue::Ref(id), WireValue::Array(arr)) = (val, &w) {
+                    if !matches!(arr, dexrs_plugin::WireArray::Ref { .. }) {
+                        let ty: Box<str> = Box::from(w.type_descriptor());
+                        return WireValue::Object {
+                            ty,
+                            build: vec![BuildStep {
+                                member: MemberRef::new(
+                                    JNI_REF_CLASS,
+                                    JNI_ARRAY_METHOD,
+                                    JNI_ARRAY_DESC,
+                                ),
+                                args: vec![WireValue::Int(id.0 as i32), w],
+                            }],
+                        };
+                    }
+                }
+            }
             return w;
         }
         if let EvalValue::Ref(id) = val {
@@ -3234,6 +3300,21 @@ impl Evaluator<'_, '_> {
                             return Ok(EvalValue::Ref(id));
                         }
                         return refuse(Reason::Unmodelled, "dangling JNI object reference");
+                    }
+                }
+                if &*step.member.class == JNI_REF_CLASS
+                    && &*step.member.name == JNI_ARRAY_METHOD
+                    && &*step.member.descriptor == JNI_ARRAY_DESC
+                {
+                    if let [WireValue::Int(raw_id), inner] = step.args.as_slice() {
+                        let id = ObjId(*raw_id as u32);
+                        if matches!(self.heap.get(id), Some(Obj::Array(_))) {
+                            self.charge(1u64.saturating_add(jni_wire_fuel(inner)))?;
+                            self.heap.watch_array(id);
+                            self.write_back_array(id, None, inner);
+                            return Ok(EvalValue::Ref(id));
+                        }
+                        return refuse(Reason::Unmodelled, "dangling JNI array reference");
                     }
                 }
                 if &*step.member.class == JNI_REF_CLASS
@@ -3901,6 +3982,9 @@ impl JniVmView for Evaluator<'_, '_> {
         self.reflect_depth += 1;
         let out = self.jni_call_method_inner(class, name, descriptor, is_static, args);
         self.reflect_depth -= 1;
+        if let Ok(Some(w)) = &out {
+            self.watch_jni_arrays(w);
+        }
         self.capture_jni_exception(&out);
         self.pending_exception = saved_exc;
         out
@@ -3916,6 +4000,9 @@ impl JniVmView for Evaluator<'_, '_> {
     ) -> Result<WireValue, Refusal> {
         let saved_exc = self.pending_exception.take();
         let out = self.jni_get_field_inner(class, name, descriptor, is_static, receiver);
+        if let Ok(w) = &out {
+            self.watch_jni_arrays(w);
+        }
         self.capture_jni_exception(&out);
         self.pending_exception = saved_exc;
         out
@@ -4057,6 +4144,84 @@ impl JniVmView for Evaluator<'_, '_> {
             }
         }
         out
+    }
+
+    fn superclass_of(&self, class: &str) -> Option<Option<String>> {
+        let desc = normalize_class_desc(class);
+        match Evaluator::superclass_of(self, &desc) {
+            Ok(EvalValue::Class(sup)) => Some(Some(sup.to_string())),
+            Ok(EvalValue::Null) => Some(None),
+            _ => None,
+        }
+    }
+
+    fn is_assignable_from(&self, sub: &str, sup: &str) -> Option<bool> {
+        let sub_desc = normalize_class_desc(sub);
+        let sup_desc = normalize_class_desc(sup);
+        if sub_desc == sup_desc || sup_desc == "Ljava/lang/Object;" {
+            return Some(true);
+        }
+        if sub_desc.starts_with('[') {
+            return self.array_subtype(&sub_desc, &sup_desc).ok();
+        }
+        self.subtype(&sub_desc, &sup_desc).ok()
+    }
+
+    fn is_instance_of(&self, obj: &WireValue, target_class: &str) -> Option<bool> {
+        let target = normalize_class_desc(target_class);
+        if matches!(obj, WireValue::Null(_)) || target == "Ljava/lang/Object;" {
+            return Some(true);
+        }
+        if let WireValue::Object { build, .. } = obj {
+            if let [step] = build.as_slice() {
+                if &*step.member.class == JNI_REF_CLASS
+                    && &*step.member.name == JNI_REF_METHOD
+                    && &*step.member.descriptor == JNI_REF_DESC
+                {
+                    if let [WireValue::Int(raw_id)] = step.args.as_slice() {
+                        return self.instance_of(&EvalValue::Ref(ObjId(*raw_id as u32)), &target).ok();
+                    }
+                }
+            }
+        }
+        if let Some((_, inner)) = unwrap_jni_array(obj) {
+            return self.array_subtype(&inner.type_descriptor(), &target).ok();
+        }
+        match obj {
+            WireValue::Class(_) => self.jdk_instance_of("Ljava/lang/Class;", &target).ok(),
+            WireValue::String(_) => self.jdk_instance_of("Ljava/lang/String;", &target).ok(),
+            WireValue::Array(_) => self.array_subtype(&obj.type_descriptor(), &target).ok(),
+            _ => self.subtype(&obj.type_descriptor(), &target).ok(),
+        }
+    }
+
+    fn take_dirty_bridged_arrays(&mut self) -> Vec<(u32, WireValue)> {
+        let dirty = self.heap.take_dirty_watched_arrays();
+        if dirty.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(dirty.len());
+        for id in dirty {
+            if let Some(Obj::Array(arr)) = self.heap.get(id) {
+                if matches!(arr.data, ArrData::L(_)) {
+                    continue;
+                }
+                let ty = arr.ty.to_string();
+                if let Some(w) = self.heap.export(&EvalValue::Ref(id), &ty) {
+                    out.push((id.0, w));
+                }
+            }
+        }
+        out
+    }
+
+    fn apply_bridged_array_update(&mut self, obj_id: u32, updated: &WireValue) {
+        let id = ObjId(obj_id);
+        let updated = unwrap_jni_array(updated).map_or(updated, |(_, inner)| inner);
+        if matches!(self.heap.get(id), Some(Obj::Array(_))) {
+            let _ = self.charge(jni_wire_fuel(updated));
+            self.write_back_array(id, None, updated);
+        }
     }
 }
 

@@ -595,6 +595,30 @@ pub trait JniVmView {
     /// worker `tid` while servicing a `jni_callback` (or `None` to restore the active Java
     /// thread).
     fn set_native_caller_tid(&mut self, _tid: Option<u32>) {}
+
+    /// Answers `JNIEnv->GetSuperclass` from the VM's class hierarchy.
+    /// `None` = unknown (caller falls back); `Some(None)` = no superclass; `Some(Some(desc))`.
+    fn superclass_of(&self, _class: &str) -> Option<Option<String>> {
+        None
+    }
+
+    /// Answers `JNIEnv->IsAssignableFrom(sub, sup)` from the VM's class hierarchy.
+    fn is_assignable_from(&self, _sub: &str, _sup: &str) -> Option<bool> {
+        None
+    }
+
+    /// Answers `JNIEnv->IsInstanceOf(obj, target_class)` from the VM's class hierarchy.
+    fn is_instance_of(&self, _obj: &WireValue, _target_class: &str) -> Option<bool> {
+        None
+    }
+
+    /// Drains watched primitive arrays mutated by Java since the last native crossing.
+    fn take_dirty_bridged_arrays(&mut self) -> Vec<(u32, WireValue)> {
+        Vec::new()
+    }
+
+    /// Applies an updated primitive array payload sent from native code to VM `ObjId`.
+    fn apply_bridged_array_update(&mut self, _obj_id: u32, _updated: &WireValue) {}
 }
 
 /// Outcome of stepping background native worker threads across [`JniBridgeHost::step_native_quantum`].
@@ -662,6 +686,12 @@ pub trait JniBridgeHost {
         call: &NativeCall,
         vm: &mut dyn JniVmView,
     ) -> Result<Option<WireValue>, Refusal>;
+
+    /// Whether this bridge understands identity-tagged primitive arrays (`JniRef.array`) and
+    /// shared direct-buffer regions (`JniRef.regionRef`) in exported `WireValue`s.
+    fn supports_bridged_memory(&self) -> bool {
+        false
+    }
 
     /// Extended native call returning out-parameter array mutations and pending JNI exceptions.
     fn call_native_ex(
