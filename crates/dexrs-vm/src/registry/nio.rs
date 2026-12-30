@@ -268,11 +268,19 @@ impl Evaluator<'_, '_> {
 
     /// Returns `(backing_array, full_array_len, byte_off, byte_len, read_only)` if `id` is a
     /// direct `Buffer` backed by a byte array (including slices, duplicates, and typed views).
-    pub(crate) fn direct_buffer_info(&self, id: ObjId) -> Option<(ObjId, usize, usize, usize, bool)> {
+    pub(crate) fn direct_buffer_info(
+        &self,
+        id: ObjId,
+    ) -> Option<(ObjId, usize, usize, usize, bool)> {
         let h = self.native_handle(id)?;
         let (mem, off, len, read_only) = with::<Buffer, _>(&h, |b| {
             if b.direct && b.bytes {
-                Some((b.mem.clone(), b.off, b.cap.saturating_mul(b.stride()), b.read_only))
+                Some((
+                    b.mem.clone(),
+                    b.off,
+                    b.cap.saturating_mul(b.stride()),
+                    b.read_only,
+                ))
             } else {
                 None
             }
@@ -648,7 +656,9 @@ fn query(
         "isEmpty" => ret_bool(b.remaining() == 0),
         "isReadOnly" => ret_bool(b.read_only),
         "isDirect" => ret_bool(b.direct),
-        "hasArray" => ret_bool(!b.read_only && b.has_backing_array && (!b.bytes || b.elem == Elem::B)),
+        "hasArray" => {
+            ret_bool(!b.read_only && b.has_backing_array && (!b.bytes || b.elem == Elem::B))
+        }
         "order" => ev.byte_order_singleton(b.little).map(Some),
         "arrayOffset" | "array" => {
             if !b.has_backing_array || (b.bytes && b.elem != Elem::B) {

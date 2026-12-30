@@ -350,7 +350,7 @@ pub(crate) struct SandboxState<'a> {
     pub saved_objects: BTreeMap<String, ObjId>,
     /// Deterministic M:1 cooperative Java thread scheduler.
     pub sched: crate::sched::JavaScheduler,
-    /// Session-scoped shared direct-buffer regions (empty in PureFold and non-bridged runs).
+    /// Session-scoped shared direct-buffer regions (empty in `PureFold` and non-bridged runs).
     pub regions: crate::region::RegionTable,
 }
 

@@ -388,10 +388,10 @@ fn waits_for_gdb(req_fifo: &Path) -> bool {
 
 #[cfg(unix)]
 fn read_slab_exact(path: &Path, off: u64, count: usize) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::fs::FileExt as _;
     if count == 0 {
         return Ok(Vec::new());
     }
-    use std::os::unix::fs::FileExt as _;
     let file = std::fs::OpenOptions::new().read(true).open(path)?;
     let mut buf = vec![0u8; count];
     file.read_exact_at(&mut buf, off)?;
@@ -400,14 +400,15 @@ fn read_slab_exact(path: &Path, off: u64, count: usize) -> std::io::Result<Vec<u
 
 #[cfg(unix)]
 fn write_slab_exact(path: &Path, off: u64, slice: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
     if slice.is_empty() {
         return Ok(());
     }
-    use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
     let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(path)?;
     file.write_all_at(slice, off)?;
@@ -934,6 +935,7 @@ impl RunidbgBridge {
                 .read(true)
                 .write(true)
                 .create(true)
+                .truncate(false)
                 .mode(0o600)
                 .open(&slab_path)
                 .map_err(|e| format!("failed to create runidbg transfer.slab: {e}"))?;
@@ -3540,7 +3542,10 @@ impl RunidbgBridge {
             else {
                 continue;
             };
-            if let Some(w) = item.get("value").and_then(|v| self.decode_wire_value(v, None)) {
+            if let Some(w) = item
+                .get("value")
+                .and_then(|v| self.decode_wire_value(v, None))
+            {
                 vm.apply_bridged_array_update(arr_id, &w);
             }
         }
@@ -3982,37 +3987,37 @@ fn decode_prim_array_bytes(elem: &str, bytes: &[u8]) -> Option<WireArray> {
         "C" if bytes.len() % 2 == 0 => Some(WireArray::Char(
             bytes
                 .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .filter_map(|c| <[u8; 2]>::try_from(c).ok().map(u16::from_le_bytes))
                 .collect(),
         )),
         "S" if bytes.len() % 2 == 0 => Some(WireArray::Short(
             bytes
                 .chunks_exact(2)
-                .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                .filter_map(|c| <[u8; 2]>::try_from(c).ok().map(i16::from_le_bytes))
                 .collect(),
         )),
         "I" if bytes.len() % 4 == 0 => Some(WireArray::Int(
             bytes
                 .chunks_exact(4)
-                .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .filter_map(|c| <[u8; 4]>::try_from(c).ok().map(i32::from_le_bytes))
                 .collect(),
         )),
         "F" if bytes.len() % 4 == 0 => Some(WireArray::Float(
             bytes
                 .chunks_exact(4)
-                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .filter_map(|c| <[u8; 4]>::try_from(c).ok().map(u32::from_le_bytes))
                 .collect(),
         )),
         "J" if bytes.len() % 8 == 0 => Some(WireArray::Long(
             bytes
                 .chunks_exact(8)
-                .map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+                .filter_map(|c| <[u8; 8]>::try_from(c).ok().map(i64::from_le_bytes))
                 .collect(),
         )),
         "D" if bytes.len() % 8 == 0 => Some(WireArray::Double(
             bytes
                 .chunks_exact(8)
-                .map(|c| u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+                .filter_map(|c| <[u8; 8]>::try_from(c).ok().map(u64::from_le_bytes))
                 .collect(),
         )),
         _ => None,
@@ -5981,7 +5986,10 @@ mod tests {
         let large_ints = WireValue::Array(WireArray::Int(vec![0x1234_5678; 1_000_000]));
         let large_ints_json = bridge.encode_wire_value(&large_ints);
         assert_eq!(
-            large_ints_json.get("t").and_then(JsonValue::as_string).as_deref(),
+            large_ints_json
+                .get("t")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
             Some("array_host")
         );
         assert_eq!(
@@ -6051,7 +6059,10 @@ mod tests {
         };
         let encoded_ref = bridge.encode_wire_value(&rref);
         assert_eq!(
-            encoded_ref.get("t").and_then(JsonValue::as_string).as_deref(),
+            encoded_ref
+                .get("t")
+                .and_then(JsonValue::as_string)
+                .as_deref(),
             Some("region_ref")
         );
         assert_eq!(

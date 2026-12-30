@@ -195,7 +195,13 @@ impl Evaluator<'_, '_> {
                         continue;
                     }
                     entry.vfs_synced_generation = entry.generation;
-                    out.push((id, entry.backing_array, path.clone(), *file_offset, entry.len));
+                    out.push((
+                        id,
+                        entry.backing_array,
+                        path.clone(),
+                        *file_offset,
+                        entry.len,
+                    ));
                 }
             }
             out
@@ -203,7 +209,9 @@ impl Evaluator<'_, '_> {
         for (_id, backing_array, path, file_offset, len) in pending {
             let bytes = match self.heap.get(backing_array) {
                 Some(crate::value::Obj::Array(arr)) => match &arr.data {
-                    ArrData::B(v) => v[..len.min(v.len())]
+                    ArrData::B(v) => v
+                        .get(..len.min(v.len()))
+                        .unwrap_or_default()
                         .iter()
                         .map(|&b| b as u8)
                         .collect::<Vec<u8>>(),
@@ -257,7 +265,11 @@ impl Evaluator<'_, '_> {
                 ArrData::B(v) => {
                     let s = start.min(v.len());
                     let e = end.min(v.len());
-                    v[s..e].iter().map(|&b| b as u8).collect::<Vec<u8>>()
+                    v.get(s..e)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|&b| b as u8)
+                        .collect::<Vec<u8>>()
                 }
                 _ => return Ok(()),
             },
@@ -300,11 +312,13 @@ impl Evaluator<'_, '_> {
                 if let ArrData::B(dst) = &mut arr.data {
                     let n = bytes.len().min(dst.len());
                     let mut changed = false;
-                    for (d, &s) in dst[..n].iter_mut().zip(&bytes[..n]) {
-                        let s_i8 = s as i8;
-                        if *d != s_i8 {
-                            *d = s_i8;
-                            changed = true;
+                    if let (Some(dst_slice), Some(src_slice)) = (dst.get_mut(..n), bytes.get(..n)) {
+                        for (d, &s) in dst_slice.iter_mut().zip(src_slice) {
+                            let s_i8 = s as i8;
+                            if *d != s_i8 {
+                                *d = s_i8;
+                                changed = true;
+                            }
                         }
                     }
                     if changed {
@@ -331,11 +345,13 @@ impl Evaluator<'_, '_> {
 
     fn channel_path(&self, owner: ObjId) -> Option<String> {
         match self.android_obj_by_id(owner) {
-            Some(AndroidObj::RandomAccessFile {
-                path, fixed: None, ..
-            })
-            | Some(AndroidObj::FileInputStream { path, .. })
-            | Some(AndroidObj::FileOutputStream { path, .. }) => Some(path.clone()),
+            Some(
+                AndroidObj::RandomAccessFile {
+                    path, fixed: None, ..
+                }
+                | AndroidObj::FileInputStream { path, .. }
+                | AndroidObj::FileOutputStream { path, .. },
+            ) => Some(path.clone()),
             _ => None,
         }
     }
@@ -908,13 +924,15 @@ impl Evaluator<'_, '_> {
             }
             "PRIVATE" | "READ_WRITE" => {
                 let writable_path = match self.android_obj_by_id(owner) {
-                    Some(AndroidObj::RandomAccessFile {
-                        path,
-                        fixed: None,
-                        writable: true,
-                        ..
-                    })
-                    | Some(AndroidObj::FileOutputStream { path, .. }) => Some(path.clone()),
+                    Some(
+                        AndroidObj::RandomAccessFile {
+                            path,
+                            fixed: None,
+                            writable: true,
+                            ..
+                        }
+                        | AndroidObj::FileOutputStream { path, .. },
+                    ) => Some(path.clone()),
                     Some(AndroidObj::RandomAccessFile { fixed: Some(_), .. }) => {
                         return refuse(
                             Reason::Unmodelled,
@@ -924,7 +942,8 @@ impl Evaluator<'_, '_> {
                     _ => None,
                 };
                 let Some(path) = writable_path else {
-                    return self.throw_java("Ljava/nio/channels/NonWritableChannelException;", None);
+                    return self
+                        .throw_java("Ljava/nio/channels/NonWritableChannelException;", None);
                 };
                 self.flush_mapped_files_for_path(Some(&path));
                 if n > 0 {

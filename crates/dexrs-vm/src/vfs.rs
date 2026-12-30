@@ -562,6 +562,7 @@ impl SandboxVfs {
                 .read(true)
                 .write(true)
                 .create(true)
+                .truncate(false)
                 .open(&hp)
                 .and_then(|mut f| {
                     f.seek(SeekFrom::Start(offset as u64))?;
@@ -602,7 +603,9 @@ impl SandboxVfs {
             buf.resize(end, 0);
         }
         if !data.is_empty() {
-            buf[offset..end].copy_from_slice(data);
+            if let Some(dst) = buf.get_mut(offset..end) {
+                dst.copy_from_slice(data);
+            }
         }
         self.files.insert(norm, Rc::from(buf));
         self.total_bytes = new_total;

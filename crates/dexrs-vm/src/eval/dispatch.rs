@@ -3251,7 +3251,7 @@ impl Evaluator<'_, '_> {
     fn export_for_jni_depth(&mut self, val: &EvalValue, desc: &str, depth: usize) -> WireValue {
         let bridged = self
             .jni_bridge
-            .is_some_and(|b| b.supports_bridged_memory());
+            .is_some_and(crate::policy::JniBridgeHost::supports_bridged_memory);
         if bridged {
             if let EvalValue::Ref(id) = val {
                 if let Some((arr_id, full_len, byte_off, byte_len, view_ro)) =
@@ -3318,11 +3318,7 @@ impl Evaluator<'_, '_> {
                     if let ArrData::L(items) = &arr.data {
                         if items.len() <= 4_096 {
                             arr.ty.strip_prefix('[').map(|component| {
-                                (
-                                    arr.ty.clone(),
-                                    component.to_owned(),
-                                    items.clone(),
-                                )
+                                (arr.ty.clone(), component.to_owned(), items.clone())
                             })
                         } else {
                             None
@@ -3411,8 +3407,7 @@ impl Evaluator<'_, '_> {
                     && &*step.member.name == JNI_REGION_REF_METHOD
                     && &*step.member.descriptor == JNI_REGION_REF_DESC
                 {
-                    if let Some((region_id, off, len, epoch, read_only)) =
-                        unwrap_jni_region_ref(w)
+                    if let Some((region_id, off, len, epoch, read_only)) = unwrap_jni_region_ref(w)
                     {
                         let current_epoch = self
                             .sandbox
@@ -4287,7 +4282,9 @@ impl JniVmView for Evaluator<'_, '_> {
                     && &*step.member.descriptor == JNI_REF_DESC
                 {
                     if let [WireValue::Int(raw_id)] = step.args.as_slice() {
-                        return self.instance_of(&EvalValue::Ref(ObjId(*raw_id as u32)), &target).ok();
+                        return self
+                            .instance_of(&EvalValue::Ref(ObjId(*raw_id as u32)), &target)
+                            .ok();
                     }
                 }
             }
@@ -4364,7 +4361,14 @@ impl JniVmView for Evaluator<'_, '_> {
             entry.dirty_ranges.clear();
             entry.bound_on_native = true;
             entry.synced_generation = entry.generation;
-            pending.push((id, entry.backing_array, entry.len, entry.read_only, is_new, ranges));
+            pending.push((
+                id,
+                entry.backing_array,
+                entry.len,
+                entry.read_only,
+                is_new,
+                ranges,
+            ));
         }
         let mut out = Vec::with_capacity(pending.len());
         for (id, backing_array, len, read_only, is_new, ranges) in pending {
@@ -4376,10 +4380,8 @@ impl JniVmView for Evaluator<'_, '_> {
                             let end = e.min(bytes.len());
                             let start = s.min(end);
                             (start < end || is_new).then(|| {
-                                (
-                                    start,
-                                    bytes[start..end].iter().map(|&b| b as u8).collect(),
-                                )
+                                let slice = bytes.get(start..end).unwrap_or_default();
+                                (start, slice.iter().map(|&b| b as u8).collect())
                             })
                         })
                         .collect()
@@ -4435,8 +4437,12 @@ impl JniVmView for Evaluator<'_, '_> {
                         let end = off.saturating_add(bytes.len()).min(dst.len());
                         if *off < end {
                             let count = end - *off;
-                            for (d, &s) in dst[*off..end].iter_mut().zip(&bytes[..count]) {
-                                *d = s as i8;
+                            if let (Some(dst_slice), Some(src_slice)) =
+                                (dst.get_mut(*off..end), bytes.get(..count))
+                            {
+                                for (d, &s) in dst_slice.iter_mut().zip(src_slice) {
+                                    *d = s as i8;
+                                }
                             }
                         }
                     }
@@ -4464,7 +4470,10 @@ impl JniVmView for Evaluator<'_, '_> {
         }
         let arr_val = self.new_bytes(bytes)?;
         let EvalValue::Ref(arr_id) = arr_val else {
-            return Err(Refusal::new(Reason::Unmodelled, "native region array failed"));
+            return Err(Refusal::new(
+                Reason::Unmodelled,
+                "native region array failed",
+            ));
         };
         self.heap.watch_region_array(arr_id);
         let Some(sb) = self.sandbox.as_mut() else {

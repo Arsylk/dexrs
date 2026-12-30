@@ -20295,12 +20295,7 @@ fn boxes_have_androids_identity_in_a_session() {
 fn wave0_three_way_array_merge_and_external_direct_has_array_false() {
     struct MergeBridge;
     impl JniBridgeHost for MergeBridge {
-        fn load_library(
-            &self,
-            _: &str,
-            _: bool,
-            _: &mut dyn JniVmView,
-        ) -> Result<(), Refusal> {
+        fn load_library(&self, _: &str, _: bool, _: &mut dyn JniVmView) -> Result<(), Refusal> {
             Ok(())
         }
         fn call_native(
@@ -20390,9 +20385,8 @@ fn wave0_three_way_array_merge_and_external_direct_has_array_false() {
     with_smali(&[("W0.smali", smali)], |p| {
         let lift = lift_fn(p);
         let bridge = MergeBridge;
-        let mut sess =
-            SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
-                .with_jni_bridge(&bridge);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+            .with_jni_bridge(&bridge);
         let m_merge = find_method(p, "Ltest/W0;", "runMerge", "()[B");
         let rep = sess.call(&base_req(m_merge, vec![]));
         assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
@@ -20417,12 +20411,7 @@ fn wave1_hierarchy_hooks_and_bridged_array_identity_sync() {
             true
         }
 
-        fn load_library(
-            &self,
-            _: &str,
-            _: bool,
-            _: &mut dyn JniVmView,
-        ) -> Result<(), Refusal> {
+        fn load_library(&self, _: &str, _: bool, _: &mut dyn JniVmView) -> Result<(), Refusal> {
             Ok(())
         }
 
@@ -20469,7 +20458,10 @@ fn wave1_hierarchy_hooks_and_bridged_array_identity_sync() {
                     };
                     assert_eq!(&*step.member.class, "Ldexrs/JniRef;");
                     assert_eq!(&*step.member.name, "array");
-                    assert_eq!(&*step.member.descriptor, "(ILjava/lang/Object;)Ljava/lang/Object;");
+                    assert_eq!(
+                        &*step.member.descriptor,
+                        "(ILjava/lang/Object;)Ljava/lang/Object;"
+                    );
                     match step.args.as_slice() {
                         [WireValue::Int(id), WireValue::Array(WireArray::Byte(b))] => {
                             assert_eq!(b, &[1, 2, 3]);
@@ -20489,7 +20481,10 @@ fn wave1_hierarchy_hooks_and_bridged_array_identity_sync() {
             let dirty = vm.take_dirty_bridged_arrays();
             assert_eq!(dirty.len(), 1);
             assert_eq!(dirty[0].0, arr_id);
-            assert_eq!(dirty[0].1, WireValue::Array(WireArray::Byte(vec![1, 0x55, 3])));
+            assert_eq!(
+                dirty[0].1,
+                WireValue::Array(WireArray::Byte(vec![1, 0x55, 3]))
+            );
             assert!(vm.take_dirty_bridged_arrays().is_empty());
 
             // Native updates index 2 in place without re-marking dirty.
@@ -20502,15 +20497,15 @@ fn wave1_hierarchy_hooks_and_bridged_array_identity_sync() {
         }
     }
 
-    let base_smali = r#"
+    let base_smali = r"
 .class public Ltest/Base;
 .super Ljava/lang/Object;
-"#;
-    let iface_smali = r#"
+";
+    let iface_smali = r"
 .class public interface abstract Ltest/Iface;
 .super Ljava/lang/Object;
-"#;
-    let sub_smali = r#"
+";
+    let sub_smali = r"
 .class public Ltest/Sub;
 .super Ltest/Base;
 .implements Ltest/Iface;
@@ -20519,8 +20514,8 @@ fn wave1_hierarchy_hooks_and_bridged_array_identity_sync() {
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
     return-void
 .end method
-"#;
-    let w1_smali = r#"
+";
+    let w1_smali = r"
 .class public Ltest/W1;
 .super Ljava/lang/Object;
 .field private static arr:[B
@@ -20556,7 +20551,7 @@ fn wave1_hierarchy_hooks_and_bridged_array_identity_sync() {
     invoke-static {v0, v1}, Ltest/W1;->inspect(Ljava/lang/Object;[B)V
     return-object v1
 .end method
-"#;
+";
     with_smali(
         &[
             ("Base.smali", base_smali),
@@ -20567,9 +20562,8 @@ fn wave1_hierarchy_hooks_and_bridged_array_identity_sync() {
         |p| {
             let lift = lift_fn(p);
             let bridge = Wave1Bridge;
-            let mut sess =
-                SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
-                    .with_jni_bridge(&bridge);
+            let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+                .with_jni_bridge(&bridge);
             let m_run = find_method(p, "Ltest/W1;", "run", "()[B");
             let rep = sess.call(&base_req(m_run, vec![]));
             assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
@@ -20591,12 +20585,7 @@ fn wave2_shared_regions_slice_view_native_identity_detach_and_epoch() {
             true
         }
 
-        fn load_library(
-            &self,
-            _: &str,
-            _: bool,
-            _: &mut dyn JniVmView,
-        ) -> Result<(), Refusal> {
+        fn load_library(&self, _: &str, _: bool, _: &mut dyn JniVmView) -> Result<(), Refusal> {
             Ok(())
         }
 
@@ -20627,7 +20616,10 @@ fn wave2_shared_regions_slice_view_native_identity_detach_and_epoch() {
                     assert_eq!((off1, len1, ro1), (4, 64, false));
                     assert_eq!((off2, len2, ro2), (12, 56, false));
                     assert_eq!(epoch1, epoch2);
-                    assert!(vm.is_instance_of(&call.args[0], "Ljava/nio/ByteBuffer;") == Some(true));
+                    assert_eq!(
+                        vm.is_instance_of(&call.args[0], "Ljava/nio/ByteBuffer;"),
+                        Some(true)
+                    );
 
                     // First drain delivers the full newly bound backing array (64 + 7 = 71).
                     let dirty = vm.take_dirty_regions();
@@ -20713,7 +20705,7 @@ fn wave2_shared_regions_slice_view_native_identity_detach_and_epoch() {
         }
     }
 
-    let smali = r#"
+    let smali = r"
 .class public Ltest/W2;
 .super Ljava/lang/Object;
 .field private static base:Ljava/nio/ByteBuffer;
@@ -20791,13 +20783,12 @@ fn wave2_shared_regions_slice_view_native_identity_detach_and_epoch() {
     aput-byte v1, v2, v3
     return-object v2
 .end method
-"#;
+";
     with_smali(&[("W2.smali", smali)], |p| {
         let lift = lift_fn(p);
         let bridge = Wave2Bridge;
-        let mut sess =
-            SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
-                .with_jni_bridge(&bridge);
+        let mut sess = SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+            .with_jni_bridge(&bridge);
         let m_run = find_method(p, "Ltest/W2;", "run", "()[B");
         let rep = sess.call(&base_req(m_run, vec![]));
         assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
@@ -20824,14 +20815,15 @@ fn wave2_shared_regions_slice_view_native_identity_detach_and_epoch() {
             )
             .expect("within cap");
         }
-        assert!(rt
-            .bind_vm_array(
+        assert!(
+            rt.bind_vm_array(
                 dexrs_vm::ObjId(20_000),
                 16,
                 false,
                 dexrs_vm::region::RegionBacking::DirectBytes,
             )
-            .is_err());
+            .is_err()
+        );
 
         // PureFold stays completely isolated from RegionTable.
         let facts = EvalFacts::default();
@@ -20851,7 +20843,10 @@ fn wave2_shared_regions_slice_view_native_identity_detach_and_epoch() {
             },
             &mut Fuel::new(200_000),
         );
-        assert!(pf.result.is_err(), "PureFold must refuse native bridge call");
+        assert!(
+            pf.result.is_err(),
+            "PureFold must refuse native bridge call"
+        );
     })
     .expect("smali test ran");
 }

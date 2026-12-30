@@ -352,15 +352,15 @@ impl RegionTable {
 fn insert_and_coalesce(ranges: &mut Vec<(usize, usize)>, start: usize, end: usize) {
     ranges.push((start, end));
     ranges.sort_unstable();
-    let mut write = 0usize;
-    for i in 0..ranges.len() {
-        let (s, e) = ranges[i];
-        if write > 0 && s <= ranges[write - 1].1 {
-            ranges[write - 1].1 = ranges[write - 1].1.max(e);
-        } else {
-            ranges[write] = (s, e);
-            write += 1;
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (s, e) in ranges.drain(..) {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
         }
+        merged.push((s, e));
     }
-    ranges.truncate(write);
+    *ranges = merged;
 }
