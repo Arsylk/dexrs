@@ -4,8 +4,16 @@ All notable changes to `dexrs` are documented in this file. Release versioning a
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-30
+
 ### Added
 
+- **Bridge API 5 (`Arsylk/runidbg` tag `bridge-v5`) unified object and memory bridge:**
+  - `host_owns_state()` authority so `dexrs-vm` answers static field reads/writes, `AllocObject` (skipping built-in promotion), and hierarchy queries (`GetSuperclass`, `IsAssignableFrom`, `IsInstanceOf`) including array descriptors.
+  - Bridged primitive array identity (`JniRef.array` behind `JniBridgeHost::supports_bridged_memory()`) with dirty tracking (`Heap::array_mut` / `ObjectTable::dirty_arrays`), 8 KiB all-primitive binary spill, frame-scoped spill cleanup, and 3-way merge fallback inside forked children.
+  - Shared direct-buffer regions (`JniRef.regionRef`, `RegionTable` / `RegionRegistry` at `BRIDGE_REGION_BASE`, 128 MiB / 256 regions) with exact byte-range dirty tracking, Android `DIRECT_OFFSET = 4` fidelity, eager Rust-side 4 KiB-page 64-bit hash diffing (`regionScanMs` in `emu.diag.report()`), private mode-`0600` `transfer.slab` (`FileExt::read_exact_at`/`write_all_at`, zero `unsafe` in `dex-rs`), half-duplex slab cursor invariant, `NewDirectByteBuffer` identity and `munmap` detach handling, `fork()` COW rollback isolation, and `dex.reloadStage2()` region/epoch reset.
+- **`FileChannel.map(READ_WRITE | PRIVATE)` and `MappedByteBuffer`:** `SandboxVfs::write_at` (without truncation), `MapMode.PRIVATE` COW snapshots, `MapMode.READ_WRITE` (`RegionBacking::MappedFile` with lazy `jni_exported` bridge gating), `MappedByteBuffer.{force, force(II), load, isLoaded}`, and writable `MAP_SHARED` flush/reload coherence across bridge boundaries.
+- Deterministic framework member resolution, exact constructors (`LEGACY_CTORS`), and Android box identity (`valueOf` caching) in sandbox sessions.
 - SecNeo (Bangcle): `dexrs unpack --runidbg` recovers the hidden DEX files with the runidbg that belongs to this version. Methods it moved into native code (`JniLib.cL`) stay there.
 - `java.util.regex.Pattern` and `Matcher`, and the regex members of `String`, run in dexrs itself with ICU's rules. What it cannot decide as Android would goes to the JVM helper or is refused.
 - `AtomicReferenceArray`, `AtomicIntegerArray`, `AtomicLongArray`, `EnumMap`, `WeakHashMap`, `CopyOnWriteArrayList`, `CopyOnWriteArraySet`, `ConcurrentLinkedQueue`, `ConcurrentLinkedDeque`, `ArrayBlockingQueue`, `LinkedBlockingDeque`, `SynchronousQueue`, `ReentrantReadWriteLock`, `ClassValue`, `Collections.newSetFromMap`, `Executors.defaultThreadFactory`, `Long.getLong`, `Integer.getInteger`, `Boolean.getBoolean`, `Charset.defaultCharset`, `Locale.setDefault`; an app's own subclasses of `AbstractCollection` and `AbstractList`.
