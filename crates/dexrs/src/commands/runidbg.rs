@@ -58,11 +58,11 @@ const DEFAULT_RUNIDBG_PATH: &str = "/opt/github/runidbg/target/release/runidbg-c
 /// `Emu.bridgeApi` of the runidbg that `runidbg_bridge.js` is written for. runidbg raises it when
 /// something the bridge uses is added, removed or behaves differently; raise both together.
 #[cfg(unix)]
-const BRIDGE_API: u32 = 4;
+const BRIDGE_API: u32 = 5;
 
 /// Where the matching runidbg comes from.
 #[cfg(unix)]
-const RUNIDBG_SOURCE: &str = "https://github.com/Arsylk/runidbg (tag bridge-v4.1)";
+const RUNIDBG_SOURCE: &str = "https://github.com/Arsylk/runidbg (tag bridge-v5)";
 
 /// Maximum captured stderr bytes from the `runidbg-cli` subprocess (32 KiB).
 #[cfg(unix)]
@@ -387,6 +387,34 @@ fn waits_for_gdb(req_fifo: &Path) -> bool {
 }
 
 #[cfg(unix)]
+fn read_slab_exact(path: &Path, off: u64, count: usize) -> std::io::Result<Vec<u8>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    use std::os::unix::fs::FileExt as _;
+    let file = std::fs::OpenOptions::new().read(true).open(path)?;
+    let mut buf = vec![0u8; count];
+    file.read_exact_at(&mut buf, off)?;
+    Ok(buf)
+}
+
+#[cfg(unix)]
+fn write_slab_exact(path: &Path, off: u64, slice: &[u8]) -> std::io::Result<()> {
+    if slice.is_empty() {
+        return Ok(());
+    }
+    use std::os::unix::fs::{FileExt as _, OpenOptionsExt as _};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all_at(slice, off)?;
+    Ok(())
+}
+
+#[cfg(unix)]
 fn create_private_fifo(path: &Path) -> std::result::Result<(), String> {
     let out = Command::new("mkfifo")
         .args(["-m", "600"])
@@ -453,6 +481,8 @@ pub struct RunidbgBridge {
     staged_wire_files: Vec<PathBuf>,
     /// Spill files referenced by the last outbound frame; unlinked once the next reply arrives.
     in_flight_wire_files: Vec<PathBuf>,
+    /// Private mode-`0600` binary transfer slab shared with `runidbg-cli` for direct-buffer spans.
+    slab_path: PathBuf,
 }
 
 /// Stub on non-Unix platforms (POSIX FIFOs are unavailable).
@@ -897,6 +927,17 @@ impl RunidbgBridge {
         let resp_fifo = temp_dir.path().join("resp.fifo");
         create_private_fifo(&req_fifo)?;
         create_private_fifo(&resp_fifo)?;
+        let slab_path = temp_dir.path().join("transfer.slab");
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .mode(0o600)
+                .open(&slab_path)
+                .map_err(|e| format!("failed to create runidbg transfer.slab: {e}"))?;
+        }
 
         let pkg_name = package_override
             .or_else(|| apk_ctx.and_then(EvalApkContext::package_name))
@@ -916,6 +957,7 @@ impl RunidbgBridge {
             assets_staged.then_some(assets_dir.as_path()),
             temp_dir.dex_dump_dir(),
             Some(temp_dir.rootfs_dir()),
+            &slab_path,
             pkg_name,
             device,
             &install,
@@ -1023,6 +1065,7 @@ impl RunidbgBridge {
             seen_registered_natives: BTreeSet::new(),
             staged_wire_files: Vec::new(),
             in_flight_wire_files: Vec::new(),
+            slab_path,
         };
         bridge.handshake(&cli_path)?;
         Ok(bridge)
@@ -1162,6 +1205,10 @@ impl RunidbgBridge {
         {
             let _ = std::fs::remove_file(p);
         }
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&self.slab_path);
     }
 
     /// Spills a primitive array (> [`BINARY_SPILL_THRESHOLD`], <= [`MAX_SPILL_ARRAY_BYTES`]) to
@@ -1569,8 +1616,7 @@ impl RunidbgBridge {
     }
 
     fn encode_wire_value(&mut self, v: &WireValue) -> JsonValue {
-        // Unwrap `JniRef.array(obj_id, prim_array)` sentinels and attach `arr_id` directly on
-        // the array frame without routing through `bridge_id_of` / content hashing.
+        // Unwrap `JniRef.array(obj_id, prim_array)` and `JniRef.regionRef(...)` sentinels.
         if let WireValue::Object { build, .. } = v {
             if let [step] = build.as_slice() {
                 if &*step.member.class == "Ldexrs/JniRef;"
@@ -1586,6 +1632,28 @@ impl RunidbgBridge {
                             ));
                         }
                         return encoded;
+                    }
+                }
+                if &*step.member.class == "Ldexrs/JniRef;"
+                    && &*step.member.name == "regionRef"
+                    && &*step.member.descriptor == "(IIIIZ)Ljava/nio/ByteBuffer;"
+                {
+                    if let [
+                        WireValue::Int(id),
+                        WireValue::Int(off),
+                        WireValue::Int(len),
+                        WireValue::Int(epoch),
+                        WireValue::Boolean(ro),
+                    ] = step.args.as_slice()
+                    {
+                        return JsonValue::object([
+                            ("t", JsonValue::str("region_ref")),
+                            ("id", JsonValue::int(i64::from(*id as u32))),
+                            ("off", JsonValue::int(i64::from(*off))),
+                            ("len", JsonValue::int(i64::from(*len))),
+                            ("epoch", JsonValue::int(i64::from(*epoch as u32))),
+                            ("ro", JsonValue::Bool(*ro)),
+                        ]);
                     }
                 }
             }
@@ -1984,6 +2052,43 @@ impl RunidbgBridge {
                     })
                     .unwrap_or_default(),
             ))),
+            "region_ref" => {
+                let id = val
+                    .get("id")
+                    .and_then(JsonValue::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())?;
+                let off = val
+                    .get("off")
+                    .and_then(JsonValue::as_u64)
+                    .and_then(|n| i32::try_from(n).ok())?;
+                let len = val
+                    .get("len")
+                    .and_then(JsonValue::as_u64)
+                    .and_then(|n| i32::try_from(n).ok())?;
+                let epoch = val
+                    .get("epoch")
+                    .and_then(JsonValue::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(0);
+                let ro = val.get("ro").and_then(JsonValue::as_bool).unwrap_or(false);
+                Some(WireValue::Object {
+                    ty: "Ljava/nio/ByteBuffer;".into(),
+                    build: vec![dexrs_plugin::BuildStep {
+                        member: dexrs_plugin::MemberRef::new(
+                            "Ldexrs/JniRef;",
+                            "regionRef",
+                            "(IIIIZ)Ljava/nio/ByteBuffer;",
+                        ),
+                        args: vec![
+                            WireValue::Int(id as i32),
+                            WireValue::Int(off),
+                            WireValue::Int(len),
+                            WireValue::Int(epoch as i32),
+                            WireValue::Boolean(ro),
+                        ],
+                    }],
+                })
+            }
             "direct_buffer" => {
                 let data = val
                     .get("data")
@@ -2755,7 +2860,13 @@ impl JniBridgeHost for RunidbgHost {
             ("lib", JsonValue::str(&lib_name)),
             ("path", JsonValue::str(&path)),
         ];
-        let array_sync = self.bridge().drain_array_sync(vm);
+        let (region_sync, array_sync) = {
+            let mut bridge = self.bridge();
+            (bridge.drain_region_sync(vm), bridge.drain_array_sync(vm))
+        };
+        if !region_sync.is_empty() {
+            fields.push(("regionSync", JsonValue::Array(region_sync)));
+        }
         if !array_sync.is_empty() {
             fields.push(("arraySync", JsonValue::Array(array_sync)));
         }
@@ -2780,10 +2891,14 @@ impl JniBridgeHost for RunidbgHost {
         let req = {
             let mut bridge = self.0.borrow_mut();
             bridge.sync_vfs(vm)?;
+            let region_sync = bridge.drain_region_sync(vm);
             let array_sync = bridge.drain_array_sync(vm);
             let mut req = bridge.encode_native_call(call);
-            if !array_sync.is_empty() {
-                if let JsonValue::Object(fields) = &mut req {
+            if let JsonValue::Object(fields) = &mut req {
+                if !region_sync.is_empty() {
+                    fields.push(("regionSync".to_owned(), JsonValue::Array(region_sync)));
+                }
+                if !array_sync.is_empty() {
                     fields.push(("arraySync".to_owned(), JsonValue::Array(array_sync)));
                 }
             }
@@ -2807,7 +2922,10 @@ impl JniBridgeHost for RunidbgHost {
         vm: &mut dyn JniVmView,
     ) -> Result<NativeStepOutcome, Refusal> {
         self.bridge().sync_vfs(vm)?;
-        let array_sync = self.bridge().drain_array_sync(vm);
+        let (region_sync, array_sync) = {
+            let mut bridge = self.bridge();
+            (bridge.drain_region_sync(vm), bridge.drain_array_sync(vm))
+        };
         let mut req_fields = vec![
             ("op", JsonValue::str("step_native")),
             (
@@ -2815,6 +2933,9 @@ impl JniBridgeHost for RunidbgHost {
                 JsonValue::int(i64::try_from(quantum_insns).unwrap_or(i64::MAX)),
             ),
         ];
+        if !region_sync.is_empty() {
+            req_fields.push(("regionSync", JsonValue::Array(region_sync)));
+        }
         if !array_sync.is_empty() {
             req_fields.push(("arraySync", JsonValue::Array(array_sync)));
         }
@@ -2994,8 +3115,11 @@ impl RunidbgHost {
             if vm.vfs_rw_root().is_none() {
                 self.bridge().import_guest_vfs_exports(&frame, vm);
             }
-            self.bridge().apply_array_updates(&frame, vm);
             if op == expected_op {
+                let bridge = self.bridge();
+                bridge.ingest_new_regions(&frame, vm);
+                bridge.apply_region_deltas(&frame, vm);
+                bridge.apply_array_updates(&frame, vm);
                 // Capture runidbg's multiline scheduler dump before the normal
                 // native error summary reduces it to the first line.
                 if let Some(error) = frame.get("error").and_then(JsonValue::as_string) {
@@ -3029,7 +3153,16 @@ impl RunidbgHost {
         frame: &JsonValue,
         vm: &mut dyn JniVmView,
     ) -> JsonValue {
-        let callback = self.bridge().parse_jni_callback(frame);
+        // Consume all incoming slab/array state BEFORE running any Java callback or building an
+        // outbound reply (half-duplex slab reuse invariant; covers both round_trip and top-level
+        // script_session.rs callbacks).
+        let callback = {
+            let bridge = self.bridge();
+            bridge.ingest_new_regions(frame, vm);
+            bridge.apply_region_deltas(frame, vm);
+            bridge.apply_array_updates(frame, vm);
+            bridge.parse_jni_callback(frame)
+        };
         let receiver_args = usize::from(callback.passes_receiver());
         // The native main context belongs to the calling Java thread. Only
         // independently spawned workers need a separate Java identity.
@@ -3061,11 +3194,13 @@ impl RunidbgHost {
             })
             .collect();
         let (hidden, recreated) = bridge.whiteout_changes(whiteouts);
+        let region_sync = bridge.drain_region_sync(vm);
         let array_sync = bridge.drain_array_sync(vm);
         if let JsonValue::Object(fields) = &mut reply {
             let strings = |v: Vec<String>| v.iter().map(|s| JsonValue::str(s)).collect();
             for (key, items) in [
                 ("mutatedArgs", mutated),
+                ("regionSync", region_sync),
                 ("arraySync", array_sync),
                 ("whiteouts", strings(hidden)),
                 ("recreated", strings(recreated)),
@@ -3231,6 +3366,146 @@ impl RunidbgBridge {
                 Refusal::new(Reason::Unmodelled, "runidbg native library load failed")
                     .with_message(self.last_diag_summary()),
             )
+        }
+    }
+
+    fn drain_region_sync(&mut self, vm: &mut dyn JniVmView) -> Vec<JsonValue> {
+        let dirty = vm.take_dirty_regions();
+        if dirty.is_empty() {
+            return Vec::new();
+        }
+        let mut cursor = 0u64;
+        let mut out = Vec::with_capacity(dirty.len());
+        for item in dirty {
+            let mut spans = Vec::with_capacity(item.spans.len());
+            for (off, bytes) in item.spans {
+                let slab_off = cursor;
+                if !bytes.is_empty() && write_slab_exact(&self.slab_path, slab_off, &bytes).is_err()
+                {
+                    continue;
+                }
+                cursor = cursor.saturating_add(bytes.len() as u64);
+                spans.push(JsonValue::object([
+                    ("off", JsonValue::int(off as i64)),
+                    ("len", JsonValue::int(bytes.len() as i64)),
+                    ("slabOff", JsonValue::int(slab_off as i64)),
+                ]));
+            }
+            out.push(JsonValue::object([
+                ("id", JsonValue::int(i64::from(item.id))),
+                ("len", JsonValue::int(item.len as i64)),
+                ("ro", JsonValue::Bool(item.read_only)),
+                ("isNew", JsonValue::Bool(item.is_new)),
+                ("spans", JsonValue::Array(spans)),
+            ]));
+        }
+        out
+    }
+
+    fn ingest_new_regions(&self, frame: &JsonValue, vm: &mut dyn JniVmView) {
+        fn visit(slab_path: &Path, val: &JsonValue, vm: &mut dyn JniVmView) {
+            match val {
+                JsonValue::Object(_) => {
+                    if val.get("t").and_then(JsonValue::as_string).as_deref() == Some("region_ref")
+                        && val.get("isNew").and_then(JsonValue::as_bool) == Some(true)
+                    {
+                        if let (Some(id), Some(len), Some(slab_off)) = (
+                            val.get("id")
+                                .and_then(JsonValue::as_u64)
+                                .and_then(|n| u32::try_from(n).ok()),
+                            val.get("len")
+                                .and_then(JsonValue::as_u64)
+                                .and_then(|n| usize::try_from(n).ok()),
+                            val.get("slabOff").and_then(JsonValue::as_u64),
+                        ) {
+                            let bytes = if len == 0 {
+                                Ok(Vec::new())
+                            } else {
+                                read_slab_exact(slab_path, slab_off, len)
+                            };
+                            if let Ok(bytes) = bytes {
+                                let _ = vm.register_native_region(id, &bytes);
+                            }
+                        }
+                        return;
+                    }
+                    if let Some(w) = val.get("thisWire") {
+                        visit(slab_path, w, vm);
+                    }
+                    if let Some(w) = val.get("value") {
+                        visit(slab_path, w, vm);
+                    }
+                    if let Some(args) = val.get("args") {
+                        visit(slab_path, args, vm);
+                    }
+                    if let Some(mutated) = val.get("mutatedArgs") {
+                        visit(slab_path, mutated, vm);
+                    }
+                    if let Some(v) = val.get("v") {
+                        visit(slab_path, v, vm);
+                    }
+                }
+                JsonValue::Array(items) => {
+                    for item in items {
+                        visit(slab_path, item, vm);
+                    }
+                }
+                _ => {}
+            }
+        }
+        visit(&self.slab_path, frame, vm);
+    }
+
+    fn apply_region_deltas(&self, frame: &JsonValue, vm: &mut dyn JniVmView) {
+        let Some(updates) = frame.get("regionDeltas") else {
+            return;
+        };
+        let mut deltas = Vec::new();
+        for item in updates.items() {
+            let Some(id) = item
+                .get("id")
+                .and_then(JsonValue::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+            else {
+                continue;
+            };
+            if item.get("detached").and_then(JsonValue::as_bool) == Some(true) {
+                deltas.push(dexrs_vm::region::NativeRegionDelta {
+                    id,
+                    detached: true,
+                    spans: Vec::new(),
+                });
+                continue;
+            }
+            let mut spans = Vec::new();
+            if let Some(raw_spans) = item.get("spans") {
+                for sp in raw_spans.items() {
+                    let (Some(off), Some(len), Some(slab_off)) = (
+                        sp.get("off")
+                            .and_then(JsonValue::as_u64)
+                            .and_then(|n| usize::try_from(n).ok()),
+                        sp.get("len")
+                            .and_then(JsonValue::as_u64)
+                            .and_then(|n| usize::try_from(n).ok()),
+                        sp.get("slabOff").and_then(JsonValue::as_u64),
+                    ) else {
+                        continue;
+                    };
+                    if let Ok(bytes) = read_slab_exact(&self.slab_path, slab_off, len) {
+                        spans.push((off, bytes));
+                    }
+                }
+            }
+            if !spans.is_empty() {
+                deltas.push(dexrs_vm::region::NativeRegionDelta {
+                    id,
+                    detached: false,
+                    spans,
+                });
+            }
+        }
+        if !deltas.is_empty() {
+            vm.apply_region_deltas(&deltas);
         }
     }
 
@@ -4188,6 +4463,7 @@ fn build_bridge_js(
     assets_dir: Option<&Path>,
     dex_dump_dir: &Path,
     rootfs_dir: Option<&Path>,
+    slab_path: &Path,
     package_name: &str,
     device: DeviceProfile,
     install: &InstalledApp,
@@ -4239,6 +4515,7 @@ fn build_bridge_js(
             JsonValue::str(&dex_dump_dir.to_string_lossy()),
         ),
         ("rootfsDir", rootfs_json),
+        ("slabPath", JsonValue::str(&slab_path.to_string_lossy())),
         ("scriptDir", script_dir_json),
         ("packageName", JsonValue::str(package_name)),
         ("device", JsonValue::str(device.as_str())),
@@ -4483,6 +4760,7 @@ mod tests {
             None,
             Path::new("/tmp/dex_dumps"),
             None,
+            Path::new("/tmp/transfer.slab"),
             "com.example.app",
             DeviceProfile::Pixel8Pro,
             &install,
@@ -4610,6 +4888,7 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        let slab_path = temp_dir.path().join("transfer.slab");
         let mut bridge = RunidbgBridge {
             temp_dir,
             req_fifo,
@@ -4637,6 +4916,7 @@ mod tests {
             seen_registered_natives: BTreeSet::new(),
             staged_wire_files: Vec::new(),
             in_flight_wire_files: Vec::new(),
+            slab_path,
         };
 
         // MINOR 1: boolean[] encodes as "booleans" (NOT "bytes") and round-trips cleanly.
@@ -4851,6 +5131,7 @@ mod tests {
             captured
         });
 
+        let slab_path = temp_dir.path().join("transfer.slab");
         let mut bridge = RunidbgBridge {
             temp_dir,
             req_fifo,
@@ -4878,6 +5159,7 @@ mod tests {
             seen_registered_natives: BTreeSet::new(),
             staged_wire_files: Vec::new(),
             in_flight_wire_files: Vec::new(),
+            slab_path,
         };
 
         // 1. Sync a small file (`<= 4 MiB`) -> inline `vfs_write`.
@@ -5014,6 +5296,7 @@ mod tests {
             None,
             Path::new("/tmp/dex_dumps"),
             None,
+            Path::new("/tmp/transfer.slab"),
             "com.example.unpacker",
             DeviceProfile::Pixel8Pro,
             &install,
@@ -5332,6 +5615,7 @@ mod tests {
                 None,
                 Path::new("/tmp/dex"),
                 None,
+                Path::new("/tmp/transfer.slab"),
                 "com.example.app",
                 expected,
                 &no_libraries(expected),
@@ -5527,6 +5811,7 @@ mod tests {
             None,
             Path::new("/tmp/dex"),
             None,
+            Path::new("/tmp/transfer.slab"),
             "com.example.app",
             DeviceProfile::Pixel8Pro,
             &no_libraries(DeviceProfile::Pixel8Pro),
@@ -5573,6 +5858,7 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        let slab_path = temp_dir.path().join("transfer.slab");
         let mut bridge = RunidbgBridge {
             temp_dir,
             req_fifo,
@@ -5600,6 +5886,7 @@ mod tests {
             seen_registered_natives: BTreeSet::new(),
             staged_wire_files: Vec::new(),
             in_flight_wire_files: Vec::new(),
+            slab_path,
         };
 
         // 1. Valid `bytes_host` inside `dex_dumps/` is read and unlinked immediately.
@@ -5736,5 +6023,37 @@ mod tests {
             parsed.this_wire,
             Some(WireValue::Class("Lcom/example/Target;".into()))
         );
+
+        // 5. `region_ref` wire sentinel and `transfer.slab` exact I/O round-trip.
+        let rref = WireValue::Object {
+            ty: "Ljava/nio/ByteBuffer;".into(),
+            build: vec![dexrs_plugin::BuildStep {
+                member: dexrs_plugin::MemberRef::new(
+                    "Ldexrs/JniRef;",
+                    "regionRef",
+                    "(IIIIZ)Ljava/nio/ByteBuffer;",
+                ),
+                args: vec![
+                    WireValue::Int(7),
+                    WireValue::Int(16),
+                    WireValue::Int(32),
+                    WireValue::Int(2),
+                    WireValue::Boolean(true),
+                ],
+            }],
+        };
+        let encoded_ref = bridge.encode_wire_value(&rref);
+        assert_eq!(
+            encoded_ref.get("t").and_then(JsonValue::as_string).as_deref(),
+            Some("region_ref")
+        );
+        assert_eq!(
+            bridge.decode_wire_value(&encoded_ref, Some("Ljava/nio/ByteBuffer;")),
+            Some(rref)
+        );
+        write_slab_exact(&bridge.slab_path, 0, b"abcd").unwrap();
+        write_slab_exact(&bridge.slab_path, 4, b"efgh").unwrap();
+        assert_eq!(read_slab_exact(&bridge.slab_path, 2, 4).unwrap(), b"cdef");
+        assert_eq!(BRIDGE_API, 5);
     }
 }

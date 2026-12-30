@@ -227,6 +227,10 @@ const dex = {
       host_paths: hostPaths,
     });
     if (!r.ok) throw new Error(r.error || "dex.reloadStage2() failed");
+    if (emu.regions && emu.regions.reset) {
+      try { emu.regions.reset(); } catch (_) {}
+    }
+    currentRegionEpoch = 0;
     resetBridgeHandles();
     return {
       added: Number(r.added || 0),

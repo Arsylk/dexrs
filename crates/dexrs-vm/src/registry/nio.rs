@@ -266,6 +266,82 @@ impl Evaluator<'_, '_> {
         })
     }
 
+    /// Returns `(backing_array, full_array_len, byte_off, byte_len, read_only)` if `id` is a
+    /// direct `Buffer` backed by a byte array (including slices, duplicates, and typed views).
+    pub(crate) fn direct_buffer_info(&self, id: ObjId) -> Option<(ObjId, usize, usize, usize, bool)> {
+        let h = self.native_handle(id)?;
+        let (mem, off, len, read_only) = with::<Buffer, _>(&h, |b| {
+            if b.direct && b.bytes {
+                Some((b.mem.clone(), b.off, b.cap.saturating_mul(b.stride()), b.read_only))
+            } else {
+                None
+            }
+        })
+        .ok()??;
+        let EvalValue::Ref(arr_id) = mem else {
+            return None;
+        };
+        let full_len = match self.heap.get(arr_id)? {
+            crate::value::Obj::Array(a) => match &a.data {
+                ArrData::B(v) => v.len(),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some((arr_id, full_len, off, len, read_only))
+    }
+
+    /// Creates (or returns canonical full-range) `DirectByteBuffer` aliasing a registered region.
+    pub(crate) fn new_region_direct_buffer(
+        &mut self,
+        region_id: u32,
+        off: usize,
+        len: usize,
+        read_only: bool,
+    ) -> EvalResult<EvalValue> {
+        let (backing_array, entry_len, is_native, cached_buf) = {
+            let Some(sb) = self.sandbox.as_ref() else {
+                return refuse(Reason::Unmodelled, "region direct buffer without sandbox");
+            };
+            let Some(entry) = sb.regions.get(region_id) else {
+                return refuse(Reason::Unmodelled, "unknown bridge region");
+            };
+            (
+                entry.backing_array,
+                entry.len,
+                entry.owner == crate::region::RegionOwner::Native,
+                sb.regions.lookup_native_buf(region_id),
+            )
+        };
+        if off.checked_add(len).is_none_or(|end| end > entry_len) {
+            return refuse(Reason::Unmodelled, "bridge region slice out of bounds");
+        }
+        let is_canonical = off == 0 && len == entry_len && !read_only && is_native;
+        if is_canonical {
+            if let Some(buf_id) = cached_buf {
+                if self.heap.get(buf_id).is_some() {
+                    return Ok(EvalValue::Ref(buf_id));
+                }
+            }
+        }
+        let val = self.new_buffer(Buffer {
+            off,
+            pos: 0,
+            limit: len,
+            cap: len,
+            direct: true,
+            read_only,
+            has_backing_array: false,
+            ..Buffer::over(Elem::B, EvalValue::Ref(backing_array), len)
+        })?;
+        if is_canonical {
+            if let (EvalValue::Ref(buf_id), Some(sb)) = (&val, self.sandbox.as_mut()) {
+                sb.regions.set_native_buf(region_id, *buf_id);
+            }
+        }
+        Ok(val)
+    }
+
     /// A read-only `CharBuffer` of `units`, as `CharsetDecoder.decode` returns.
     pub(crate) fn new_char_buffer(&mut self, units: Vec<u16>) -> EvalResult<EvalValue> {
         let cap = units.len();
@@ -364,14 +440,17 @@ impl Evaluator<'_, '_> {
         little: bool,
         bits: u64,
     ) -> EvalResult<()> {
-        let ArrData::B(v) = &mut self.heap.array_mut(mem)?.data else {
-            return Err(lost_state());
-        };
-        let slots = v.get_mut(at..at + size).ok_or_else(lost_state)?;
-        for (i, slot) in slots.iter_mut().enumerate() {
-            let byte = if little { i } else { size - 1 - i };
-            *slot = (bits >> (8 * byte)) as i8;
+        {
+            let ArrData::B(v) = &mut self.heap.array_mut_with_exact_region(mem)?.data else {
+                return Err(lost_state());
+            };
+            let slots = v.get_mut(at..at + size).ok_or_else(lost_state)?;
+            for (i, slot) in slots.iter_mut().enumerate() {
+                let byte = if little { i } else { size - 1 - i };
+                *slot = (bits >> (8 * byte)) as i8;
+            }
         }
+        self.mark_region_dirty_range(mem, at, size);
         Ok(())
     }
 

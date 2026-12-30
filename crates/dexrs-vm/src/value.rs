@@ -821,6 +821,10 @@ pub struct Heap {
     watched_arrays: BTreeSet<ObjId>,
     /// Subset of `watched_arrays` mutated via [`array_mut`](Self::array_mut) since last drain.
     dirty_watched_arrays: BTreeSet<ObjId>,
+    /// Backing `byte[]` IDs of bridged direct buffers (`RegionTable`).
+    region_arrays: BTreeSet<ObjId>,
+    /// Subset of `region_arrays` mutated outside exact byte-range buffer helpers since last drain.
+    dirty_region_arrays: BTreeSet<ObjId>,
 }
 
 /// The most array elements and string code units one evaluation's heap holds (a bound on
@@ -866,6 +870,8 @@ impl Heap {
             imported_boxes: BTreeSet::new(),
             watched_arrays: BTreeSet::new(),
             dirty_watched_arrays: BTreeSet::new(),
+            region_arrays: BTreeSet::new(),
+            dirty_region_arrays: BTreeSet::new(),
         }
     }
 
@@ -896,6 +902,22 @@ impl Heap {
     pub fn clear_watched_arrays(&mut self) {
         self.watched_arrays.clear();
         self.dirty_watched_arrays.clear();
+    }
+
+    /// Marks `id` as the backing `byte[]` of a bridged direct-buffer region.
+    pub fn watch_region_array(&mut self, id: ObjId) {
+        self.region_arrays.insert(id);
+    }
+
+    /// Drains backing `byte[]` IDs mutated via generic array writes (not exact buffer helpers).
+    pub fn take_dirty_region_arrays(&mut self) -> BTreeSet<ObjId> {
+        std::mem::take(&mut self.dirty_region_arrays)
+    }
+
+    /// Clears all region backing array tracking (e.g. on `reloadStage2()`).
+    pub fn clear_region_arrays(&mut self) {
+        self.region_arrays.clear();
+        self.dirty_region_arrays.clear();
     }
 
     /// From now on [`boxed`](Self::boxed) gives the boxes `valueOf` shares on Android, one object
@@ -956,6 +978,8 @@ impl Heap {
         self.exception_meta.clear();
         self.watched_arrays.clear();
         self.dirty_watched_arrays.clear();
+        self.region_arrays.clear();
+        self.dirty_region_arrays.clear();
     }
 
     /// Attaches exception metadata (`message`, `message_known`, `cause`, captured `stack`) to an
@@ -1175,6 +1199,35 @@ impl Heap {
     /// [`Reason::Throws`] for `null`, [`Reason::Store`] for an array the evaluation may
     /// not write (§5.3), else as [`array_of`](Self::array_of).
     pub fn array_mut(&mut self, v: &EvalValue) -> EvalResult<&mut ArrayObj> {
+        match v {
+            v if v.is_null() => refuse(Reason::Throws, "null array"),
+            EvalValue::Ref(id) => match self.objects.get_mut(id.0 as usize) {
+                Some(Obj::Array(a)) if a.origin.writable() => {
+                    if let Origin::Arg { slot, .. } = a.origin {
+                        self.written.insert(slot);
+                    }
+                    if !self.watched_arrays.is_empty() && self.watched_arrays.contains(id) {
+                        self.dirty_watched_arrays.insert(*id);
+                    }
+                    if !self.region_arrays.is_empty() && self.region_arrays.contains(id) {
+                        self.dirty_region_arrays.insert(*id);
+                    }
+                    Ok(a)
+                }
+                Some(Obj::Array(_)) => refuse(Reason::Store, "array outside the evaluation"),
+                _ => refuse(Reason::Unmodelled, "not an array"),
+            },
+            EvalValue::Opaque(_) => refuse(Reason::Opaque, "store into opaque"),
+            _ => refuse(Reason::Unmodelled, "not an array"),
+        }
+    }
+
+    /// Like [`array_mut`](Self::array_mut), except the caller immediately reports the exact
+    /// mutated byte range to `RegionTable`, so `dirty_region_arrays` is not set.
+    pub(crate) fn array_mut_with_exact_region(
+        &mut self,
+        v: &EvalValue,
+    ) -> EvalResult<&mut ArrayObj> {
         match v {
             v if v.is_null() => refuse(Reason::Throws, "null array"),
             EvalValue::Ref(id) => match self.objects.get_mut(id.0 as usize) {

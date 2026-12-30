@@ -109,6 +109,8 @@ const bridgeIdToJniRef = new Map();
 const jniRefToBridgeId = new Map();
 const arrayObjIdToJniRef = new Map();
 const jniRefToArrayObjId = new Map();
+let currentRegionEpoch = 0;
+let frameSlabCursor = 0;
 const handledJniSigs = new Set();
 const seenDexSigs = new Set();
 let nextDexDumpIdx = 0;
@@ -449,6 +451,67 @@ function inForkedChild() {
   return Boolean(emu.threads.inForkedChild && emu.threads.inForkedChild());
 }
 
+function applyRegionSync(list) {
+  if (!Array.isArray(list) || list.length === 0 || !emu.regions || !CONFIG.slabPath) return;
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (!entry || entry.id === undefined) continue;
+    const spans = Array.isArray(entry.spans) ? entry.spans : [];
+    if (entry.isNew) {
+      const first = spans.length > 0 ? spans[0] : null;
+      emu.regions.bindFromSlab(
+        entry.id,
+        entry.len || 0,
+        Boolean(entry.ro),
+        CONFIG.slabPath,
+        first ? first.slabOff : 0,
+        first ? first.len : 0
+      );
+      for (let j = 1; j < spans.length; j++) {
+        const sp = spans[j];
+        emu.regions.writeFromSlab(entry.id, sp.off, CONFIG.slabPath, sp.slabOff, sp.len);
+      }
+    } else {
+      for (let j = 0; j < spans.length; j++) {
+        const sp = spans[j];
+        emu.regions.writeFromSlab(entry.id, sp.off, CONFIG.slabPath, sp.slabOff, sp.len);
+      }
+    }
+  }
+}
+
+function collectRegionDeltas() {
+  if (inForkedChild() || !emu.regions || !CONFIG.slabPath) return [];
+  const res = emu.regions.collectDeltas(CONFIG.slabPath, frameSlabCursor);
+  if (res && typeof res.nextSlabOff === "number") frameSlabCursor = res.nextSlabOff;
+  return res && Array.isArray(res.updates) ? res.updates : [];
+}
+
+function encodeDirectBufferToWire(ref) {
+  if (emu.regions && CONFIG.slabPath) {
+    const info = emu.regions.bindNative(ref, CONFIG.slabPath, frameSlabCursor);
+    if (info) {
+      frameSlabCursor = info.nextSlabOff;
+      const out = {
+        t: "region_ref",
+        id: info.id,
+        off: info.offset,
+        len: info.len,
+        isNew: Boolean(info.isNew),
+        epoch: currentRegionEpoch,
+      };
+      if (info.isNew && info.slabOff !== undefined) out.slabOff = info.slabOff;
+      return out;
+    }
+  }
+  const db = emu.jni.getDirectBuffer(ref);
+  if (db && db.addr && db.capacity >= 0 && db.capacity <= 64 * 1024 * 1024) {
+    const raw = db.capacity > 0 ? emu.mem.readBytes(db.addr, db.capacity) : new Uint8Array(0);
+    return { t: "direct_buffer", capacity: db.capacity, data: encodeBytesToWire(raw) };
+  }
+  return null;
+}
+
 function applyArraySync(list) {
   if (!Array.isArray(list) || list.length === 0 || inForkedChild() || !emu.jni.setArrayBytes) return;
   for (let i = 0; i < list.length; i++) {
@@ -582,11 +645,8 @@ function encodeJniArgToWire(val, paramSig) {
       return { t: "class", ty: slashToDex(desc.className) };
     }
     if (desc && desc.kind === "directBuffer") {
-      const db = emu.jni.getDirectBuffer(ref);
-      if (db && db.addr && db.capacity >= 0 && db.capacity <= 64 * 1024 * 1024) {
-        const raw = db.capacity > 0 ? emu.mem.readBytes(db.addr, db.capacity) : new Uint8Array(0);
-        return { t: "direct_buffer", capacity: db.capacity, data: encodeBytesToWire(raw) };
-      }
+      const encodedBuf = encodeDirectBufferToWire(ref);
+      if (encodedBuf) return encodedBuf;
     }
     if ((desc && desc.kind === "string") || paramSig === "Ljava/lang/String;") {
       const s = emu.jni.getString(ref);
@@ -723,6 +783,10 @@ function decodeWireToJniValueInner(w, forNativeArg) {
       return emu.jni.newFloatArray(w.v.map(f32FromBits));
     case "doubles":
       return emu.jni.newDoubleArray(w.v.map(f64FromBitsStr));
+    case "region_ref": {
+      if (w.epoch !== undefined) currentRegionEpoch = Number(w.epoch);
+      return emu.jni.newDirectByteBufferForRegion(w.id, w.off || 0, w.len || 0);
+    }
     case "direct_buffer": {
       const raw = w.data && w.data.t === "bytes_host"
         ? fs.readBytes(w.data.host_path)
@@ -797,11 +861,8 @@ function decodeNativeReturn(retVal, retSig, d0BitsStr) {
     return { t: "class", ty: slashToDex(desc.className) };
   }
   if (desc && desc.kind === "directBuffer") {
-    const db = emu.jni.getDirectBuffer(key);
-    if (db && db.addr && db.capacity >= 0 && db.capacity <= 64 * 1024 * 1024) {
-      const raw = db.capacity > 0 ? emu.mem.readBytes(db.addr, db.capacity) : new Uint8Array(0);
-      return { t: "direct_buffer", capacity: db.capacity, data: encodeBytesToWire(raw) };
-    }
+    const encodedBuf = encodeDirectBufferToWire(key);
+    if (encodedBuf) return encodedBuf;
   }
   if (retSig === "Ljava/lang/String;" || (desc && desc.kind === "string")) {
     const s = emu.jni.getString(key);
@@ -948,6 +1009,7 @@ emu.jni.onUnhandled((info) => {
 
   const parsedSig = parseMethodSig(info.sig || "");
   const rawArgs = Array.isArray(info.args) ? info.args : [];
+  frameSlabCursor = 0;
   const wireArgs = [];
   for (let i = 0; i < rawArgs.length; i++) {
     const pSig = parsedSig.params[i] || (info.sig && !info.sig.startsWith("(") ? info.sig : "Ljava/lang/Object;");
@@ -1000,6 +1062,7 @@ emu.jni.onUnhandled((info) => {
     sig: info.sig,
     isStatic: Boolean(info.isStatic),
     args: wireArgs,
+    regionDeltas: collectRegionDeltas(),
     arrayUpdates: collectArrayUpdates(),
   });
 
@@ -1019,6 +1082,7 @@ emu.jni.onUnhandled((info) => {
   }
   if (reply) {
     applyPathChanges(reply.whiteouts, reply.recreated);
+    applyRegionSync(reply.regionSync);
     applyArraySync(reply.arraySync);
     for (const m of reply.mutatedArgs || []) {
       writeBackArray(rawArgs[m.index], wireArgs[m.index], m.value);
@@ -1414,12 +1478,15 @@ function handleHostOp(msg) {
 
   if (msg.op === "load") {
     try {
+      applyRegionSync(msg.regionSync);
       applyArraySync(msg.arraySync);
+      frameSlabCursor = 0;
       if (loadedModules.has(msg.lib)) {
         sendResp({
           op: "load_result",
           ok: true,
           already_loaded: true,
+          regionDeltas: collectRegionDeltas(),
           arrayUpdates: collectArrayUpdates(),
           registeredNatives: collectRegisteredNativesPayload(),
         });
@@ -1430,19 +1497,23 @@ function handleHostOp(msg) {
         runNativeHooks(nativeOnLoadHooks, msg.lib, mod);
         const ver = emu.jniOnLoad(mod);
         runNativeHooks(nativeAfterLoadHooks, msg.lib, mod);
+        frameSlabCursor = 0;
         sendResp({
           op: "load_result",
           ok: true,
           jni_version: ver,
+          regionDeltas: collectRegionDeltas(),
           arrayUpdates: collectArrayUpdates(),
           registeredNatives: collectRegisteredNativesPayload(),
         });
       }
     } catch (e) {
+      frameSlabCursor = 0;
       sendResp({
         op: "load_result",
         ok: false,
         error: String(e),
+        regionDeltas: collectRegionDeltas(),
         arrayUpdates: collectArrayUpdates(),
         registeredNatives: collectRegisteredNativesPayload(),
       });
@@ -1452,6 +1523,7 @@ function handleHostOp(msg) {
 
   if (msg.op === "call_native") {
     try {
+      applyRegionSync(msg.regionSync);
       applyArraySync(msg.arraySync);
       const parsedSig = parseMethodSig(msg.sig || "()V");
       const allArgs = Array.isArray(msg.args) ? msg.args : [];
@@ -1587,22 +1659,26 @@ function handleHostOp(msg) {
         }
       }
 
+      frameSlabCursor = 0;
       const decoded = nativeExc ? { t: "void" } : decodeNativeReturn(retX0, parsedSig.ret, retD0Str);
       sendResp({
         op: "call_result",
         ok: true,
         value: decoded,
         mutatedArgs,
+        regionDeltas: collectRegionDeltas(),
         arrayUpdates: collectArrayUpdates(),
         exception: nativeExc,
         vfsExports: flushVfsExports(),
         registeredNatives: collectRegisteredNativesPayload(),
       });
     } catch (e) {
+      frameSlabCursor = 0;
       sendResp({
         op: "call_result",
         ok: false,
         error: String(e),
+        regionDeltas: collectRegionDeltas(),
         arrayUpdates: collectArrayUpdates(),
         vfsExports: flushVfsExports(),
         registeredNatives: collectRegisteredNativesPayload(),
@@ -1624,6 +1700,7 @@ function handleHostOp(msg) {
 
   if (msg.op === "step_native") {
     try {
+      applyRegionSync(msg.regionSync);
       applyArraySync(msg.arraySync);
       const step = emu.threads.step(msg.quantum);
       // Timers are in the native monotonic epoch. Convert before rounding so
@@ -1634,15 +1711,18 @@ function handleHostOp(msg) {
         const wall = t.realtimeNs + BigInt(step.earliestDeadlineNs) - t.unixNs;
         deadlineMs = Number((wall + NS_PER_MS - 1n) / NS_PER_MS);
       }
+      frameSlabCursor = 0;
       sendResp({
         op: "step_result",
         ...step,
         deadlineMs,
+        regionDeltas: collectRegionDeltas(),
         arrayUpdates: collectArrayUpdates(),
         vfsExports: flushVfsExports(),
       });
     } catch (e) {
-      sendResp({ op: "step_result", error: String(e), arrayUpdates: collectArrayUpdates() });
+      frameSlabCursor = 0;
+      sendResp({ op: "step_result", error: String(e), regionDeltas: collectRegionDeltas(), arrayUpdates: collectArrayUpdates() });
     }
     return true;
   }

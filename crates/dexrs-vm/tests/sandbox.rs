@@ -20581,3 +20581,277 @@ fn wave1_hierarchy_hooks_and_bridged_array_identity_sync() {
     )
     .expect("smali test ran");
 }
+
+#[test]
+fn wave2_shared_regions_slice_view_native_identity_detach_and_epoch() {
+    struct Wave2Bridge;
+
+    impl JniBridgeHost for Wave2Bridge {
+        fn supports_bridged_memory(&self) -> bool {
+            true
+        }
+
+        fn load_library(
+            &self,
+            _: &str,
+            _: bool,
+            _: &mut dyn JniVmView,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn call_native(
+            &self,
+            call: &NativeCall,
+            vm: &mut dyn JniVmView,
+        ) -> Result<Option<WireValue>, Refusal> {
+            match call.name.as_str() {
+                "inspectDirect" => {
+                    let unwrap = |w: &WireValue| match w {
+                        WireValue::Object { build, .. } => match build[0].args.as_slice() {
+                            [
+                                WireValue::Int(id),
+                                WireValue::Int(off),
+                                WireValue::Int(len),
+                                WireValue::Int(epoch),
+                                WireValue::Boolean(ro),
+                            ] => (*id as u32, *off as usize, *len as usize, *epoch as u32, *ro),
+                            other => panic!("unexpected regionRef args: {other:?}"),
+                        },
+                        other => panic!("expected regionRef sentinel: {other:?}"),
+                    };
+                    let (id1, off1, len1, epoch1, ro1) = unwrap(&call.args[0]);
+                    let (id2, off2, len2, epoch2, ro2) = unwrap(&call.args[1]);
+                    assert_eq!(id1, id2, "base and slice share one RegionId");
+                    // Android allocateDirect(64) backs onto byte[64 + 7] at DIRECT_OFFSET = 4.
+                    assert_eq!((off1, len1, ro1), (4, 64, false));
+                    assert_eq!((off2, len2, ro2), (12, 56, false));
+                    assert_eq!(epoch1, epoch2);
+                    assert!(vm.is_instance_of(&call.args[0], "Ljava/nio/ByteBuffer;") == Some(true));
+
+                    // First drain delivers the full newly bound backing array (64 + 7 = 71).
+                    let dirty = vm.take_dirty_regions();
+                    assert_eq!(dirty.len(), 1);
+                    assert!(dirty[0].is_new);
+                    assert_eq!(dirty[0].id, id1);
+                    assert_eq!(dirty[0].len, 71);
+
+                    // Exact byte-range mutation via slice.asIntBuffer().put(0, 0x11223344) -> [12..16]
+                    vm.call_method("Ltest/W2;", "putViaView", "()V", true, &[])?;
+                    let dirty = vm.take_dirty_regions();
+                    assert_eq!(dirty.len(), 1);
+                    assert!(!dirty[0].is_new);
+                    assert_eq!(dirty[0].spans, vec![(12, vec![0x11, 0x22, 0x33, 0x44])]);
+
+                    // Native delta writeback at backing offset 4 (buffer index 0) does NOT echo back.
+                    vm.apply_region_deltas(&[dexrs_vm::region::NativeRegionDelta {
+                        id: id1,
+                        detached: false,
+                        spans: vec![(4, vec![0xaa, 0xbb])],
+                    }]);
+                    assert!(vm.take_dirty_regions().is_empty());
+
+                    // Raw `.array()` mutation triggers full-region dirty fallback.
+                    vm.call_method("Ltest/W2;", "mutateRawArray", "()V", true, &[])?;
+                    let dirty = vm.take_dirty_regions();
+                    assert_eq!(dirty.len(), 1);
+                    assert_eq!(dirty[0].spans.len(), 1);
+                    assert_eq!(dirty[0].spans[0].0, 0);
+                    assert_eq!(dirty[0].spans[0].1.len(), 71);
+                    assert_eq!(dirty[0].spans[0].1[9], 0x7f);
+
+                    // Native region registration, canonical identity, and detach.
+                    let native_id = 0x8000_0001u32;
+                    vm.register_native_region(native_id, &[1, 2, 3, 4])?;
+                    let nref = WireValue::Object {
+                        ty: "Ljava/nio/ByteBuffer;".into(),
+                        build: vec![dexrs_plugin::BuildStep {
+                            member: dexrs_plugin::MemberRef::new(
+                                "Ldexrs/JniRef;",
+                                "regionRef",
+                                "(IIIIZ)Ljava/nio/ByteBuffer;",
+                            ),
+                            args: vec![
+                                WireValue::Int(native_id as i32),
+                                WireValue::Int(0),
+                                WireValue::Int(4),
+                                WireValue::Int(epoch1 as i32),
+                                WireValue::Boolean(false),
+                            ],
+                        }],
+                    };
+                    let same = vm.call_method(
+                        "Ltest/W2;",
+                        "checkSame",
+                        "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Z",
+                        true,
+                        &[nref.clone(), nref.clone()],
+                    )?;
+                    assert_eq!(same, Some(WireValue::Boolean(true)));
+                    vm.apply_region_deltas(&[dexrs_vm::region::NativeRegionDelta {
+                        id: native_id,
+                        detached: true,
+                        spans: Vec::new(),
+                    }]);
+                    // Detached region does not panic and emits no further dirty spans.
+                    assert!(vm.take_dirty_regions().is_empty());
+
+                    // Reset bumps session_epoch so old regionRef is rejected.
+                    vm.reset_regions();
+                    let stale_res = vm.call_method(
+                        "Ltest/W2;",
+                        "checkSame",
+                        "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Z",
+                        true,
+                        &[nref.clone(), nref],
+                    );
+                    assert!(stale_res.is_err(), "expected stale region epoch rejection");
+                    Ok(None)
+                }
+                other => panic!("unexpected native call: {other}"),
+            }
+        }
+    }
+
+    let smali = r#"
+.class public Ltest/W2;
+.super Ljava/lang/Object;
+.field private static base:Ljava/nio/ByteBuffer;
+.field private static sliced:Ljava/nio/ByteBuffer;
+
+.method public static native inspectDirect(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V
+.end method
+
+.method public static putViaView()V
+    .registers 3
+    sget-object v0, Ltest/W2;->sliced:Ljava/nio/ByteBuffer;
+    invoke-virtual {v0}, Ljava/nio/ByteBuffer;->asIntBuffer()Ljava/nio/IntBuffer;
+    move-result-object v0
+    const/4 v1, 0x0
+    const v2, 0x11223344
+    invoke-virtual {v0, v1, v2}, Ljava/nio/IntBuffer;->put(II)Ljava/nio/IntBuffer;
+    return-void
+.end method
+
+.method public static mutateRawArray()V
+    .registers 3
+    sget-object v0, Ltest/W2;->base:Ljava/nio/ByteBuffer;
+    invoke-virtual {v0}, Ljava/nio/Buffer;->array()Ljava/lang/Object;
+    move-result-object v0
+    check-cast v0, [B
+    const/16 v1, 0x9
+    const/16 v2, 0x7f
+    aput-byte v2, v0, v1
+    return-void
+.end method
+
+.method public static checkSame(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Z
+    .registers 2
+    if-ne p0, p1, :not_same
+    const/4 p0, 0x1
+    return p0
+:not_same
+    const/4 p0, 0x0
+    return p0
+.end method
+
+.method public static run()[B
+    .registers 4
+    const/16 v0, 0x40
+    invoke-static {v0}, Ljava/nio/ByteBuffer;->allocateDirect(I)Ljava/nio/ByteBuffer;
+    move-result-object v0
+    sput-object v0, Ltest/W2;->base:Ljava/nio/ByteBuffer;
+    const/16 v1, 0x8
+    invoke-virtual {v0, v1}, Ljava/nio/Buffer;->position(I)Ljava/nio/Buffer;
+    invoke-virtual {v0}, Ljava/nio/ByteBuffer;->slice()Ljava/nio/ByteBuffer;
+    move-result-object v1
+    sput-object v1, Ltest/W2;->sliced:Ljava/nio/ByteBuffer;
+    const/4 v2, 0x0
+    invoke-virtual {v0, v2}, Ljava/nio/Buffer;->position(I)Ljava/nio/Buffer;
+    invoke-static {v0, v1}, Ltest/W2;->inspectDirect(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V
+    const/4 v2, 0x6
+    new-array v2, v2, [B
+    const/4 v3, 0x0
+    invoke-virtual {v0, v3}, Ljava/nio/ByteBuffer;->get(I)B
+    move-result v1
+    aput-byte v1, v2, v3
+    const/4 v3, 0x1
+    invoke-virtual {v0, v3}, Ljava/nio/ByteBuffer;->get(I)B
+    move-result v1
+    aput-byte v1, v2, v3
+    const/4 v3, 0x2
+    const/16 v1, 0x8
+    invoke-virtual {v0, v1}, Ljava/nio/ByteBuffer;->get(I)B
+    move-result v1
+    aput-byte v1, v2, v3
+    const/4 v3, 0x3
+    const/4 v1, 0x5
+    invoke-virtual {v0, v1}, Ljava/nio/ByteBuffer;->get(I)B
+    move-result v1
+    aput-byte v1, v2, v3
+    return-object v2
+.end method
+"#;
+    with_smali(&[("W2.smali", smali)], |p| {
+        let lift = lift_fn(p);
+        let bridge = Wave2Bridge;
+        let mut sess =
+            SandboxSession::new(p, &lift, None, None, SandboxPolicy::default())
+                .with_jni_bridge(&bridge);
+        let m_run = find_method(p, "Ltest/W2;", "run", "()[B");
+        let rep = sess.call(&base_req(m_run, vec![]));
+        assert_eq!(rep.response.status, EvalStatus::Returned, "{rep:?}");
+        assert_eq!(
+            rep.response.value,
+            Some(WireValue::Array(WireArray::Byte(vec![
+                0xaa_u8 as i8,
+                0xbb_u8 as i8,
+                0x11,
+                0x7f,
+                0,
+                0,
+            ])))
+        );
+
+        // MAX_BRIDGE_REGIONS cap enforced deterministically.
+        let mut rt = dexrs_vm::region::RegionTable::new();
+        for i in 0..dexrs_vm::region::MAX_BRIDGE_REGIONS {
+            rt.bind_vm_array(
+                dexrs_vm::ObjId(10_000 + i as u32),
+                16,
+                false,
+                dexrs_vm::region::RegionBacking::DirectBytes,
+            )
+            .expect("within cap");
+        }
+        assert!(rt
+            .bind_vm_array(
+                dexrs_vm::ObjId(20_000),
+                16,
+                false,
+                dexrs_vm::region::RegionBacking::DirectBytes,
+            )
+            .is_err());
+
+        // PureFold stays completely isolated from RegionTable.
+        let facts = EvalFacts::default();
+        let opts = DeobfOptions::default();
+        let mut ev = Evaluator::new(EvalCx {
+            program: p,
+            facts: &facts,
+            opts: &opts,
+            lift: &lift,
+        });
+        let pf = ev.call(
+            &RootCall {
+                site: m_run,
+                kind: InvokeKind::Static,
+                method: m_run,
+                args: vec![],
+            },
+            &mut Fuel::new(200_000),
+        );
+        assert!(pf.result.is_err(), "PureFold must refuse native bridge call");
+    })
+    .expect("smali test ran");
+}

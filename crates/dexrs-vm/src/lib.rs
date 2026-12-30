@@ -42,6 +42,7 @@ pub mod prefix;
 pub mod procfs;
 pub mod reflect;
 pub mod refusal;
+pub mod region;
 pub mod registry;
 pub mod sandbox;
 pub(crate) mod sched;

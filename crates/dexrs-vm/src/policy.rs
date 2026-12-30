@@ -619,6 +619,22 @@ pub trait JniVmView {
 
     /// Applies an updated primitive array payload sent from native code to VM `ObjId`.
     fn apply_bridged_array_update(&mut self, _obj_id: u32, _updated: &WireValue) {}
+
+    /// Drains dirty or newly bound shared direct-buffer regions in deterministic `id` order.
+    fn take_dirty_regions(&mut self) -> Vec<crate::region::DirtyRegionSpan> {
+        Vec::new()
+    }
+
+    /// Applies native direct-buffer page deltas (or detach flags) directly into VM backing arrays.
+    fn apply_region_deltas(&mut self, _deltas: &[crate::region::NativeRegionDelta]) {}
+
+    /// Registers a newly discovered native `NewDirectByteBuffer` region with its initial snapshot.
+    fn register_native_region(&mut self, _region_id: u32, _bytes: &[u8]) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    /// Clears all bridged direct-buffer regions and bumps `session_epoch`.
+    fn reset_regions(&mut self) {}
 }
 
 /// Outcome of stepping background native worker threads across [`JniBridgeHost::step_native_quantum`].

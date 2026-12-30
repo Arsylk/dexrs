@@ -246,15 +246,33 @@ impl Evaluator<'_, '_> {
         self.bytes_at(b, 0, n as i32)
     }
 
+    /// Records an exact dirty byte range on `mem`'s bridged region (if any).
+    pub(crate) fn mark_region_dirty_range(&mut self, mem: &EvalValue, off: usize, len: usize) {
+        if len == 0 {
+            return;
+        }
+        if let (EvalValue::Ref(id), Some(sb)) = (mem, self.sandbox.as_mut()) {
+            if !sb.regions.is_empty() {
+                sb.regions.mark_dirty_range(*id, off, len);
+            }
+        }
+    }
+
     /// Stores `src` at `b[off ..]`; the caller checked the range.
     pub(crate) fn store_bytes(&mut self, b: &EvalValue, off: usize, src: &[u8]) -> EvalResult<()> {
         self.charge(src.len() as u64)?;
-        let ArrData::B(dst) = &mut self.heap.array_mut(b)?.data else {
-            return refuse(Reason::Unmodelled, "expected byte[]");
+        let written = {
+            let ArrData::B(dst) = &mut self.heap.array_mut_with_exact_region(b)?.data else {
+                return refuse(Reason::Unmodelled, "expected byte[]");
+            };
+            let mut n = 0usize;
+            for (d, &s) in dst.iter_mut().skip(off).zip(src) {
+                *d = s as i8;
+                n += 1;
+            }
+            n
         };
-        for (d, &s) in dst.iter_mut().skip(off).zip(src) {
-            *d = s as i8;
-        }
+        self.mark_region_dirty_range(b, off, written);
         Ok(())
     }
 

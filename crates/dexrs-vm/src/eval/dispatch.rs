@@ -2924,6 +2924,8 @@ const JNI_ARRAY_METHOD: &str = "array";
 const JNI_ARRAY_DESC: &str = "(ILjava/lang/Object;)Ljava/lang/Object;";
 const JNI_DIRECT_BUF_METHOD: &str = "directBuffer";
 const JNI_DIRECT_BUF_DESC: &str = "([B)Ljava/nio/ByteBuffer;";
+const JNI_REGION_REF_METHOD: &str = "regionRef";
+const JNI_REGION_REF_DESC: &str = "(IIIIZ)Ljava/nio/ByteBuffer;";
 
 /// Unwraps a `JniRef.array(obj_id, prim_array)` sentinel back to `(obj_id, inner_array)`.
 fn unwrap_jni_array(w: &WireValue) -> Option<(u32, &WireValue)> {
@@ -2944,12 +2946,47 @@ fn unwrap_jni_array(w: &WireValue) -> Option<(u32, &WireValue)> {
     None
 }
 
+/// Unwraps a `JniRef.regionRef(id, off, len, epoch, read_only)` sentinel.
+fn unwrap_jni_region_ref(w: &WireValue) -> Option<(u32, usize, usize, u32, bool)> {
+    let WireValue::Object { build, .. } = w else {
+        return None;
+    };
+    let [step] = build.as_slice() else {
+        return None;
+    };
+    if &*step.member.class == JNI_REF_CLASS
+        && &*step.member.name == JNI_REGION_REF_METHOD
+        && &*step.member.descriptor == JNI_REGION_REF_DESC
+    {
+        if let [
+            WireValue::Int(id),
+            WireValue::Int(off),
+            WireValue::Int(len),
+            WireValue::Int(epoch),
+            WireValue::Boolean(read_only),
+        ] = step.args.as_slice()
+        {
+            return Some((
+                *id as u32,
+                usize::try_from(*off).ok()?,
+                usize::try_from(*len).ok()?,
+                *epoch as u32,
+                *read_only,
+            ));
+        }
+    }
+    None
+}
+
 /// Fuel cost for marshaling a value across the JNI bridge: bulk `byte[]` transfers (such as
 /// in-memory DEXes, assets, or decrypted blobs) charge 1 fuel per 256 bytes so multi-MiB payloads
 /// succeed under default fuel budgets while still scaling linearly with size.
 fn jni_wire_fuel(w: &WireValue) -> u64 {
     if let Some((_, inner)) = unwrap_jni_array(w) {
         return jni_wire_fuel(inner);
+    }
+    if unwrap_jni_region_ref(w).is_some() {
+        return 1;
     }
     match w {
         WireValue::Array(dexrs_plugin::WireArray::Byte(xs)) => (xs.len() as u64).div_ceil(256),
@@ -2958,7 +2995,7 @@ fn jni_wire_fuel(w: &WireValue) -> u64 {
 }
 
 /// Whether `w` is, or holds, a value only [`Evaluator::import_from_jni`] can import: a reference
-/// to a live object, a bridged primitive array, or a direct buffer.
+/// to a live object, a bridged primitive array, or a direct buffer / shared region.
 fn is_jni_ref_wire(w: &WireValue) -> bool {
     match w {
         WireValue::Object { build, .. } => matches!(
@@ -2970,6 +3007,7 @@ fn is_jni_ref_wire(w: &WireValue) -> bool {
                         (JNI_REF_METHOD, JNI_REF_DESC)
                             | (JNI_ARRAY_METHOD, JNI_ARRAY_DESC)
                             | (JNI_DIRECT_BUF_METHOD, JNI_DIRECT_BUF_DESC)
+                            | (JNI_REGION_REF_METHOD, JNI_REGION_REF_DESC)
                     )
         ),
         WireValue::Array(dexrs_plugin::WireArray::Ref { items, .. }) => {
@@ -3181,16 +3219,17 @@ impl Evaluator<'_, '_> {
                 _ => false,
             }
         }
-        self.last_jni_mutations = wires
-            .iter()
-            .zip(vals)
-            .enumerate()
-            .filter(|(_, (w, _))| compares_by_value(w))
-            .filter_map(|(idx, (w, v))| {
-                let now = self.export_for_jni(v, &w.type_descriptor());
-                (now != *w).then_some((idx, now))
-            })
-            .collect();
+        let mut mutations = Vec::new();
+        for (idx, (w, v)) in wires.iter().zip(vals).enumerate() {
+            if !compares_by_value(w) {
+                continue;
+            }
+            let now = self.export_for_jni(v, &w.type_descriptor());
+            if now != *w {
+                mutations.push((idx, now));
+            }
+        }
+        self.last_jni_mutations = mutations;
     }
 
     fn watch_jni_arrays(&mut self, w: &WireValue) {
@@ -3205,16 +3244,54 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    pub(crate) fn export_for_jni(&self, val: &EvalValue, desc: &str) -> WireValue {
+    pub(crate) fn export_for_jni(&mut self, val: &EvalValue, desc: &str) -> WireValue {
         self.export_for_jni_depth(val, desc, 0)
     }
 
-    fn export_for_jni_depth(&self, val: &EvalValue, desc: &str, depth: usize) -> WireValue {
+    fn export_for_jni_depth(&mut self, val: &EvalValue, desc: &str, depth: usize) -> WireValue {
+        let bridged = self
+            .jni_bridge
+            .is_some_and(|b| b.supports_bridged_memory());
+        if bridged {
+            if let EvalValue::Ref(id) = val {
+                if let Some((arr_id, full_len, byte_off, byte_len, view_ro)) =
+                    self.direct_buffer_info(*id)
+                {
+                    if let Some(sb) = self.sandbox.as_mut() {
+                        // Underlying allocateDirect memory remains writable even when exported
+                        // through an asReadOnlyBuffer() view; keep view_ro on the sentinel only.
+                        if let Ok(region_id) = sb.regions.bind_vm_array(
+                            arr_id,
+                            full_len,
+                            false,
+                            crate::region::RegionBacking::DirectBytes,
+                        ) {
+                            let epoch = sb.regions.session_epoch;
+                            self.heap.watch_region_array(arr_id);
+                            return WireValue::Object {
+                                ty: Box::from("Ljava/nio/ByteBuffer;"),
+                                build: vec![BuildStep {
+                                    member: MemberRef::new(
+                                        JNI_REF_CLASS,
+                                        JNI_REGION_REF_METHOD,
+                                        JNI_REGION_REF_DESC,
+                                    ),
+                                    args: vec![
+                                        WireValue::Int(region_id as i32),
+                                        WireValue::Int(byte_off as i32),
+                                        WireValue::Int(byte_len as i32),
+                                        WireValue::Int(epoch as i32),
+                                        WireValue::Boolean(view_ro),
+                                    ],
+                                }],
+                            };
+                        }
+                    }
+                }
+            }
+        }
         if let Some(w) = self.heap.export(val, desc) {
-            if self
-                .jni_bridge
-                .is_some_and(|b| b.supports_bridged_memory())
-            {
+            if bridged {
                 if let (EvalValue::Ref(id), WireValue::Array(arr)) = (val, &w) {
                     if !matches!(arr, dexrs_plugin::WireArray::Ref { .. }) {
                         let ty: Box<str> = Box::from(w.type_descriptor());
@@ -3235,36 +3312,48 @@ impl Evaluator<'_, '_> {
             return w;
         }
         if let EvalValue::Ref(id) = val {
-            if let Some(obj) = self.heap.get(*id) {
-                if depth < 4 {
-                    if let Obj::Array(arr) = obj {
-                        if let ArrData::L(items) = &arr.data {
-                            if items.len() <= 4_096 {
-                                if let Some(component) = arr.ty.strip_prefix('[') {
-                                    let exported_items = items
-                                        .iter()
-                                        .map(|item| {
-                                            if item.is_null() {
-                                                WireValue::Null(Box::from(component))
-                                            } else {
-                                                let item_desc = self.heap.runtime_desc(item);
-                                                self.export_for_jni_depth(
-                                                    item,
-                                                    item_desc.as_deref().unwrap_or(component),
-                                                    depth + 1,
-                                                )
-                                            }
-                                        })
-                                        .collect();
-                                    return WireValue::Array(dexrs_plugin::WireArray::Ref {
-                                        ty: Box::from(&*arr.ty),
-                                        items: exported_items,
-                                    });
-                                }
-                            }
+            let ref_array = if depth < 4 {
+                if let Some(Obj::Array(arr)) = self.heap.get(*id) {
+                    if let ArrData::L(items) = &arr.data {
+                        if items.len() <= 4_096 {
+                            arr.ty.strip_prefix('[').map(|component| {
+                                (
+                                    arr.ty.clone(),
+                                    component.to_owned(),
+                                    items.clone(),
+                                )
+                            })
+                        } else {
+                            None
                         }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some((arr_ty, component, items)) = ref_array {
+                let mut exported_items = Vec::with_capacity(items.len());
+                for item in &items {
+                    if item.is_null() {
+                        exported_items.push(WireValue::Null(Box::from(component.as_str())));
+                    } else {
+                        let item_desc = self
+                            .heap
+                            .runtime_desc(item)
+                            .map_or_else(|| component.clone(), |s| s.to_string());
+                        exported_items.push(self.export_for_jni_depth(item, &item_desc, depth + 1));
                     }
                 }
+                return WireValue::Array(dexrs_plugin::WireArray::Ref {
+                    ty: Box::from(&*arr_ty),
+                    items: exported_items,
+                });
+            }
+            if let Some(obj) = self.heap.get(*id) {
                 let ty: Box<str> = Box::from(&*obj.class());
                 return WireValue::Object {
                     ty,
@@ -3315,6 +3404,24 @@ impl Evaluator<'_, '_> {
                             return Ok(EvalValue::Ref(id));
                         }
                         return refuse(Reason::Unmodelled, "dangling JNI array reference");
+                    }
+                }
+                if &*step.member.class == JNI_REF_CLASS
+                    && &*step.member.name == JNI_REGION_REF_METHOD
+                    && &*step.member.descriptor == JNI_REGION_REF_DESC
+                {
+                    if let Some((region_id, off, len, epoch, read_only)) =
+                        unwrap_jni_region_ref(w)
+                    {
+                        let current_epoch = self
+                            .sandbox
+                            .as_ref()
+                            .map_or(0, |sb| sb.regions.session_epoch);
+                        if epoch != current_epoch {
+                            return refuse(Reason::Unmodelled, "stale bridge region epoch");
+                        }
+                        self.charge(1)?;
+                        return self.new_region_direct_buffer(region_id, off, len, read_only);
                     }
                 }
                 if &*step.member.class == JNI_REF_CLASS
@@ -4187,6 +4294,9 @@ impl JniVmView for Evaluator<'_, '_> {
         if let Some((_, inner)) = unwrap_jni_array(obj) {
             return self.array_subtype(&inner.type_descriptor(), &target).ok();
         }
+        if unwrap_jni_region_ref(obj).is_some() {
+            return self.subtype("Ljava/nio/DirectByteBuffer;", &target).ok();
+        }
         match obj {
             WireValue::Class(_) => self.jdk_instance_of("Ljava/lang/Class;", &target).ok(),
             WireValue::String(_) => self.jdk_instance_of("Ljava/lang/String;", &target).ok(),
@@ -4221,6 +4331,139 @@ impl JniVmView for Evaluator<'_, '_> {
         if matches!(self.heap.get(id), Some(Obj::Array(_))) {
             let _ = self.charge(jni_wire_fuel(updated));
             self.write_back_array(id, None, updated);
+        }
+    }
+
+    fn take_dirty_regions(&mut self) -> Vec<crate::region::DirtyRegionSpan> {
+        let dirty_arrays = self.heap.take_dirty_region_arrays();
+        let Some(sb) = self.sandbox.as_mut() else {
+            return Vec::new();
+        };
+        for arr_id in dirty_arrays {
+            sb.regions.mark_dirty_full(arr_id);
+        }
+        let mut pending = Vec::new();
+        for (&id, entry) in sb.regions.iter_mut() {
+            if entry.detached || (entry.bound_on_native && entry.generation == entry.synced_generation)
+            {
+                continue;
+            }
+            let is_new = !entry.bound_on_native;
+            let ranges = if is_new {
+                if entry.len > 0 {
+                    vec![(0, entry.len)]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                std::mem::take(&mut entry.dirty_ranges)
+            };
+            entry.dirty_ranges.clear();
+            entry.bound_on_native = true;
+            entry.synced_generation = entry.generation;
+            pending.push((id, entry.backing_array, entry.len, entry.read_only, is_new, ranges));
+        }
+        let mut out = Vec::with_capacity(pending.len());
+        for (id, backing_array, len, read_only, is_new, ranges) in pending {
+            let spans = if let Some(Obj::Array(arr)) = self.heap.get(backing_array) {
+                if let ArrData::B(bytes) = &arr.data {
+                    ranges
+                        .into_iter()
+                        .filter_map(|(s, e)| {
+                            let end = e.min(bytes.len());
+                            let start = s.min(end);
+                            (start < end || is_new).then(|| {
+                                (
+                                    start,
+                                    bytes[start..end].iter().map(|&b| b as u8).collect(),
+                                )
+                            })
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            out.push(crate::region::DirtyRegionSpan {
+                id,
+                len,
+                read_only,
+                is_new,
+                spans,
+            });
+        }
+        out
+    }
+
+    fn apply_region_deltas(&mut self, deltas: &[crate::region::NativeRegionDelta]) {
+        if deltas.is_empty() {
+            return;
+        }
+        for delta in deltas {
+            let backing_array = {
+                let Some(sb) = self.sandbox.as_mut() else {
+                    return;
+                };
+                if delta.detached {
+                    sb.regions.mark_detached(delta.id);
+                    continue;
+                }
+                let Some(entry) = sb.regions.get(delta.id) else {
+                    continue;
+                };
+                if entry.detached {
+                    continue;
+                }
+                entry.backing_array
+            };
+            // Write directly via `heap.get_mut` so native deltas are never echoed back as Java
+            // mutations.
+            if let Some(Obj::Array(arr)) = self.heap.get_mut(backing_array) {
+                if let ArrData::B(dst) = &mut arr.data {
+                    for (off, bytes) in &delta.spans {
+                        let end = off.saturating_add(bytes.len()).min(dst.len());
+                        if *off < end {
+                            let count = end - *off;
+                            for (d, &s) in dst[*off..end].iter_mut().zip(&bytes[..count]) {
+                                *d = s as i8;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn register_native_region(&mut self, region_id: u32, bytes: &[u8]) -> Result<(), Refusal> {
+        let already = self
+            .sandbox
+            .as_ref()
+            .is_some_and(|sb| sb.regions.get(region_id).is_some());
+        if already {
+            return Ok(());
+        }
+        let arr_val = self.new_bytes(bytes)?;
+        let EvalValue::Ref(arr_id) = arr_val else {
+            return Err(Refusal::new(Reason::Unmodelled, "native region array failed"));
+        };
+        self.heap.watch_region_array(arr_id);
+        let Some(sb) = self.sandbox.as_mut() else {
+            return Err(Refusal::new(
+                Reason::Unmodelled,
+                "native region without sandbox",
+            ));
+        };
+        sb.regions
+            .register_native_region(region_id, arr_id, None, bytes.len())
+    }
+
+    fn reset_regions(&mut self) {
+        self.heap.clear_region_arrays();
+        self.heap.clear_watched_arrays();
+        if let Some(sb) = self.sandbox.as_mut() {
+            sb.regions.reset();
         }
     }
 }
