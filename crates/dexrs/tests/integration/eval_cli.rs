@@ -6383,17 +6383,15 @@ fn build_synthetic_app_providers_axml(
         buf
     };
 
-    let mut chunks: Vec<Vec<u8>> = Vec::new();
-    // <manifest package="...">
-    chunks.push(start_elem(3, &[(NO_INDEX, 4, 5, TYPE_STRING, 5)]));
-    // <uses-sdk android:minSdkVersion="..."/>
-    chunks.push(start_elem(
-        6,
-        &[(NS_ANDROID_IDX, 1, NO_INDEX, TYPE_INT_DEC, min_sdk)],
-    ));
-    chunks.push(end_elem(6));
-    // <application android:name="...">
-    chunks.push(start_elem(7, &[(NS_ANDROID_IDX, 0, 8, TYPE_STRING, 8)]));
+    let mut chunks: Vec<Vec<u8>> = vec![
+        // <manifest package="...">
+        start_elem(3, &[(NO_INDEX, 4, 5, TYPE_STRING, 5)]),
+        // <uses-sdk android:minSdkVersion="..."/>
+        start_elem(6, &[(NS_ANDROID_IDX, 1, NO_INDEX, TYPE_INT_DEC, min_sdk)]),
+        end_elem(6),
+        // <application android:name="...">
+        start_elem(7, &[(NS_ANDROID_IDX, 0, 8, TYPE_STRING, 8)]),
+    ];
     for ((_, order), name_idx) in providers.iter().zip(provider_name_idx.iter().copied()) {
         let order_bits = u32::from_ne_bytes(order.to_ne_bytes());
         chunks.push(start_elem(
@@ -6554,7 +6552,10 @@ public class OrderApp extends Application {
         .map(|v| {
             v.items()
                 .iter()
-                .filter_map(|p| p.get("method").and_then(|m| m.as_string()))
+                .filter_map(|p| {
+                    p.get("method")
+                        .and_then(dexrs_plugin::json::JsonValue::as_string)
+                })
                 .collect()
         })
         .unwrap_or_default();
